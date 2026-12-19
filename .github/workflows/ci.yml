@@ -14,9 +14,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Qt 6.7.2 has a GCC>=12 ODR bug (multiple definition of
+          # QtPrivate::IsFloatType_v<_Float16>, fixed in 6.7.3), so Linux
+          # uses 6.7.3; local Windows verification is on 6.7.2 (MSVC is
+          # unaffected)
           - name: ubuntu-qt6.7
             os: ubuntu-latest
-            qt-version: '6.7.2'
+            qt-version: '6.7.3'
           - name: ubuntu-qt5.15
             os: ubuntu-latest
             qt-version: '5.15.2'
@@ -47,7 +51,7 @@ jobs:
         run: cmake --build build --config Release
 
       - name: Unit tests
-        run: ctest --test-dir build --config Release --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure
 
   # Opt-in integration suite: the legacy QtTest suite against a dedicated,
   # disposable PostgreSQL database in a service container. The suite creates
@@ -79,7 +83,7 @@ jobs:
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.7.2'
+          version: '6.7.3'
           cache: true
 
       - name: Create dedicated disposable test database
@@ -93,4 +97,4 @@ jobs:
         run: cmake --build build --config Release
 
       - name: Tests
-        run: ctest --test-dir build --config Release --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure

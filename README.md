@@ -229,7 +229,7 @@ The CMake build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static
 - `QSQLBUILDER_BUILD_TESTS` (default `ON`) — build the unit test target.
 - `QSQLBUILDER_BUILD_INTEGRATION_TESTS` (default `OFF`) — additionally build the opt-in integration test target.
 
-Verified locally with Qt 5.15.2 and Qt 6.7.2 (MSVC 2019/2022, x64); CI covers Linux and Windows with the same versions.
+Verified locally with Qt 5.15.2 and Qt 6.7.2 (MSVC 2019/2022, x64); CI covers the same versions on Linux and Windows (Linux uses Qt 6.7.3: Qt 6.7.2 headers have a GCC >= 12 link bug, see [QTBUG](https://github.com/qt/qtbase/commit/87d8e55dbac41894a12b2cd71ffd796246cae16b), MSVC builds are unaffected).
 
 ### qmake (legacy)
 
