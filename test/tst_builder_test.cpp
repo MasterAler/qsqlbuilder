@@ -65,6 +65,7 @@ private slots:
 
 private:
     bool            m_showDebug;
+    bool            m_settingsPresent {false};
 
     const QString   TARGET_TABLE;
     const QString   SECOND_TABLE;
@@ -73,21 +74,46 @@ private:
 
 void builder_test::initTestCase()
 {
-    /* setup test tables */
+    /* Integration tests are opt-in and target a DEDICATED test database only:
+       the suite creates, truncates and grants on its own tables. Connection
+       settings come from environment variables, there are no defaults that
+       could silently hit a real database. */
+
+    const QString pgDriver   {qEnvironmentVariable("QSQLBUILDER_TEST_PGDRIVER")};
+    const QString pgHost     {qEnvironmentVariable("QSQLBUILDER_TEST_PGHOST")};
+    const QString pgPort     {qEnvironmentVariable("QSQLBUILDER_TEST_PGPORT")};
+    const QString pgDbName   {qEnvironmentVariable("QSQLBUILDER_TEST_PGDB")};
+    const QString pgUser     {qEnvironmentVariable("QSQLBUILDER_TEST_PGUSER")};
+    const QString pgPassword {qEnvironmentVariable("QSQLBUILDER_TEST_PGPASSWORD")};
+    const QString dbRole     {qEnvironmentVariable("QSQLBUILDER_TEST_PGROLE", pgUser)};
+
+    if (pgHost.isEmpty() || pgDbName.isEmpty() || pgUser.isEmpty())
+    {
+        QSKIP("Integration tests are opt-in: set QSQLBUILDER_TEST_PGHOST, QSQLBUILDER_TEST_PGDB, "
+              "QSQLBUILDER_TEST_PGUSER (and optionally QSQLBUILDER_TEST_PGPASSWORD, "
+              "QSQLBUILDER_TEST_PGDRIVER, QSQLBUILDER_TEST_PGPORT, QSQLBUILDER_TEST_PGROLE) "
+              "pointing at a dedicated throwaway PostgreSQL database. The suite creates and "
+              "truncates its own tables there, never point it at a production database.");
+        return;
+    }
+
+    m_settingsPresent = true;
 
     const QString CONN_NAME {"LOL_TEST"};
     {
-        QSqlDatabase conn = QSqlDatabase::addDatabase("QPSQL", CONN_NAME);
-        conn.setHostName("127.0.0.1");
-        conn.setDatabaseName("ksvd4db");
-        conn.setUserName("postgres");
-        conn.setPassword("");
+        QSqlDatabase conn = QSqlDatabase::addDatabase(pgDriver.isEmpty() ? QStringLiteral("QPSQL")
+                                                                         : pgDriver, CONN_NAME);
+        conn.setHostName(pgHost);
+        if (!pgPort.isEmpty())
+            conn.setPort(pgPort.toInt());
+        conn.setDatabaseName(pgDbName);
+        conn.setUserName(pgUser);
+        conn.setPassword(pgPassword);
 
         if (!conn.open())
             qCritical() << "DATABASE IS NOT AVAILABLE";
         else
         {
-            const QString dbRole{"su"};
             QSqlQuery query(conn);
 
             if (!conn.tables().contains(TARGET_TABLE))
@@ -120,7 +146,7 @@ void builder_test::initTestCase()
                     qCritical() << "grant role failed";
             }
 
-            if (!conn.tables().contains(SECOND_TABLE))
+            if (!conn.tables().contains(THIRD_TABLE))
             {
                 const QString createThirdSql = QString("CREATE TABLE %1 \
                                                         ( \
@@ -165,7 +191,8 @@ void builder_test::initTestCase()
     QSqlDatabase::removeDatabase(CONN_NAME);
 
     // configure connection 4 library classes
-    Config::setConnectionParams("QPSQL", "127.0.0.1", "ksvd4db", "postgres", "");
+    Config::setConnectionParams(pgDriver.isEmpty() ? QStringLiteral("QPSQL") : pgDriver,
+                                pgHost, pgDbName, pgUser, pgPassword);
     Query::setQueryLoggingEnabled(true);
 
     Query().performSQL(QString("TRUNCATE TABLE %1 CASCADE;").arg(TARGET_TABLE));
@@ -173,6 +200,9 @@ void builder_test::initTestCase()
 
 void builder_test::cleanupTestCase()
 {
+    if (!m_settingsPresent)
+        return;
+
     /* Uncomment to make real cleanup, choose appropriate */
 
     Query(TARGET_TABLE).performSQL(QString("TRUNCATE TABLE %1;").arg(TARGET_TABLE));

@@ -44,3 +44,6 @@ CMakeLists.txt.user*
 
 # builddir
 bin
+
+# CMake build directories
+build/

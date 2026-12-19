@@ -15,6 +15,8 @@
 
 #include <QDebug>
 
+#include <stdexcept>
+
 struct Query::QueryPrivate
 {
     QueryPrivate(const QString& tableName, const QString& pkey)

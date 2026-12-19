@@ -1,6 +1,6 @@
 # QSqlBuilder
 
-A small C++11 library, built over Qt, that provides rapid building & executing of SQL queries, hiding raw query text. 
+A small C++ library, built over Qt, that provides rapid building & executing of SQL queries, hiding raw query text. 
 
 ### What is it? What for?
 
@@ -210,20 +210,59 @@ res = query.select({"MAX(_id) as max_id"}).perform(); // or even like that
 
 There possible exist some other hacky ways to use the builder, I just did my best to make sure that the worst you'd get is a query error, reported through the `Query` class (exactly as Qt reports it, receiving from the database itself), all the rest builder classes and helpers are hopefully lightweight enought not to bring any unexpected trouble.
 
+## Building
+
+Two build systems are available.
+
+### CMake (primary)
+
+Requires CMake >= 3.16, a C++17 compiler and Qt 5.15 or Qt 6 with the Core, Sql and Test modules.
+
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.7.2/gcc_64
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The CMake build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static library, like the qmake project). Configuration options:
+
+- `QSQLBUILDER_BUILD_TESTS` (default `ON`) — build the unit test target.
+- `QSQLBUILDER_BUILD_INTEGRATION_TESTS` (default `OFF`) — additionally build the opt-in integration test target.
+
+Verified locally with Qt 5.15.2 and Qt 6.7.2 (MSVC 2019/2022, x64); CI covers Linux and Windows with the same versions.
+
+### qmake (legacy)
+
+The original project files are kept as they were:
+
+```sh
+qmake qsqlbuilder.pro
+make            # or jom/nmake on Windows
+```
+
+The qmake project still compiles the library and the legacy test executable unchanged.
+
 ## Tests
 
-The tests are numerous but far from being full. QtTest project contains a creation of three tables and performing some queries upon them. You'll need to set your own connection parameters, of course. Uncommenting the cleanup code there can vary usage from debugging to real smoke-test of the functional.
+Unit tests (`test/tst_unit.cpp`, CTest name `unit`) need no external database: they check SQL composition directly, and run the builder flows against a disposable SQLite database file created in a temporary directory.
 
+Recorded baseline limitation, not hidden: Qt 5.15.2 bundles SQLite 3.33, while `INSERT ... RETURNING` requires SQLite >= 3.35. On such builds the insert-path unit tests are skipped with a message (they run fully on Qt 6). The binary-value rendering documented in issue #1 (hex text, not real binary binding) is pinned by tests as the current behavior.
 
-## Requirements 
+Integration tests (`test/tst_builder_test.cpp`, the legacy QtTest suite, CTest name `integration`) target a real PostgreSQL instance and are opt-in twice: build them with `-DQSQLBUILDER_BUILD_INTEGRATION_TESTS=ON`, then point them at a **dedicated throwaway database** via environment variables:
 
-Honestly, the library has been tested on PostgreSQL only, but most of the SQL being built is simple and should be easily ported to other DB engine
-And as mentioned in the title, C++11 suppor is required.
+```
+QSQLBUILDER_TEST_PGHOST, QSQLBUILDER_TEST_PGDB, QSQLBUILDER_TEST_PGUSER   (required)
+QSQLBUILDER_TEST_PGPASSWORD, QSQLBUILDER_TEST_PGDRIVER (default QPSQL),
+QSQLBUILDER_TEST_PGPORT, QSQLBUILDER_TEST_PGROLE (default: PGUSER)        (optional)
+```
 
-Tested on:
-* PostgreSQL 9.4+
-* MSVC 2015 / gcc 5.4+
-* Qt 5.6+ (actually Qt's version should not be important, mine was Qt 5.10)
+Without these variables the suite skips itself. It creates and truncates its own tables (`some_object`, `other_table`, `third_table`) — never point it at a database with data you care about. There are no hard-coded connection parameters anymore; CI runs this suite against a disposable PostgreSQL container.
+
+## Requirements
+
+- C++17 (CMake build); the library sources themselves stay C++11-compatible for the legacy qmake project.
+- Qt 5.15 or Qt 6 (Core, Sql; Test for the tests). Verified with Qt 5.15.2 and Qt 6.7.2.
+- The library has been functionally tested on PostgreSQL (integration suite) and SQLite (unit suite); other Qt SQL drivers are not covered by tests yet.
 
 ## Credits
 
