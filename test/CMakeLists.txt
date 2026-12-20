@@ -12,6 +12,11 @@ if(QSQLBUILDER_BUILD_TESTS)
         AUTOMOC ON)
 
     add_test(NAME unit COMMAND tst_sqlbuilder_unit)
+
+    add_executable(tst_sqlbuilder_prepared tst_prepared.cpp)
+    target_link_libraries(tst_sqlbuilder_prepared PRIVATE QSqlBuilder::QSqlBuilder Qt${QT_VERSION_MAJOR}::Test)
+    set_target_properties(tst_sqlbuilder_prepared PROPERTIES AUTOMOC ON)
+    add_test(NAME prepared COMMAND tst_sqlbuilder_prepared)
 endif()
 
 if(QSQLBUILDER_BUILD_INTEGRATION_TESTS)

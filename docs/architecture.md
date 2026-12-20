@@ -24,11 +24,17 @@ struct CompiledQuery {
 };
 ```
 
-Builder state and expression composition produce a compiled query independent of connection I/O in the normal case. Execution is separate, operating on a caller-supplied QSqlDatabase with prepare(), addBindValue()/bindValue(), exec(), and error reporting. Driver/dialect selection and identifier rendering can be provided at compilation without mandatory schema introspection. Ordinary values retain original QVariant type; typed SQL NULL is explicit. Concatenate bindings in actual final SQL order, including ON before WHERE and UPDATE SET before WHERE; no global placeholder counter or guesswork about '?' in arbitrary raw SQL. Provide build() for inspection/testing and maintain a convenient perform() entry point.
+In #5, internal fragments compose SQL and ordered bindings without a connection. After resolving operand roles, the caller appends trusted SQL syntax and explicit value fragments in SQL order, for example UPDATE SET before WHERE. A value fragment emits one positional marker and retains the original QVariant, including typed SQL NULL. Compilation rejects an empty statement. The driver validates SQL syntax and schema. Dialect choices are explicit inputs to the caller's rendering code.
+
+Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements, caller-managed placeholders and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `performSQL()` or a caller-managed `QSqlQuery`, as appropriate.
+
+#6 will render its resolved CRUD operands into these fragments and pass the same compilation result to execution. The public `build()` interface remains open for review with that migration.
 
 Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle, table metadata, last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context; transactions keep their legacy `lastError()`-based logic until #7.
 
-The error/result API should distinguish compile/prepare/exec failures, successful zero rows, returned rows and generated IDs. Do not log parameter contents by default. Transactions must surface failures across the entire transaction and clean up on exceptions. Require explicit all-row write intent. Nested transactions are an explicit policy, not an accidental driver behavior.
+Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `performSQL()` cursor retains its existing connection lifetime contract. Optional prepared SQL logging prints only the SQL template.
+
+#7 defines transaction outcomes, cleanup on exceptions and explicit all-row writes. #12 defines generated-key policy.
 
 ## 3. Identifiers, values and trusted expressions
 
