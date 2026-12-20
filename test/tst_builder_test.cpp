@@ -12,6 +12,7 @@
 
 #include "Config.h"
 #include "Query.h"
+#include "QueryContext.h"
 #include "Selector.h"
 #include "Inserter.h"
 #include "Deleter.h"
@@ -39,6 +40,7 @@ private slots:
     void test_insert_sql();
 
     void test_raw_sql();
+    void test_prepared_execution();
     void test_select_basic();
     void test_star_selection();
 
@@ -335,6 +337,58 @@ void builder_test::test_raw_sql()
     }
 
     Q_ASSERT(q.numRowsAffected() > 0);
+}
+
+void builder_test::test_prepared_execution()
+{
+    using namespace QSqlBuilderInternal;
+
+    auto context = QueryContext::owned(QStringLiteral("qsqlb_prepared_sample"), QStringLiteral("id"));
+    const auto setup = context->performSQL(QStringLiteral(
+        "CREATE TEMP TABLE qsqlb_prepared_sample (id BIGINT PRIMARY KEY, label TEXT, payload BYTEA, note TEXT)"));
+    QVERIFY2(setup.isActive(), qPrintable(context->m_lastError.text()));
+
+    const qlonglong id = 5000000000;
+    const auto label = QStringLiteral("  O'Brien ? :name \u0416  ");
+    const auto payload = QByteArray::fromHex("004100ff");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QVariant note(QMetaType::fromType<QString>());
+#else
+    const QVariant note(QVariant::String);
+#endif
+
+    auto insert = SqlFragment::trustedSyntax(QStringLiteral("INSERT INTO qsqlb_prepared_sample VALUES ("));
+    insert.append(SqlFragment::value(QVariant::fromValue(id)))
+          .append(SqlFragment::trustedSyntax(QStringLiteral(", ")))
+          .append(SqlFragment::value(label))
+          .append(SqlFragment::trustedSyntax(QStringLiteral(", ")))
+          .append(SqlFragment::value(payload))
+          .append(SqlFragment::trustedSyntax(QStringLiteral(", ")))
+          .append(SqlFragment::value(note))
+          .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+    const auto compiledInsert = insert.compile();
+    const auto inserted = context->performCompiled(compiledInsert);
+    QVERIFY2(inserted.status == PreparedResult::Status::Success, qPrintable(inserted.error.text()));
+    QCOMPARE(inserted.rowsAffected, 1);
+
+    const auto duplicate = context->performCompiled(compiledInsert);
+    QCOMPARE(duplicate.status, PreparedResult::Status::ExecError);
+    QCOMPARE(duplicate.error.nativeErrorCode(), QStringLiteral("23505"));
+
+    auto select = SqlFragment::trustedSyntax(QStringLiteral(
+        "SELECT id, label, payload, note, current_setting('server_version') "
+        "FROM qsqlb_prepared_sample WHERE id = "));
+    select.append(SqlFragment::value(QVariant::fromValue(id)));
+    const auto result = context->performCompiled(select.compile());
+    QVERIFY2(result.status == PreparedResult::Status::Success, qPrintable(result.error.text()));
+    QCOMPARE(result.rows.size(), 1);
+    const auto& row = result.rows.constFirst();
+    QCOMPARE(row.size(), 5);
+    QCOMPARE(row.at(0).toLongLong(), id);
+    QCOMPARE(row.at(1).toString(), label);
+    QCOMPARE(row.at(2).toByteArray(), payload);
+    QVERIFY(row.at(3).isNull());
+    qInfo() << "PostgreSQL server version" << row.at(4).toString();
 }
 
 void builder_test::test_select_basic()
