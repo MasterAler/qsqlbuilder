@@ -142,6 +142,70 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
     return sqlQuery;
 }
 
+QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
+    const QSqlBuilderInternal::CompilationResult& compilation)
+{
+    using namespace QSqlBuilderInternal;
+    using Status = PreparedResult::Status;
+
+    if (const auto* error = std::get_if<CompileError>(&compilation))
+    {
+        m_lastError = QSqlError(QStringLiteral("QSqlBuilder::Query"), error->message, QSqlError::StatementError);
+        return {Status::CompileError, m_lastError};
+    }
+
+    m_lastError = connectionError();
+    if (m_lastError.isValid())
+        return {Status::ConnectionError, m_lastError};
+
+    const auto& statement = std::get<CompiledQuery>(compilation);
+    QSqlQuery query(m_DB);
+    if (LOG_QUERIES.load(std::memory_order_relaxed))
+        qDebug() << statement.sql();
+
+    if (!query.prepare(statement.sql()))
+    {
+        m_lastError = query.lastError();
+        return {Status::PrepareError, m_lastError};
+    }
+
+    for (const QVariant& value : statement.bindings())
+        query.addBindValue(value);
+
+    if (!query.exec())
+    {
+        m_lastError = query.lastError();
+        return {Status::ExecError, m_lastError};
+    }
+
+    PreparedResult result{Status::Success, QSqlError()};
+    if (query.isSelect())
+    {
+        const QSqlRecord record = query.record();
+        for (int column = 0; column < record.count(); ++column)
+            result.columns.append(record.fieldName(column));
+
+        while (query.next())
+        {
+            QVariantList row;
+            row.reserve(record.count());
+            for (int column = 0; column < record.count(); ++column)
+                row.append(query.value(column));
+            result.rows.append(std::move(row));
+        }
+
+        m_lastError = query.lastError();
+        if (m_lastError.isValid())
+            return {Status::ExecError, m_lastError};
+    }
+    else
+    {
+        result.rowsAffected = query.numRowsAffected();
+    }
+
+    return result;
+}
+
 QStringList QueryContext::tableColumnNames(const QString& tableName) const
 {
     QStringList result;

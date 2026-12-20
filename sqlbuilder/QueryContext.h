@@ -7,7 +7,24 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 
+#include "SqlFragment.h"
+
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
+
+namespace QSqlBuilderInternal {
+
+struct PreparedResult
+{
+    enum class Status { Success, CompileError, ConnectionError, PrepareError, ExecError };
+
+    Status status;
+    QSqlError error;
+    QStringList columns;
+    QList<QVariantList> rows;
+    int rowsAffected = -1;
+};
+
+}
 
 /*!
  * \brief The QueryContext struct
@@ -59,6 +76,8 @@ struct QueryContext
      * on a closed one fails without setting lastError().
      */
     QSqlQuery performSQL(const QString& sql);
+
+    QSqlBuilderInternal::PreparedResult performCompiled(const QSqlBuilderInternal::CompilationResult& compilation);
 
     /*!
      * \brief tableColumnNames -- list of columns of an arbitrary table, empty
