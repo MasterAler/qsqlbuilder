@@ -8,7 +8,7 @@ Keep the fluent builder, small CRUD classes, Qt types, move-only builder stages 
 
 The legacy implementation:
 - generates SQL by manually escaping values; Where.cpp stringifies comparisons and trims string data. Binary insertion issue #1 illustrates the risk;
-- uses a static connection and closes it from every Query destructor; moved-from Query and generator raw-pointer lifetime need attention;
+- connection lifetime is settled by #4: `Query(db, table)` borrows a caller-owned connection that the library never opens, closes or removes, the Config form owns one private connection per `Query`, and generators share a reference-counted execution context instead of holding a `Query` pointer;
 - resolves JOIN column names with replacement in already-generated SQL, and treats each ON pair as attached to the base table;
 - overwrites the last error during a transaction, and allows all-row mutations implicitly;
 - assumes INSERT RETURNING and int IDs.
@@ -25,6 +25,8 @@ struct CompiledQuery {
 ```
 
 Builder state and expression composition produce a compiled query independent of connection I/O in the normal case. Execution is separate, operating on a caller-supplied QSqlDatabase with prepare(), addBindValue()/bindValue(), exec(), and error reporting. Driver/dialect selection and identifier rendering can be provided at compilation without mandatory schema introspection. Ordinary values retain original QVariant type; typed SQL NULL is explicit. Concatenate bindings in actual final SQL order, including ON before WHERE and UPDATE SET before WHERE; no global placeholder counter or guesswork about '?' in arbitrary raw SQL. Provide build() for inspection/testing and maintain a convenient perform() entry point.
+
+Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle, table metadata, last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before constructing a QSqlQuery, because Qt would otherwise fall back to the application's default connection for an invalid handle or fail without setting `lastError()`. The prepared execution path belongs in that same context; transactions keep their legacy `lastError()`-based logic until #7.
 
 The error/result API should distinguish compile/prepare/exec failures, successful zero rows, returned rows and generated IDs. Do not log parameter contents by default. Transactions must surface failures across the entire transaction and clean up on exceptions. Require explicit all-row write intent. Nested transactions are an explicit policy, not an accidental driver behavior.
 
