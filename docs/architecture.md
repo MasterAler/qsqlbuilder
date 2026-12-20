@@ -8,9 +8,9 @@ Keep the fluent builder, small CRUD classes, Qt types, move-only builder stages 
 
 The current core borrows or owns its connection (#4), prepares statements
 with typed bindings (#5), uses that path for CRUD (#6) and decides
-transactions on the first failed operation on the connection (#7). The
-legacy JOIN overload still anchors column pairs to the base table. INSERT
-results still use RETURNING and integer IDs.
+transactions on the first failed operation on the connection (#7). JOINs take
+table references and predicates, and the database resolves the names (#8–#10).
+INSERT results still use RETURNING and integer IDs.
 
 ## 2. Compilation and execution
 
@@ -30,9 +30,8 @@ Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Ar
 #6 exposes `QSqlBuilder::CompilationResult` from `build()`: a
 `CompiledQuery` with SQL and bindings or a `CompileError`. Standalone
 builders take the table and explicit statement inputs. Connected builders
-resolve the legacy implicit projection, returning key and JOIN qualification
-on demand, then call the same renderer. JOIN qualification looks up exact
-column operands while rendering, including inside nested predicates.
+resolve the legacy implicit projection and the returning key on demand, then
+call the same renderer.
 
 Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
 
@@ -96,19 +95,24 @@ for driver-supplied names.
 
 #9 stores an optional `OP::Clause` with each join. The structured API renders
 ON in call order, then WHERE and HAVING, using the same predicate renderer.
-`crossJoin()` supplies a table without a predicate. The legacy pair overload
-constructs an equality predicate and retains its metadata-based qualification
-for legacy SELECT projections and WHERE. The database resolves references in
-structured ON and HAVING. See the README for migration examples.
+`crossJoin()` supplies a table without a predicate. The database resolves
+references in ON, WHERE and HAVING: a bare name shared by two sources is its
+error, never a guess. See the README for migration examples.
 
-## 4. Name resolution (open decision #10)
+## 4. Name resolution (decided in #10)
 
-Native SQL name resolution is the default: an unqualified unique column is normally resolved by the database; an ambiguous one should fail rather than be silently guessed. The metadata-aware experiment can consider:
-- Native: no schema lookup and preserve references as supplied;
-- PreferBaseTable: opt-in policy for known ambiguity only; never choose the first joined table implicitly;
-- Strict: opt-in validation when metadata is sufficient; explicit error or documented native fallback when it is not.
-
-QSqlDatabase::record() can supply actual table columns, but it does not replace query-scope semantics (aliases, self-joins, expressions, subqueries, views, JOIN USING, case and quoting). Cache only if justified, local to an explicit connection/schema with invalidation after schema changes; handle missing metadata. Build ordinary queries without a DB round trip. This feature must never modify values or assembled SQL text.
+The [ADR on #10](https://github.com/MasterAler/qsqlbuilder/issues/10#issuecomment-7893747251)
+records the decision: native resolution is the only mode. The builder
+qualifies a reference only when there is nothing to guess:
+`table["column"]`, a bare projection in a single-source SELECT, and a
+projection discovered from the base table when `select()` omits it. The
+column-pair `join()` overload and its `QSqlDatabase::record()` lookups are
+gone; there is no PreferBaseTable, Strict, schema cache or automatic
+disambiguation. An ambiguous or unknown reference is an error from the
+database. The one silent case, SQLite accepting an unresolved double-quoted
+name as a string literal, is closed by qualifying the reference, not by
+validating against metadata. Qualifying single-table WHERE columns the same
+way is a separate follow-up.
 
 ## 5. Optional declared columns (open decision #11)
 

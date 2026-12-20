@@ -18,9 +18,9 @@ struct Clause::Node
         QString op;
         std::variant<ColumnRef, QVariant, QVariantList, RawSql, std::monostate> operand;
 
-        SqlFragment render(const LegacyQualifiers& qualifiers) const
+        SqlFragment render() const
         {
-            auto sql = ReferenceRenderer::expression(column, qualifiers);
+            auto sql = ReferenceRenderer::expression(column);
             sql.append(SqlFragment::trustedSyntax(op));
             std::visit([&](const auto& rhs) {
                 using Operand = std::decay_t<decltype(rhs)>;
@@ -35,7 +35,7 @@ struct Clause::Node
                     sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
                 }
                 else if constexpr (!std::is_same_v<Operand, std::monostate>)
-                    sql.append(ReferenceRenderer::expression(rhs, qualifiers));
+                    sql.append(ReferenceRenderer::expression(rhs));
             }, operand);
             return sql;
         }
@@ -50,24 +50,24 @@ struct Clause::Node
 
     std::variant<Predicate, RawSql, Group> expression;
 
-    SqlFragment render(const LegacyQualifiers& qualifiers) const
+    SqlFragment render() const
     {
         if (const auto* predicate = std::get_if<Predicate>(&expression))
-            return predicate->render(qualifiers);
+            return predicate->render();
         if (const auto* raw = std::get_if<RawSql>(&expression))
             return ReferenceRenderer::expression(*raw);
 
         const auto& group = std::get<Group>(expression);
         if (group.kind == Kind::Not)
             return SqlFragment::trustedSyntax(QStringLiteral("NOT ("))
-                .append(group.left->render(qualifiers))
+                .append(group.left->render())
                 .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
 
         return SqlFragment::trustedSyntax(QStringLiteral("("))
-            .append(group.left->render(qualifiers))
+            .append(group.left->render())
             .append(SqlFragment::trustedSyntax(group.kind == Kind::And ? QStringLiteral(") AND (")
                                                                       : QStringLiteral(") OR (")))
-            .append(group.right->render(qualifiers))
+            .append(group.right->render())
             .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     }
 };
@@ -119,9 +119,9 @@ Clause Clause::operator||(const Clause& other) const
     return combine(Kind::Or, other);
 }
 
-SqlFragment Clause::render(const LegacyQualifiers& qualifiers) const
+SqlFragment Clause::render() const
 {
-    return m_node->render(qualifiers);
+    return m_node->render();
 }
 
 CompilationResult Clause::build() const

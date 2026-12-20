@@ -124,10 +124,10 @@ throws `std::logic_error`.
   for custom placeholders or syntax the driver interprets as bind markers.
 - Use `Clause::build()` to inspect a predicate and its bindings. The deprecated `Clause(field, op, value)` constructor treats its operator and right-hand operand as trusted SQL.
 - Connected builders read metadata at build time for an omitted SELECT
-  projection, an omitted INSERT key and legacy JOIN disambiguation. The
-  explicit metadata getters also query the connection on demand. Standalone
-  builders take the projection and RETURNING expression explicitly. With a
-  standalone JOIN, supply qualified projections wherever needed.
+  projection and an omitted INSERT key. The explicit metadata getters also
+  query the connection on demand. Standalone builders take the projection and
+  RETURNING expression explicitly. JOINs never trigger a lookup: the database
+  resolves the references.
 
 ### Structured SELECT references
 
@@ -149,8 +149,10 @@ Use `qualified({...})` to supply multiple components. The renderer puts double
 quotes around each component, doubles embedded quotes and rejects missing,
 blank or NUL-containing components at build time. An aliased table qualifies
 its columns with the alias. A single-source SELECT also qualifies bare
-projection columns with the table or its alias. References and predicates
-own their inputs and can be reused after the original table objects are destroyed.
+projection columns with the table or its alias, and `select()` without fields
+qualifies every column it discovers with the table, joined or not. References
+and predicates own their inputs and can be reused after the original table
+objects are destroyed.
 
 Legacy SELECT table, JOIN table and projection strings accept simple names
 separated by dots. Each component starts with a letter or underscore, followed
@@ -360,11 +362,10 @@ reference such as `r["naem"]` reports a missing column. Give projections
 distinct output names with `.as()` when they share a column name.
 
 `crossJoin(table)` adds a Cartesian product without an ON clause. Passing
-`Join::CROSS` to an overload that takes an ON predicate or a column pair fails
-at build time. Migrate to `crossJoin(TableRef(...))` for a Cartesian product
-or to INNER JOIN to keep a condition from a former CROSS JOIN.
+`Join::CROSS` to `join()` fails at build time: use `crossJoin(TableRef(...))`
+for a Cartesian product, or INNER JOIN to keep a condition.
 
-Like `where()`, both `join()` overloads and `crossJoin()` consume the builder.
+Like `where()`, `join()` and `crossJoin()` consume the builder.
 To extend a named builder, move it and keep the result:
 
 ```cpp
@@ -380,20 +381,34 @@ calls are arranged differently: JOIN … ON, WHERE, HAVING, then pagination.
 SQLite supports RIGHT JOIN starting with [3.39.0](https://sqlite.org/releaselog/3_39_0.html).
 For FULL JOIN, use `performSQL()` or `QSqlQuery` with a database that supports it.
 
-The legacy column-pair overload still joins the base table to the other table
-using an equality predicate:
+The column-pair overload `join("table", {"a", "b"}, type)` is gone: it picked a
+side for a name that both tables have, and not always the one you meant. Write
+the pair as a predicate and say which one you want:
 
 ```cpp
-auto rows = query.select({"id", "some_text", "name", "guid"})
-    .join("other_table_name", {"some_fkey", "id"}, Join::INNER, true)
+using namespace QSqlBuilder;
+
+// Once upon a time: .join("other_table_name", {"some_fkey", "id"}, Join::INNER, true)
+// and whose "id" was that, the base one or the joined one?
+const auto query = Query(db, "my_table");
+const auto base = TableRef(query.tableName());
+const auto other = TableRef("other_table_name");
+
+auto rows = query.select(base, {other["id"], base["some_text"], other["name"]})
+    .join(other, base["some_fkey"] == other["id"])
     .orderBy("some_text", Order::ASC)
     .perform();
 ```
 
-When this overload is used with a connected legacy SELECT, the first legacy
-join sharing each projected name with the base table determines its
-qualification. The base table wins by default. Pass `true` as shown to prefer
-the joined table. The choice also applies to matching unqualified WHERE columns.
+Nothing is looked up for a JOIN: the database resolves every reference exactly
+as written. A bare name that both tables have comes back from the database as
+an error (`ambiguous column name`), in `select()` and in `where()` alike, which
+beats a guess. So next to a JOIN either qualify the shared names with
+`table["column"]` or leave them out of the plain string list; a string
+projection with names unique among the tables, like
+`query.select({"some_text"}).join(other, ...)`, is fine as it is.
+`select()` with no fields still means "every column of my table" and keeps
+working with JOINs: those columns are qualified with the table.
 
 ### Extras 
 

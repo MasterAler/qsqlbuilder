@@ -83,19 +83,14 @@ public:
     Selector& operator=(Selector&&);
 
     /*!
-     * \brief join                      -- adds "JOIN ..." part, use thoughtfully
-     * \param otherTable                -- another table name name to be joined with
-     * \param joinColumns               -- column names to join by. TARGET table column name goes FIRST,
-     * OTHER table column name goes SECOND. That's how it is designed to work.
+     * \brief join                      -- adds "JOIN ..." part
+     * \param otherTable                -- the table to join, alias it for a self-join
+     * \param on                        -- ON predicate; it may reference the new table and any table
+     *                                     introduced earlier. Qualify its columns with table references:
+     *                                     the database resolves bare names and reports ambiguous ones
      * \param joinType                  -- INNER/LEFT/RIGHT join type. Use crossJoin() for CROSS.
-     * \param resolveDisambigToOther    -- prefer the joined table for names shared with the base
-     * table in a connected SELECT. The first join that shares each projected name wins.
-     * Its qualification also applies to matching WHERE columns.
      * \return                          -- this generator as rvalue to be reused
      */
-    Selector join(const QString& otherTable, const std::pair<QString, QString>& joinColumns
-                  , Join::JoinType joinType, bool resolveDisambigToOther = false) &&;
-
     Selector join(QSqlBuilder::TableRef otherTable, OP::Clause on, Join::JoinType joinType = Join::INNER) &&;
     Selector crossJoin(QSqlBuilder::TableRef otherTable) &&;
 
@@ -154,8 +149,7 @@ public:
 private:
     friend class Query;
     Selector(const Query* q, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
-    QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,
-                                          const QMap<QString, QStringList>& qualifiers) const;
+    QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields) const;
 
     struct SelectorPrivate;
     std::shared_ptr<QueryContext> m_context;
