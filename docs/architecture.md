@@ -9,8 +9,8 @@ Keep the fluent builder, small CRUD classes, Qt types, move-only builder stages 
 The current core borrows or owns its connection (#4), prepares statements
 with typed bindings (#5), uses that path for CRUD (#6) and decides
 transactions on the first failed operation on the connection (#7). The
-remaining legacy behaviors include JOIN pairs anchored to the base table,
-and INSERT results using RETURNING and integer IDs.
+legacy JOIN overload still anchors column pairs to the base table. INSERT
+results still use RETURNING and integer IDs.
 
 ## 2. Compilation and execution
 
@@ -71,7 +71,7 @@ Identifiers cannot be bound as SQL parameters. Model references structurally; qu
 - bound value,
 - explicit trusted SQL expression (e.g. dialect-specific expression or function).
 
-The small expression representation should retain enough structure for composition and alias resolution. A general SQL AST/parser is not a goal, but final SQL strings must not be rewritten with replace(). Preserve OP syntax, and evaluate additional operator overloads carefully (column-to-column is not column-to-string). Typical query example (proposed):
+The small expression representation retains structure for composition and alias resolution. Render each identifier and bound value from its operand. Typical query example:
 
 ```cpp
 using namespace QSqlBuilder;
@@ -94,10 +94,12 @@ the standalone equivalent is `Selector(table, projections)`. SELECT rejects
 duplicate result keys at compile time for known names and before mapping rows
 for driver-supplied names.
 
-#9 extends JOIN to accept arbitrary ON predicates, including references to
-previously joined tables, and CROSS without ON. The pair-based legacy JOIN
-already uses the same predicate renderer. See the README for migration of
-legacy projections to explicit identifiers or trusted expressions.
+#9 stores an optional `OP::Clause` with each join. The structured API renders
+ON in call order, then WHERE and HAVING, using the same predicate renderer.
+`crossJoin()` supplies a table without a predicate. The legacy pair overload
+constructs an equality predicate and retains its metadata-based qualification
+for legacy SELECT projections and WHERE. The database resolves references in
+structured ON and HAVING. See the README for migration examples.
 
 ## 4. Name resolution (open decision #10)
 

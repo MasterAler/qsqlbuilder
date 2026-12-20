@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 #include "Config.h"
 #include "Query.h"
@@ -51,6 +52,8 @@ private slots:
     void test_compile_predicates();
     void test_compile_references();
     void test_compile_projection_validation();
+    void test_compile_joins();
+    void test_compile_join_validation();
     void test_compile_crud();
     void test_compile_validation();
     void test_join_order_enum_rendering();
@@ -79,6 +82,11 @@ private slots:
     void test_join();
     void test_join_disambiguation();
     void test_multiple_joins();
+    void test_structured_join_chain();
+    void test_structured_self_join();
+    void test_cross_join();
+    void test_right_join();
+    void test_structured_having();
     void test_error_reporting();
     void test_column_getter();
 
@@ -323,6 +331,62 @@ void sqlbuilder_unit_test::test_compile_projection_validation()
         Selector(table, {table["id"], ColumnRef::qualified({"r", "id"})}).build()));
     QVERIFY(std::holds_alternative<CompileError>(
         Selector(table, {table["id"], RawSql("0").as("id")}).build()));
+}
+
+void sqlbuilder_unit_test::test_compile_joins()
+{
+    using namespace QSqlBuilder;
+    using ColumnPair = std::pair<QString, QString>;
+    using LegacyJoin = Selector (Selector::*)(const QString&, const ColumnPair&, Join::JoinType, bool) &&;
+    using StructuredJoin = Selector (Selector::*)(TableRef, OP::Clause, Join::JoinType) &&;
+    static_assert(!std::is_invocable_v<decltype(static_cast<LegacyJoin>(&Selector::join)),
+                                      Selector&, QString, ColumnPair, Join::JoinType, bool>);
+    static_assert(!std::is_invocable_v<decltype(static_cast<StructuredJoin>(&Selector::join)),
+                                      Selector&, TableRef, OP::Clause, Join::JoinType>);
+    static_assert(!std::is_invocable_v<decltype(&Selector::crossJoin), Selector&, TableRef>);
+
+    const auto users = TableRef::qualified({"app", "users"}).as("u");
+    const auto roles = TableRef("roles").as("r");
+    const auto teams = TableRef("teams").as("t");
+    const auto dates = TableRef("dates").as("d");
+    const QString roleName = QStringLiteral("t.id ?");
+    const auto teamSize = QVariant::fromValue(qlonglong{5000000000});
+
+    auto query = Selector(users, {users["id"].as("user_id"), roles["id"].as("role_id")})
+        .where(users["active"] == true);
+    query = std::move(query).join(roles, (users["role_id"] == roles["id"]) && (roles["name"] == roleName))
+        .join(teams, (roles["team_id"] == teams["id"]) && OP::GE(teams["size"], teamSize), Join::LEFT)
+        .crossJoin(dates)
+        .groupBy(QStringLiteral("u.id, r.id"))
+        .having(roles["id"] == -1)
+        .having(OP::GT(roles["id"], 4))
+        .limit(10);
+
+    compareStatement(query.build(), QStringLiteral(
+        "SELECT \"u\".\"id\" AS \"user_id\", \"r\".\"id\" AS \"role_id\" FROM \"app\".\"users\" AS \"u\" "
+        "INNER JOIN \"roles\" AS \"r\" ON (\"u\".\"role_id\" = \"r\".\"id\") AND (\"r\".\"name\" = ?) "
+        "LEFT JOIN \"teams\" AS \"t\" ON (\"r\".\"team_id\" = \"t\".\"id\") AND (\"t\".\"size\" >= ?) "
+        "CROSS JOIN \"dates\" AS \"d\" WHERE \"u\".\"active\" = ? GROUP BY u.id, r.id HAVING \"r\".\"id\" > ? LIMIT ?;"),
+        {roleName, teamSize, true, 4, 10});
+}
+
+void sqlbuilder_unit_test::test_compile_join_validation()
+{
+    using namespace QSqlBuilder;
+    const auto users = TableRef("users").as("u");
+    const auto managers = TableRef("users").as("m");
+    const auto on = users["manager_id"] == managers["id"];
+
+    QVERIFY(std::holds_alternative<CompileError>(
+        Selector(users, {users["id"], managers["id"]}).join(managers, on).build()));
+    QVERIFY(std::holds_alternative<CompileError>(
+        Selector(users, {users["id"]}).join(managers, OP::Clause::trustedSql(" ")).build()));
+    QVERIFY(std::holds_alternative<CompileError>(
+        Selector(users, {users["id"]}).join(managers, on, Join::CROSS).build()));
+    QVERIFY(std::holds_alternative<CompileError>(
+        Selector("users", {"id"}).join("managers", {"manager_id", "id"}, Join::CROSS).build()));
+    QVERIFY(std::holds_alternative<CompileError>(
+        Selector(users, {users["id"]}).crossJoin(TableRef("")).build()));
 }
 
 void sqlbuilder_unit_test::test_compile_crud()
@@ -1022,6 +1086,119 @@ void sqlbuilder_unit_test::test_multiple_joins()
     QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 1);
 }
 
+void sqlbuilder_unit_test::test_structured_join_chain()
+{
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    const auto objects = TableRef(TARGET_TABLE).as("obj");
+    const auto entries = TableRef(SECOND_TABLE).as("e");
+    const auto dates = TableRef(THIRD_TABLE).as("d");
+    Query query;
+    const auto rows = query.select(objects, {ColumnRef("some_text"), dates["some_date"]})
+        .where(objects["_id"] == 1)
+        .join(entries, (objects["_id"] == entries["some_fkey"]) && (entries["some_text"] != "OT_3"))
+        .join(dates, (entries["date_fkey"] == dates["_id"]) && OP::GE(dates["some_date"], "2026-01-02"), Join::LEFT)
+        .orderBy(QStringLiteral("some_text"), Order::ASC)
+        .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows.at(0).toMap().value("some_text").toString(), QStringLiteral("OT_1"));
+    QVERIFY(rows.at(0).toMap().value("some_date").isNull());
+    QCOMPARE(rows.at(1).toMap().value("some_text").toString(), QStringLiteral("OT_2"));
+    QCOMPARE(rows.at(1).toMap().value("some_date").toString(), QStringLiteral("2026-01-02"));
+}
+
+void sqlbuilder_unit_test::test_structured_self_join()
+{
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    QVERIFY(exec(QStringLiteral("CREATE TABLE join_staff (id INTEGER PRIMARY KEY, manager_id INTEGER)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO join_staff VALUES (1, 2), (2, NULL), (3, 2)")));
+    const auto staff = TableRef("join_staff");
+    const auto employee = staff.as("e");
+    const auto manager = staff.as("m");
+    Query query;
+    const auto rows = query.select(employee, {employee["id"].as("employee_id"), manager["id"].as("manager_id")})
+        .join(manager, employee["manager_id"] == manager["id"])
+        .where(employee["id"] == 1)
+        .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().toMap().value("employee_id").toInt(), 1);
+    QCOMPARE(rows.first().toMap().value("manager_id").toInt(), 2);
+
+    const auto outOfScope = query.select(employee, {employee["id"]})
+        .join(manager, staff["manager_id"] == manager["id"])
+        .perform();
+    QVERIFY(query.hasError());
+    QVERIFY(outOfScope.isEmpty());
+
+    const auto duplicate = query.select(employee, {RawSql("e.id"), RawSql("m.id")})
+        .join(manager, employee["manager_id"] == manager["id"])
+        .perform();
+    QVERIFY(query.hasError());
+    QVERIFY(duplicate.isEmpty());
+    QVERIFY(query.lastError().text().contains(QStringLiteral("Duplicate SELECT result name: id")));
+}
+
+void sqlbuilder_unit_test::test_cross_join()
+{
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    const auto objects = TableRef(TARGET_TABLE).as("o");
+    const auto dates = TableRef(THIRD_TABLE).as("d");
+    Query query;
+    const auto rows = query.select(objects, {objects["_id"].as("object_id"), dates["_id"].as("date_id")})
+        .crossJoin(dates)
+        .where(OP::LE(objects["_id"], 2))
+        .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QSet<QPair<int, int>> combinations;
+    for (const auto& row : rows)
+        combinations.insert({row.toMap().value("object_id").toInt(), row.toMap().value("date_id").toInt()});
+    QCOMPARE(rows.size(), 6);
+    QCOMPARE(combinations.size(), 6);
+}
+
+void sqlbuilder_unit_test::test_right_join()
+{
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    qInfo() << "SQLite version for RIGHT JOIN:" << m_sqliteVersion;
+    const auto entries = TableRef(SECOND_TABLE).as("e");
+    const auto objects = TableRef(TARGET_TABLE).as("o");
+    Query query;
+    const auto rows = query.select(entries, {entries["some_text"], objects["_id"]})
+        .join(objects, entries["some_fkey"] == objects["_id"], Join::RIGHT)
+        .where(objects["_id"] == 3)
+        .perform();
+    if (QVersionNumber::fromString(m_sqliteVersion) < QVersionNumber(3, 39))
+    {
+        QVERIFY(query.hasError());
+        QVERIFY(rows.isEmpty());
+        return;
+    }
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    QVERIFY(rows.first().toMap().value("some_text").isNull());
+}
+
+void sqlbuilder_unit_test::test_structured_having()
+{
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    const auto entries = TableRef(SECOND_TABLE).as("e");
+    Query query;
+    const auto rows = query.select(entries, {entries["some_fkey"], RawSql("COUNT(*)").as("total")})
+        .groupBy(QStringLiteral("e.some_fkey"))
+        .having(OP::GE(entries["some_fkey"], 2))
+        .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().toMap().value("some_fkey").toInt(), 2);
+    QCOMPARE(rows.first().toMap().value("total").toInt(), 1);
+}
+
 void sqlbuilder_unit_test::test_error_reporting()
 {
     SKIP_WITHOUT_SQLITE();
@@ -1036,7 +1213,7 @@ void sqlbuilder_unit_test::test_error_reporting()
     noQuery.select().perform();
     QVERIFY(noQuery.lastError().isValid());
 
-    noQuery.select().join(QStringLiteral("fuu"), {QStringLiteral("lsodf"), QStringLiteral("idd")}, Join::CROSS).perform();
+    noQuery.select({"*"}).crossJoin(QSqlBuilder::TableRef("fuu")).perform();
     QVERIFY(noQuery.lastError().isValid());
 
     noQuery.insert({QStringLiteral("lol")}).values({112, 3333}).perform();

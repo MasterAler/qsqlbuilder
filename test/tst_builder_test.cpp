@@ -556,7 +556,7 @@ void builder_test::test_error_reporting()
     no_query.select().perform();
     Q_ASSERT(no_query.lastError().isValid());
 
-    no_query.select().join("fuu", {"lsodf", "idd"}, Join::CROSS).perform();
+    no_query.select({"*"}).crossJoin(QSqlBuilder::TableRef("fuu")).perform();
     Q_ASSERT(no_query.lastError().isValid());
 
     no_query.insert({"lol"}).values({112, 3333}).perform();
