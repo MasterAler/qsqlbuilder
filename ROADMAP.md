@@ -1,6 +1,6 @@
 # QSqlBuilder roadmap
 
-Status: development plan, not a feature list or release guarantee. Concrete work, dependencies and acceptance criteria live in [GitHub Issues](https://github.com/MasterAler/qsqlbuilder/issues). The code on `master` is the legacy implementation until changes land.
+Status: development plan, not a feature list or release guarantee. Concrete work, dependencies and acceptance criteria live in [GitHub Issues](https://github.com/MasterAler/qsqlbuilder/issues). The baseline build (#3) has landed. The stages below describe the intended API as the legacy implementation evolves.
 
 ## Product direction
 
@@ -26,12 +26,21 @@ Potential follow-ups, deliberately not required to ship a useful first version:
 
 Candidate releases: 0.2 (safe core), 0.3 (modern DSL/build), 0.4 (dialect coverage), 1.0 (documented stable API/package). These are proposed planning labels, not committed dates or tags.
 
-## How to start
+## Compilation and execution
+
+Keep the fluent API. A builder stores the statement being written. `build()` compiles that state into SQL and ordered, typed bindings. `perform()` uses the same compilation path and executes the result on the selected connection. These names describe responsibilities and leave room for API review.
+
+- **#4** lets builders retain a shared `QueryContext` for connection lifetime and execution. Keep that dependency out of expressions, the compiler and compiled statements. Legacy metadata helpers may still use the connection.
+- **#5–#6** provide a way to construct and compile ordinary statements with explicit inputs without creating a connected `Query`. Keep metadata lookups for implicit columns or keys lazy and isolated. Supply dialect choices as plain inputs so #12 can vary SQL rendering without duplicating CRUD builders.
+- **#6–#8** preserve the distinction between identifiers, bound values and trusted expressions until rendering. #6 establishes the internal representation. #8 adds public references, aliases and quoting. #9 reuses those expressions for JOIN.
+- **#5 and #7** separate each operation's result from transaction state. #7 defines how operations participate in a transaction across multiple builders on one connection. A later success must never hide an earlier failure.
+
+## Work order
 
 1. #3 first; narrowly fix the build and make tests safe.
-2. #4 and #5 next. Coordinate or sequence them because both touch Query; do not make competing changes to the same files.
-3. #6, then #7 and #8. #15 adds focused regression tests after #6 lands.
-4. #9, #12 and #13 after their dependencies. #10/#11 are design spikes, not implementation mandates. #16 updates documentation and examples once the API is stable.
+2. Land #4 before integrating #5 into `Query`. Pure compilation work can proceed independently.
+3. Migrate CRUD in #6, then prioritize #7 and proceed to #8. Start #15 alongside #7 once #6 lands.
+4. #9 and #12 can proceed after #8. Verify #13 after both land. Finish #16 with the verified driver matrix and package in #17.
 
 The existing [binary insert report #1](https://github.com/MasterAler/qsqlbuilder/issues/1) must not be closed merely because parameterized insertion works on SQLite or PostgreSQL.
 
