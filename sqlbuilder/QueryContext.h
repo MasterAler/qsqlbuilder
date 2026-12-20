@@ -8,6 +8,7 @@
 #include <QSqlError>
 
 #include "CompiledQuery.h"
+#include "ExecutionResult.h"
 
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
 
@@ -15,7 +16,7 @@ namespace QSqlBuilderInternal {
 
 struct PreparedResult
 {
-    enum class Status { Success, CompileError, ConnectionError, PrepareError, ExecError };
+    using Status = QSqlBuilder::ExecutionResult::Status;
 
     PreparedResult(Status operationStatus, const QSqlError& operationError)
         : status(operationStatus), error(operationError)
@@ -74,6 +75,21 @@ struct QueryContext
     static QueryContext& forExecution(QueryContext* context);
 
     /*!
+     * \brief transactionActive -- whether this thread runs a Query::withTransaction()
+     * on the context's connection right now
+     */
+    bool transactionActive() const;
+
+    /*!
+     * \brief transactionFailure -- the failure an operation reports when the transaction
+     * on the context's connection has already failed; an invalid error otherwise.
+     * Once a transaction has failed, nothing more is sent to the driver on its
+     * connection: an engine may end the transaction by itself (SQLite does for
+     * some errors), and a statement sent afterwards would run, and persist, outside it.
+     */
+    QSqlError transactionFailure() const;
+
+    /*!
      * \brief performSQL -- executes raw SQL on the connection and records the error.
      * A connection that is invalid, closed or bound to another thread fails here
      * before any driver is touched and returns a query detached from every
@@ -110,6 +126,34 @@ private:
 
     QString connectionProblem() const;
 
+    // Stores the error of the operation that just failed and hands it to the
+    // transaction running on the connection, if any
+    QSqlError recordFailure(const QSqlError& error);
+
     // non-empty only for a connection this context created and owns
     QString             m_ownedConnectionName;
+};
+
+/*!
+ * \brief The TransactionScope struct
+ * is the failure record of one transaction. While it exists, every operation
+ * that fails on its connection in its thread is reported to it, whichever
+ * QueryContext ran it, so that the transaction decides on the first failure
+ * and never on the last error a context happens to hold. Created by
+ * Query::withTransaction() once BEGIN succeeded, destroyed when it ends.
+ * Internal helper: not part of the public API.
+ */
+struct TransactionScope
+{
+    explicit TransactionScope(const QSqlDatabase& db);
+    ~TransactionScope();
+
+    TransactionScope(const TransactionScope&) = delete;
+    TransactionScope& operator=(const TransactionScope&) = delete;
+
+    // the first failure reported on the connection; invalid while all went well
+    QSqlError error;
+
+private:
+    QString m_connectionName;
 };

@@ -39,6 +39,12 @@ QSqlBuilder::CompilationResult Deleter::build() const
 
 bool Deleter::perform() &&
 {
+    return std::move(*this).execute().rowsAffected > 0;
+}
+
+QSqlBuilder::ExecutionResult Deleter::execute() &&
+{
     auto& context = QueryContext::forExecution(m_context.get());
-    return context.performCompiled(build()).rowsAffected > 0;
+    const auto executed = context.performCompiled(build());
+    return {executed.status, executed.error, executed.rowsAffected};
 }

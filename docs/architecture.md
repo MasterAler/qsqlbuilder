@@ -7,10 +7,10 @@ This is a forward-looking design note, not documentation of implemented features
 Keep the fluent builder, small CRUD classes, Qt types, move-only builder stages where useful, and boolean predicate composition with OP::EQ/IN, &&, || and !. Avoid ORM models, reflection, tracking/persistence state and schema migration frameworks.
 
 The current core borrows or owns its connection (#4), prepares statements
-with typed bindings (#5), and uses that path for CRUD (#6). The remaining
-legacy behaviors include implicit all-row UPDATEs, transaction outcomes driven
-by the last error, JOIN pairs anchored to the base table, and INSERT results
-using RETURNING and integer IDs.
+with typed bindings (#5), uses that path for CRUD (#6) and decides
+transactions on the first failed operation on the connection (#7). The
+remaining legacy behaviors include JOIN pairs anchored to the base table,
+and INSERT results using RETURNING and integer IDs.
 
 ## 2. Compilation and execution
 
@@ -34,11 +34,35 @@ resolve the legacy implicit projection, returning key and JOIN qualification
 on demand, then call the same renderer. JOIN qualification looks up exact
 column operands while rendering, including inside nested predicates.
 
-Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context; transactions keep their legacy `lastError()`-based logic until #7.
+Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
 
 Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `performSQL()` cursor retains its existing connection lifetime contract. Optional prepared SQL logging prints only the SQL template.
 
-#7 defines transaction outcomes, cleanup on exceptions and explicit all-row writes. #12 defines generated-key policy.
+Transactions (#7): `Query::withTransaction()` runs a callback between BEGIN and
+COMMIT or ROLLBACK on the connection of the Query it was called on, and returns a
+`TransactionResult` with the status (Committed, RolledBack, BeginFailed,
+CommitFailed, RollbackFailed), the first failure and a failed ROLLBACK. While the
+callback runs, a transaction scope registered for the connection in its thread
+receives the error of every operation that fails there through the library,
+whichever `QueryContext` ran it, including builders retained from temporaries,
+failures before the driver is reached and driver calls that fail without an
+error; the first one decides the outcome, and a stale `lastError()` does not.
+After a failure nothing more is dispatched on that connection: each further
+operation fails with a transaction error naming the cause, because an engine may
+end the transaction by itself and a later statement would persist outside it.
+The context that started the transaction is kept alive across the callback.
+Nested calls on the connection are refused, an exception from the callback is
+rethrown after the rollback. The registry is thread-local and keyed by
+connection name: nothing is shared between connections or threads. Limits: a
+caller-driven `QSqlQuery`, a transaction begun outside the library and
+operations attempted from another thread (which fail with a connection error)
+are not tracked; the legacy `bool transact()` is kept as a wrapper that reports
+only whether the transaction committed.
+
+Write safety (#7): an UPDATE without `where()` fails compilation unless
+`allRows()` allows it; DELETE always requires an explicit clause. UPDATE and
+DELETE return the affected-row count or the error from `execute()`; `perform()`
+keeps its "affected rows > 0" meaning. #12 defines generated-key policy.
 
 ## 3. Identifiers, values and trusted expressions
 

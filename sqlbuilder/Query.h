@@ -4,6 +4,7 @@
 #include <functional>
 #include <QStringList>
 
+#include "TransactionResult.h"
 #include "Where.h"
 
 QT_FORWARD_DECLARE_CLASS(QSqlDatabase)
@@ -119,13 +120,36 @@ public:
     Updater  update(const QVariantMap& updateValues) const;
 
     /*!
-     * \brief transact      -- executes the given commands in a trancation
-     * \param operations    -- some callable, containing queries' execution. It may move or
+     * \brief withTransaction -- runs the operations inside a transaction on this Query's
+     *                         connection and reports how it ended
+     * \param operations      -- some callable, containing queries' execution. It may move or
      *                         reassign this very Query on the same thread: the transaction is
-     *                         committed or rolled back on the connection it started on, and the
-     *                         errors that decide it are read from that context
-     * \return              -- success/failure of the transaction, false with a recorded
-     *                         connection error if the connection cannot be used
+     *                         committed or rolled back on the connection it started on
+     * \return                -- Committed, RolledBack, BeginFailed (nothing ran: unusable
+     *                         connection, failed BEGIN or a nested call, which is refused on
+     *                         every database), CommitFailed or RollbackFailed; the deciding
+     *                         failure is also recorded as lastError()
+     * Every operation that fails on the connection during the call decides the outcome,
+     *                         through whichever Query or builder retained from a temporary it
+     *                         ran: compilation, connection, prepare and execution failures all
+     *                         count, also a driver call that fails without reporting an error.
+     *                         The first one is TransactionResult::error and rolls the transaction
+     *                         back. From then on nothing more is sent to the driver on that
+     *                         connection, raw SQL included: an engine may end the transaction
+     *                         by itself, and a statement sent afterwards would persist outside
+     *                         it. Each further operation fails with a transaction error naming
+     *                         that cause (ExecutionResult::Status::TransactionFailed). Operations
+     *                         on other connections, a caller's own QSqlQuery and a transaction
+     *                         begun outside the library are not seen.
+     * \throws                -- whatever the callback throws, after the rollback; a ROLLBACK
+     *                         that fails on the way is recorded as lastError() and warned about
+     */
+    QSqlBuilder::TransactionResult withTransaction(std::function<void()>&& operations);
+
+    /*!
+     * \brief transact      -- compatibility form of withTransaction()
+     * \param operations    -- the same callable, with the same guarantees
+     * \return              -- whether the transaction was committed; lastError() says why it was not
      */
     bool     transact(std::function<void()>&& operations);
 

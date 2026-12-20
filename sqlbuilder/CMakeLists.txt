@@ -14,6 +14,8 @@ add_library(QSqlBuilder STATIC
     Updater.cpp
     Config.h
     CompiledQuery.h
+    ExecutionResult.h
+    TransactionResult.h
     Query.h
     QueryContext.h
     SqlFragment.h
