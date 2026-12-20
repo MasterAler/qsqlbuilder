@@ -8,25 +8,36 @@
 #include <optional>
 #include <utility>
 
-using QSqlBuilderInternal::quoteColumn;
-using QSqlBuilderInternal::SqlFragment;
+using namespace QSqlBuilder;
+using namespace QSqlBuilderInternal;
+
+static QList<Projection> legacyProjection(const QStringList& fields)
+{
+    QList<Projection> projection;
+    for (const QString& field : fields)
+    {
+        if (field == QLatin1String("*"))
+            projection.append(RawSql(field));
+        else
+            projection.append(ColumnRef::qualified(parseSimpleName(field)));
+    }
+    return projection;
+}
 
 struct Selector::SelectorPrivate
 {
     struct JoinPart
     {
-        QString table;
+        TableRef table;
+        QString legacyName;
         std::pair<QString, QString> columns;
         Join::JoinType type;
         bool preferJoinedTable;
     };
 
-    SelectorPrivate(const QString& table, const QStringList& fields)
-        : table(table), fields(fields)
-    { }
-
-    QString table;
-    QStringList fields;
+    TableRef table;
+    QList<Projection> fields;
+    QString legacyName;
     std::optional<OP::Clause> where;
     QString order;
     QString having;
@@ -35,24 +46,27 @@ struct Selector::SelectorPrivate
     std::optional<int> offset;
     QList<JoinPart> joins;
 
-    QString qualifiedColumn(const QString& table, const QString& column) const
+    bool needsMetadata() const
     {
-        return quoteColumn(table) + QLatin1Char('.') + quoteColumn(column);
+        return !legacyName.isEmpty() && (fields.isEmpty() || !joins.isEmpty());
     }
 
-    QMap<QString, QString> resolveLegacyColumns(const QueryContext& context,
-                                                const QStringList& baseColumns, const QStringList& projection) const
+    LegacyQualifiers resolveLegacyColumns(const QueryContext& context,
+                                          const QStringList& baseColumns, const QList<Projection>& projection) const
     {
         const QSet<QString> base(baseColumns.cbegin(), baseColumns.cend());
-        QMap<QString, QString> qualifiers;
+        LegacyQualifiers qualifiers;
         for (const auto& join : joins)
         {
-            const auto joinedColumns = context.tableColumnNames(join.table);
+            if (join.legacyName.isEmpty())
+                continue;
+            const auto joinedColumns = context.tableColumnNames(join.legacyName);
             const QSet<QString> joined(joinedColumns.cbegin(), joinedColumns.cend());
-            for (const QString& name : projection)
+            for (const auto& field : projection)
             {
+                const QString name = ReferenceRenderer::unqualifiedColumn(field);
                 if (base.contains(name) && joined.contains(name) && !qualifiers.contains(name))
-                    qualifiers.insert(name, join.preferJoinedTable ? join.table : table);
+                    qualifiers.insert(name, ReferenceRenderer::qualifier(join.preferJoinedTable ? join.table : table));
             }
         }
         return qualifiers;
@@ -60,12 +74,27 @@ struct Selector::SelectorPrivate
 };
 
 Selector::Selector(const Query* q, const QStringList& fields)
-    : m_context(Query::contextOf(q)), impl(new SelectorPrivate(q->m_tableName, fields))
-{ }
+    : Selector(q->m_tableName, fields)
+{
+    m_context = Query::contextOf(q);
+}
 
 Selector::Selector(const QString& table, const QStringList& fields)
-    : impl(new SelectorPrivate(table, fields))
+{
+    auto parts = parseSimpleName(table);
+    const QString legacyName = parts.isEmpty() ? QString() : table;
+    impl.reset(new SelectorPrivate{TableRef::qualified(std::move(parts)), legacyProjection(fields), legacyName});
+}
+
+Selector::Selector(TableRef table, QList<Projection> fields)
+    : impl(new SelectorPrivate{std::move(table), std::move(fields)})
 { }
+
+Selector::Selector(const Query* q, TableRef table, QList<Projection> fields)
+    : Selector(std::move(table), std::move(fields))
+{
+    m_context = Query::contextOf(q);
+}
 
 Selector::~Selector() = default;
 Selector::Selector(Selector&&) = default;
@@ -74,11 +103,14 @@ Selector& Selector::operator=(Selector&&) = default;
 Selector Selector::join(const QString& otherTable, const std::pair<QString, QString>& joinColumns,
                         Join::JoinType joinType, bool resolveDisambigToOther)
 {
-    impl->joins.append(SelectorPrivate::JoinPart{otherTable, joinColumns, joinType, resolveDisambigToOther});
+    auto parts = parseSimpleName(otherTable);
+    const QString legacyName = parts.isEmpty() ? QString() : otherTable;
+    impl->joins.append(SelectorPrivate::JoinPart{TableRef::qualified(std::move(parts)),
+                                                 legacyName, joinColumns, joinType, resolveDisambigToOther});
     return std::move(*this);
 }
 
-Selector Selector::where(OP::Clause&& clause) &&
+Selector Selector::where(OP::Clause clause) &&
 {
     impl->where = std::move(clause);
     return std::move(*this);
@@ -116,20 +148,18 @@ Selector Selector::offset(int offset) &&
 
 QSqlBuilder::CompilationResult Selector::build() const
 {
-    if (impl->table.trimmed().isEmpty())
-        return QSqlBuilder::CompileError{QStringLiteral("SELECT requires a target table")};
-
-    QStringList fields = impl->fields;
-    QMap<QString, QString> qualifiers;
-    if (m_context && (fields.isEmpty() || !impl->joins.isEmpty()))
+    auto fields = impl->fields;
+    LegacyQualifiers qualifiers;
+    if (m_context && impl->needsMetadata())
     {
         const auto error = m_context->connectionError();
         if (error.isValid())
             return QSqlBuilder::CompileError{error.databaseText()};
 
-        const auto baseColumns = m_context->tableColumnNames(impl->table);
+        const auto baseColumns = m_context->tableColumnNames(impl->legacyName);
         if (fields.isEmpty())
-            fields = baseColumns;
+            for (const QString& name : baseColumns)
+                fields.append(ColumnRef(name));
 
         qualifiers = impl->resolveLegacyColumns(*m_context, baseColumns, fields);
     }
@@ -140,29 +170,33 @@ QSqlBuilder::CompilationResult Selector::build() const
     return compile(fields, qualifiers);
 }
 
-QSqlBuilder::CompilationResult Selector::compile(const QStringList& fields,
-                                                const QMap<QString, QString>& qualifiers) const
+QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields,
+                                                const LegacyQualifiers& qualifiers) const
 {
-    const bool discoveredFields = impl->fields.isEmpty();
-    QStringList projection;
-    for (const QString& field : fields)
+    auto sql = SqlFragment::trustedSyntax(QStringLiteral("SELECT "));
+    QSet<QString> outputNames;
+    for (auto field = fields.cbegin(); field != fields.cend(); ++field)
     {
-        const auto qualifier = qualifiers.constFind(field);
-        if (qualifier != qualifiers.cend())
-            projection.append(impl->qualifiedColumn(*qualifier, field));
-        else
-            projection.append(discoveredFields ? quoteColumn(field) : field);
+        const QString name = ReferenceRenderer::outputName(*field);
+        if (!name.isEmpty())
+        {
+            if (outputNames.contains(name))
+                return CompileError{QStringLiteral("Duplicate SELECT result name: %1; use distinct projection aliases").arg(name)};
+            outputNames.insert(name);
+        }
+        if (field != fields.cbegin())
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
+        sql.append(ReferenceRenderer::projection(*field, qualifiers));
     }
-
-    auto sql = SqlFragment::trustedSyntax(QStringLiteral("SELECT %1 FROM %2")
-                                              .arg(projection.join(QStringLiteral(", ")), impl->table));
+    sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FROM "))).append(ReferenceRenderer::table(impl->table));
 
     for (const auto& join : impl->joins)
     {
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN %2 ON %3 = %4")
-            .arg(QVariant::fromValue(join.type).toString(), join.table,
-                 impl->qualifiedColumn(impl->table, join.columns.first),
-                 impl->qualifiedColumn(join.table, join.columns.second))));
+        const auto on = impl->table[join.columns.first] == join.table[join.columns.second];
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN ").arg(QVariant::fromValue(join.type).toString())))
+            .append(ReferenceRenderer::table(join.table))
+            .append(SqlFragment::trustedSyntax(QStringLiteral(" ON ")))
+            .append(on.render());
     }
 
     if (impl->where)
@@ -180,10 +214,10 @@ QSqlBuilder::CompilationResult Selector::compile(const QStringList& fields,
 QVariantList Selector::perform() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    if ((impl->fields.isEmpty() || !impl->joins.isEmpty()) && !context.checkConnection())
+    if (impl->needsMetadata() && !context.checkConnection())
         return {};
 
-    const auto executed = context.performCompiled(build());
+    const auto executed = context.performCompiled(build(), QueryContext::ResultColumns::UniqueNames);
     QVariantList result;
     result.reserve(executed.rows.size());
     for (const auto& row : executed.rows)

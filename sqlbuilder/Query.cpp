@@ -8,6 +8,7 @@
 #include "Updater.h"
 
 #include <QHash>
+#include <QSet>
 #include <QSqlRecord>
 #include <QSqlQuery>
 #include <QSqlError>
@@ -226,7 +227,7 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
 }
 
 QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
-    const QSqlBuilder::CompilationResult& compilation)
+    const QSqlBuilder::CompilationResult& compilation, ResultColumns columns)
 {
     using namespace QSqlBuilder;
     using namespace QSqlBuilderInternal;
@@ -262,8 +263,21 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
     if (query.isSelect())
     {
         const QSqlRecord record = query.record();
+        QSet<QString> names;
         for (int column = 0; column < record.count(); ++column)
-            result.columns.append(record.fieldName(column));
+        {
+            const QString name = record.fieldName(column);
+            if (columns == ResultColumns::UniqueNames)
+            {
+                if (names.contains(name))
+                    return {Status::ExecError, recordFailure(QSqlError(
+                        QStringLiteral("QSqlBuilder::Query"),
+                        QStringLiteral("Duplicate SELECT result name: %1; use distinct projection aliases").arg(name),
+                        QSqlError::StatementError))};
+                names.insert(name);
+            }
+            result.columns.append(name);
+        }
 
         while (query.next())
         {
@@ -377,6 +391,11 @@ QStringList Query::tableColumnNames(const QString& tableName) const
 Selector Query::select(const QStringList& fields) const
 {
     return Selector(this, fields);
+}
+
+Selector Query::select(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields) const
+{
+    return Selector(this, std::move(table), std::move(fields));
 }
 
 Inserter Query::insert(const QStringList& fields) const

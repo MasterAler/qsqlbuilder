@@ -25,8 +25,17 @@ SqlFragment SqlFragment::value(const QVariant& value)
     return fragment;
 }
 
+SqlFragment SqlFragment::invalid(QString message)
+{
+    SqlFragment fragment;
+    fragment.m_error = std::move(message);
+    return fragment;
+}
+
 SqlFragment& SqlFragment::append(SqlFragment fragment)
 {
+    if (m_error.isEmpty())
+        m_error = std::move(fragment.m_error);
     m_sql += fragment.m_sql;
     m_bindings += fragment.m_bindings;
     return *this;
@@ -34,6 +43,8 @@ SqlFragment& SqlFragment::append(SqlFragment fragment)
 
 QSqlBuilder::CompilationResult SqlFragment::compile() const
 {
+    if (!m_error.isEmpty())
+        return QSqlBuilder::CompileError{m_error};
     if (m_sql.trimmed().isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("SQL statement is empty")};
 

@@ -99,7 +99,9 @@ struct QueryContext
      */
     QSqlQuery performSQL(const QString& sql);
 
-    QSqlBuilderInternal::PreparedResult performCompiled(const QSqlBuilder::CompilationResult& compilation);
+    enum class ResultColumns { Ordered, UniqueNames };
+    QSqlBuilderInternal::PreparedResult performCompiled(
+        const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered);
 
     /*!
      * \brief tableColumnNames -- list of columns of an arbitrary table, empty

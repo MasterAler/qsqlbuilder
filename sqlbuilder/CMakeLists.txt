@@ -7,6 +7,7 @@ add_library(QSqlBuilder STATIC
     Config.cpp
     Query.cpp
     SqlFragment.cpp
+    SqlReferences.cpp
     Selector.cpp
     Where.cpp
     Inserter.cpp
@@ -19,6 +20,7 @@ add_library(QSqlBuilder STATIC
     Query.h
     QueryContext.h
     SqlFragment.h
+    SqlReferences.h
     Selector.h
     Where.h
     Inserter.h

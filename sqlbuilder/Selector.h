@@ -61,8 +61,7 @@ public:
  * \brief The Selector class
  * is the most complex generator class, the SELECT query generator.
  * Repeated calls replace the corresponding clause. join() accumulates joins
- * in call order. Projection strings can contain trusted SQL expressions and
- * aliases. The driver supplies the names used as keys in the result maps.
+ * in call order. Use Projection for explicit aliases and trusted expressions.
  */
 class Selector
 {
@@ -77,6 +76,7 @@ public:
      */
     explicit Selector(const Query* q, const QStringList& fields);
     Selector(const QString& table, const QStringList& fields);
+    Selector(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     ~Selector();
 
     Selector(Selector&&);
@@ -101,7 +101,7 @@ public:
      * \param clause    -- some aggregated clause
      * \return          -- this generator as rvalue to be reused
      */
-    Selector where(OP::Clause&& clause) &&;
+    Selector where(OP::Clause clause) &&;
 
     /*!
      * \brief limit -- "LIMIT x" part
@@ -148,7 +148,10 @@ public:
     QVariantList perform() &&;
 
 private:
-    QSqlBuilder::CompilationResult compile(const QStringList& fields, const QMap<QString, QString>& qualifiers) const;
+    friend class Query;
+    Selector(const Query* q, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
+    QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,
+                                          const QMap<QString, QStringList>& qualifiers) const;
 
     struct SelectorPrivate;
     std::shared_ptr<QueryContext> m_context;

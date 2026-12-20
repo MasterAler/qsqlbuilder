@@ -74,16 +74,30 @@ Identifiers cannot be bound as SQL parameters. Model references structurally; qu
 The small expression representation should retain enough structure for composition and alias resolution. A general SQL AST/parser is not a goal, but final SQL strings must not be rewritten with replace(). Preserve OP syntax, and evaluate additional operator overloads carefully (column-to-column is not column-to-string). Typical query example (proposed):
 
 ```cpp
-const auto u = Table("users").as("u");
-const auto r = Table("roles").as("r");
-auto rows = Query(db, u)
-    .select({u["id"], u["name"], r["title"]})
+using namespace QSqlBuilder;
+
+const auto u = TableRef("users").as("u");
+const auto r = TableRef("roles").as("r");
+auto rows = Query(db)
+    .select(u, {u["id"], u["name"], r["title"]})
     .join(r, u["role_id"] == r["id"])
-    .where((u["active"] == true) && OP::IS_NULL("deleted_at"))
+    .where((u["active"] == true) && OP::IS_NULL(u["deleted_at"]))
     .perform();
 ```
 
-JOIN ON is an expression, not a pair of column names; a later join may refer to a previously joined source. Support aliases and self-joins, CROSS without ON, and clear projection aliases. A QVariantMap cannot represent duplicate output keys; define an explicit duplicate-key policy instead of silently losing data. The raw SQL escape hatch remains available for advanced queries, with caller responsibility for trusted syntax. Connection lifetime and result ownership must be independently reviewed.
+In #8, `TableRef`, `ColumnRef` and `Projection` own their names, qualifiers
+and aliases. `OP::Clause` owns its expression tree and keeps columns, bound
+QVariants and `RawSql` distinct. Predicate and projection rendering share the
+same reference renderer. It uses ANSI double quoting without a connection.
+The explicit-source overload is `Query(db).select(table, projections)`, and
+the standalone equivalent is `Selector(table, projections)`. SELECT rejects
+duplicate result keys at compile time for known names and before mapping rows
+for driver-supplied names.
+
+#9 extends JOIN to accept arbitrary ON predicates, including references to
+previously joined tables, and CROSS without ON. The pair-based legacy JOIN
+already uses the same predicate renderer. See the README for migration of
+legacy projections to explicit identifiers or trusted expressions.
 
 ## 4. Name resolution (open decision #10)
 
@@ -101,7 +115,7 @@ Declaration must remain optional. Compare three levels of ergonomics:
 2. Explicit declaration once, with named C++ members and optional value types, no macros. One possible prototype:
 
 ```cpp
-// Conceptual only — TableRef and ColumnRef API is not yet implemented.
+// Conceptual typed table wrapper around TableRef and ColumnRef.
 struct Users {
     TableRef table;
     ColumnRef id;
@@ -109,7 +123,7 @@ struct Users {
     ColumnRef roleId;
 
     explicit Users(QString alias)
-        : table(Table("users").as(alias)),
+        : table(TableRef("users").as(alias)),
           id(table["id"]),
           name(table["name"]),
           roleId(table["role_id"]) {}

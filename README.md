@@ -97,7 +97,7 @@ Construct a builder directly to inspect its SQL before registering a database:
 auto built = Selector("my_table", {"id", "name"})
     .where(OP::EQ("name", QStringLiteral("r.id")))
     .build();
-// SELECT id, name FROM my_table WHERE "name" = ?;
+// SELECT "id", "name" FROM "my_table" WHERE "name" = ?;
 // bindings: one QString containing r.id
 ```
 
@@ -113,12 +113,12 @@ throws `std::logic_error`.
 - Comparisons and nonempty IN follow SQL's NULL semantics. Use `OP::IS_NULL`
   or `!OP::IS_NULL` to match NULL or non-NULL rows. Empty IN compiles to
   `1 = 0`. Repeated `where()` calls replace the predicate and its bindings.
-- Legacy table names, SELECT projections, INSERT field lists, ORDER BY,
-  GROUP BY, HAVING and explicit RETURNING strings are trusted SQL inputs.
-  Predicate column names and UPDATE keys are quoted as single identifiers.
-  Use `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
-  SQL to these entry points and use a caller-managed `QSqlQuery` for custom
-  placeholders or syntax the driver interprets as bind markers.
+- Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists,
+  ORDER BY, GROUP BY, HAVING and explicit RETURNING strings accept trusted
+  SQL. UPDATE keys are quoted as single identifiers. Use
+  `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
+  SQL to these entry points and to `RawSql`. Use a caller-managed `QSqlQuery`
+  for custom placeholders or syntax the driver interprets as bind markers.
 - `OP::Clause::getSQl()` and `escapeValue()` were removed. Use
   `Clause::build()` to inspect a predicate and its bindings. The old
   `Clause(field, op, value)` constructor is deprecated. Its operator and
@@ -128,6 +128,45 @@ throws `std::logic_error`.
   explicit metadata getters also query the connection on demand. Standalone
   builders take the projection and RETURNING expression explicitly. With a
   standalone JOIN, supply qualified projections wherever needed.
+
+### Structured SELECT references
+
+```cpp
+using namespace QSqlBuilder;
+
+const auto u = TableRef::qualified({"main", "users"}).as("u");
+const auto r = TableRef("roles").as("r");
+const auto sameRole = u["role_id"] == r["id"];        // two identifiers
+const auto hasName = u["name"] == QStringLiteral("r.id");  // one bound value
+
+auto built = Selector(u, {u["id"].as("user_id"), u["name"]}).where(hasName).build();
+auto rows = Query(db).select(u, {u["id"].as("user_id"), u["name"]}).where(hasName).perform();
+```
+
+`TableRef(name)`, `ColumnRef(name)`, `table[name]` and `.as(alias)` take
+one literal identifier component each, including spaces, dots or double quotes.
+Use `qualified({...})` to supply multiple components. The renderer puts double
+quotes around each component, doubles embedded quotes and rejects missing,
+blank or NUL-containing components at build time. An aliased table qualifies
+its columns with the alias. References and predicates own their inputs and can
+be reused after the original table objects are destroyed.
+
+Legacy SELECT table, JOIN table and projection strings accept simple names
+separated by dots. Each component starts with a letter or underscore, followed
+by letters, numbers or underscores. `select({"*"})` still expands via SQL.
+These names are now quoted and preserve case, so use the stored spelling on
+databases that fold unquoted names. Legacy `OP` column strings also split on
+dots and quote each component, including embedded quotes. The `OP` helpers
+also accept structured columns, for example `OP::IS_NULL(ColumnRef("a.b"))`
+for a column whose name contains a literal dot.
+
+Migrate projection expressions such as `select({"COUNT(*) AS total"})` to
+`select(TableRef("users"), {RawSql("COUNT(*)").as("total")})`. For an alias on
+a column, use `u["name"].as("display_name")`. The driver supplies the keys in
+each result `QVariantMap` and may normalize quoted names. Duplicate keys fail
+at build time when the names are known and at execution when the driver
+reports duplicates, for example with `*` or a raw expression. Give the
+projected columns distinct aliases to keep both values.
 
 ### Raw SQL (something too complex to be generated)
 
@@ -154,7 +193,7 @@ auto res = Query("my_table")
                 .orderBy("id", Order::ASC)
                 .perform();
 ``` 
-You'll get a `QVariantList<QVariantMap>`, each map contains same column names as specified in `select()`, aliases ("col AS smth") are also supported. Actually, aliases should save you from trying to figure out, how the `join()` is working in details.
+The result is a `QVariantList` of `QVariantMap` rows keyed by column name or projection alias.
 
 NOTE: the WHERE part is implemented cpp-style, it generates lots of braces, but that is how your natural cpp logic is being translated into SQL without surprising permutations. Order of the calls does not matter, except for joins. That WHERE clauses are used by all the generators internally.
 
@@ -346,11 +385,13 @@ res = query.select()        // this means "SELECT id, name, ... FROM ...", using
             .limit(5)
             .perform();
 
-res = query.select({"COUNT(*) as count"}).perform(); // yeah, you can use functions
+using namespace QSqlBuilder;
+const TableRef table(query.tableName());
+res = query.select(table, {RawSql("COUNT(*)").as("count")}).perform();
 Q_ASSERT(!res.isEmpty());
 Q_ASSERT(res.first().toMap().contains("count"));
 
-res = query.select({"MAX(_id) as max_id"}).perform(); // or even like that
+res = query.select(table, {RawSql("MAX(_id)").as("max_id")}).perform();
 ```
 
 There possible exist some other hacky ways to use the builder, I just did my best to make sure that the worst you'd get is a query error, reported through the `Query` class (exactly as Qt reports it, receiving from the database itself), all the rest builder classes and helpers are hopefully lightweight enought not to bring any unexpected trouble.
