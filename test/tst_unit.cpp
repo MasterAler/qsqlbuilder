@@ -7,6 +7,9 @@
 #include <QVariant>
 #include <QVersionNumber>
 
+#include <exception>
+#include <thread>
+
 #include "Config.h"
 #include "Query.h"
 #include "Selector.h"
@@ -17,10 +20,12 @@
 /*
  * Unit tests for QSqlBuilder.
  *
- * Two groups, none requires an external database or network access:
+ * Three groups, none requires an external database or network access:
  * 1. Pure SQL composition tests (OP clauses, value escaping).
  * 2. Builder flow tests against a disposable SQLite database file
  *    created in a temporary directory at runtime.
+ * 3. Connection ownership, Query lifetime and thread affinity tests on
+ *    disposable named SQLite connections (file-backed or in-memory).
  *
  * Recorded baseline limitations (kept visible instead of hidden):
  * - Qt 5.15.2 bundles SQLite 3.33, while INSERT ... RETURNING needs
@@ -79,8 +84,21 @@ private slots:
     void test_error_reporting();
     void test_column_getter();
 
+    // connection ownership, Query lifetime and thread affinity
+    void test_injected_connection_outlives_queries();
+    void test_separate_connections_do_not_mix();
+    void test_query_move();
+    void test_generators_outlive_temporary_query();
+    void test_unusable_connection_rejected();
+    void test_connection_closed_under_query();
+    void test_removed_connection_never_falls_back();
+    void test_config_query_owns_its_connection();
+    void test_connection_thread_affinity();
+
 private:
     bool exec(const QString& sql);
+    QString databaseFile() const;
+    QString addConnection(const QString& name, const QString& databaseName);
 
     QTemporaryDir   m_tempDir;
     QString         m_sqliteVersion;
@@ -105,7 +123,7 @@ void sqlbuilder_unit_test::initTestCase()
         return;
     }
 
-    const QString dbFile = m_tempDir.path() + QStringLiteral("/qsqlbuilder_unit.sqlite");
+    const QString dbFile = databaseFile();
     Config::setConnectionParams(QStringLiteral("QSQLITE"), QString(), dbFile, QString(), QString());
     Query::setQueryLoggingEnabled(false);
 
@@ -175,6 +193,21 @@ bool sqlbuilder_unit_test::exec(const QString& sql)
     if (query.hasError())
         qWarning() << "SQL failed:" << sql << query.lastError().text();
     return !query.hasError();
+}
+
+QString sqlbuilder_unit_test::databaseFile() const
+{
+    return m_tempDir.path() + QStringLiteral("/qsqlbuilder_unit.sqlite");
+}
+
+// Registers and opens a named QSQLITE connection that the test itself owns;
+// the caller removes it once every handle to it is gone. Returns an empty
+// string when the connection cannot be opened.
+QString sqlbuilder_unit_test::addConnection(const QString& name, const QString& databaseName)
+{
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+    db.setDatabaseName(databaseName);
+    return db.open() ? name : QString();
 }
 
 void sqlbuilder_unit_test::test_escape_int()
@@ -810,6 +843,455 @@ void sqlbuilder_unit_test::test_column_getter()
     QCOMPARE(columns.count(), 4);
     QVERIFY(columns.contains(QStringLiteral("some_text")));
     QVERIFY(columns.contains(QStringLiteral("some_fkey")));
+}
+
+/***************************************************************************************/
+
+void sqlbuilder_unit_test::test_injected_connection_outlives_queries()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(!addConnection(QStringLiteral("injected_shared"), databaseFile()).isEmpty());
+
+    {
+        const QSqlDatabase db = QSqlDatabase::database(QStringLiteral("injected_shared"), false);
+        QVERIFY(db.isOpen());
+        const int connections = QSqlDatabase::connectionNames().count();
+
+        {
+            // two Query objects over one caller-owned connection
+            Query writer(db, TARGET_TABLE);
+            const Query reader(db, TARGET_TABLE);
+
+            QCOMPARE(reader.tableName(), TARGET_TABLE);
+            QCOMPARE(reader.primaryKeyName(), QStringLiteral("_id"));
+            QCOMPARE(reader.columnNames(),
+                     QStringList() << "_id" << "_otype" << "_parent" << "guid" << "name" << "descr");
+
+            const bool updated = writer.update({{QStringLiteral("descr"), QStringLiteral("SHARED")}})
+                                      .where(OP::EQ(QStringLiteral("_id"), 3))
+                                      .perform();
+            QVERIFY2(updated, qPrintable(writer.lastError().text()));
+
+            // one connection: one Query sees what the other one wrote
+            const auto rows = reader.select({QStringLiteral("descr")})
+                                  .where(OP::EQ(QStringLiteral("_id"), 3))
+                                  .perform();
+            QVERIFY2(!reader.hasError(), qPrintable(reader.lastError().text()));
+            QCOMPARE(rows.count(), 1);
+            QCOMPARE(rows.first().toMap()[QStringLiteral("descr")].toString(), QStringLiteral("SHARED"));
+        }
+
+        // destroying both must not close, invalidate or remove the connection
+        QVERIFY2(db.isOpen(), "a Query destructor closed the borrowed connection");
+        QVERIFY(db.isValid());
+        QVERIFY(QSqlDatabase::contains(QStringLiteral("injected_shared")));
+        QCOMPARE(QSqlDatabase::connectionNames().count(), connections);
+
+        QSqlQuery probe(db);
+        QVERIFY2(probe.exec(QStringLiteral("SELECT _id FROM some_object")), qPrintable(probe.lastError().text()));
+        int rows = 0;
+        while (probe.next())
+            ++rows;
+        QVERIFY(rows >= 5);
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("injected_shared"));
+}
+
+void sqlbuilder_unit_test::test_separate_connections_do_not_mix()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    // two independent in-memory databases holding a table with the same name
+    for (const QString& name : {QStringLiteral("left_db"), QStringLiteral("right_db")})
+    {
+        QVERIFY(!addConnection(name, QStringLiteral(":memory:")).isEmpty());
+
+        QSqlQuery create(QSqlDatabase::database(name, false));
+        QVERIFY2(create.exec(QStringLiteral("CREATE TABLE marker (id INTEGER PRIMARY KEY, tag TEXT NOT NULL)")),
+                 qPrintable(create.lastError().text()));
+    }
+
+    {
+        const QSqlDatabase left = QSqlDatabase::database(QStringLiteral("left_db"), false);
+        const QSqlDatabase right = QSqlDatabase::database(QStringLiteral("right_db"), false);
+
+        const Query leftQuery(left, QStringLiteral("marker"));
+        const Query rightQuery(right, QStringLiteral("marker"));
+        QCOMPARE(leftQuery.tableName(), rightQuery.tableName());
+
+        QVERIFY2(leftQuery.performSQL(QStringLiteral("INSERT INTO marker (tag) VALUES ('LEFT_ONLY')")).isActive(),
+                 qPrintable(leftQuery.lastError().text()));
+        QVERIFY2(rightQuery.performSQL(QStringLiteral("INSERT INTO marker (tag) VALUES ('RIGHT_ONLY')")).isActive(),
+                 qPrintable(rightQuery.lastError().text()));
+
+        const auto leftRows = leftQuery.select().perform();
+        QVERIFY2(!leftQuery.hasError(), qPrintable(leftQuery.lastError().text()));
+        QCOMPARE(leftRows.count(), 1);
+        QCOMPARE(leftRows.first().toMap()[QStringLiteral("tag")].toString(), QStringLiteral("LEFT_ONLY"));
+
+        const auto rightRows = rightQuery.select().perform();
+        QVERIFY2(!rightQuery.hasError(), qPrintable(rightQuery.lastError().text()));
+        QCOMPARE(rightRows.count(), 1);
+        QCOMPARE(rightRows.first().toMap()[QStringLiteral("tag")].toString(), QStringLiteral("RIGHT_ONLY"));
+
+        // ...and neither of them is the Config-based file database
+        const Query fileQuery(TARGET_TABLE);
+        QCOMPARE(fileQuery.select({QStringLiteral("_id")})
+                     .where(OP::EQ(QStringLiteral("_id"), 1))
+                     .perform()
+                     .count(),
+                 1);
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("left_db"));
+    QSqlDatabase::removeDatabase(QStringLiteral("right_db"));
+}
+
+void sqlbuilder_unit_test::test_query_move()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(!addConnection(QStringLiteral("moved_db"), databaseFile()).isEmpty());
+
+    {
+        const QSqlDatabase db = QSqlDatabase::database(QStringLiteral("moved_db"), false);
+
+        Query original(db, TARGET_TABLE);
+        auto prepared = original.select({QStringLiteral("name")}).where(OP::EQ(QStringLiteral("_id"), 2));
+
+        Query moved(std::move(original));
+
+        // a builder prepared before the move keeps working on the moved-to Query...
+        const auto rows = std::move(prepared).perform();
+        QVERIFY2(!moved.hasError(), qPrintable(moved.lastError().text()));
+        QCOMPARE(rows.count(), 1);
+        QCOMPARE(rows.first().toMap()[QStringLiteral("name")].toString(), QStringLiteral("NAME_2"));
+        QCOMPARE(moved.tableName(), TARGET_TABLE);
+
+        // ...while the moved-from Query reports the misuse instead of dereferencing a null state
+        QVERIFY_EXCEPTION_THROWN(original.tableName(), std::logic_error);
+        QVERIFY_EXCEPTION_THROWN(original.performSQL(QStringLiteral("SELECT 1")), std::logic_error);
+        QVERIFY_EXCEPTION_THROWN(original.select(), std::logic_error);
+        QVERIFY_EXCEPTION_THROWN(original.lastError(), std::logic_error);
+
+        Query reassigned(db, SECOND_TABLE);
+        reassigned = std::move(moved);
+        QCOMPARE(reassigned.tableName(), TARGET_TABLE);
+        QVERIFY_EXCEPTION_THROWN(moved.tableName(), std::logic_error);
+
+        // self-move-assignment leaves the query usable
+        Query& alias = reassigned;
+        reassigned = std::move(alias);
+        QCOMPARE(reassigned.tableName(), TARGET_TABLE);
+        QCOMPARE(reassigned.select({QStringLiteral("_id")}).limit(1).perform().count(), 1);
+    }
+
+    // the moved-from objects above are destroyed here: nothing must crash
+    QSqlDatabase::removeDatabase(QStringLiteral("moved_db"));
+}
+
+void sqlbuilder_unit_test::test_generators_outlive_temporary_query()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(!addConnection(QStringLiteral("builder_db"), databaseFile()).isEmpty());
+
+    {
+        const QSqlDatabase db = QSqlDatabase::database(QStringLiteral("builder_db"), false);
+
+        // every generator is stored past the statement that created it from a
+        // temporary Query, so the Query is already gone when it is performed
+        auto selector = Query(db, TARGET_TABLE)
+                            .select({QStringLiteral("name")})
+                            .where(OP::EQ(QStringLiteral("_id"), 1));
+        auto deleter = Query(db, TARGET_TABLE).delete_(OP::EQ(QStringLiteral("_id"), -1));
+        auto updater = Query(db, TARGET_TABLE)
+                           .update({{QStringLiteral("descr"), QStringLiteral("RETAINED")}})
+                           .where(OP::EQ(QStringLiteral("_id"), 5));
+        auto inserter = Query(db, TARGET_TABLE)
+                            .insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")});
+
+        const auto selected = std::move(selector).perform();
+        QCOMPARE(selected.count(), 1);
+        QCOMPARE(selected.first().toMap()[QStringLiteral("name")].toString(), QStringLiteral("NAME_1"));
+
+        // no row matched: executed fine, zero rows affected
+        QVERIFY(!std::move(deleter).perform());
+        QVERIFY(std::move(updater).perform());
+
+        if (m_returningSupported)
+        {
+            const auto ids = std::move(inserter)
+                                 .values({42, QStringLiteral("GUID_RETAINED"), QStringLiteral("RETAINED")})
+                                 .perform();
+            QCOMPARE(ids.count(), 1);
+        }
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("builder_db"));
+
+    // the same through the Config path: the temporary's private connection is
+    // released only once the retained builder is done with it
+    const int connections = QSqlDatabase::connectionNames().count();
+    {
+        auto legacySelector = Query(TARGET_TABLE)
+                                  .select({QStringLiteral("name")})
+                                  .where(OP::EQ(QStringLiteral("_id"), 4));
+        QCOMPARE(QSqlDatabase::connectionNames().count(), connections + 1);
+
+        const auto rows = std::move(legacySelector).perform();
+        QCOMPARE(rows.count(), 1);
+        QCOMPARE(rows.first().toMap()[QStringLiteral("name")].toString(), QStringLiteral("NULL_PARENT"));
+    }
+    QCOMPARE(QSqlDatabase::connectionNames().count(), connections);
+}
+
+void sqlbuilder_unit_test::test_unusable_connection_rejected()
+{
+    // a handle without a driver: default-constructed or never added
+    QVERIFY_EXCEPTION_THROWN(Query(QSqlDatabase(), TARGET_TABLE), std::invalid_argument);
+    QVERIFY_EXCEPTION_THROWN(Query(QSqlDatabase::database(QStringLiteral("never_added"), false), TARGET_TABLE),
+                             std::invalid_argument);
+
+    SKIP_WITHOUT_SQLITE();
+
+    // a valid connection that is not open
+    const QString name = QStringLiteral("not_opened");
+    {
+        const QSqlDatabase closed = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+        QVERIFY_EXCEPTION_THROWN(Query(closed, TARGET_TABLE), std::invalid_argument);
+
+        // the caller keeps the full ownership: nothing is opened or removed
+        QVERIFY(!closed.isOpen());
+        QVERIFY(QSqlDatabase::contains(name));
+    }
+    QSqlDatabase::removeDatabase(name);
+}
+
+void sqlbuilder_unit_test::test_connection_closed_under_query()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(!addConnection(QStringLiteral("closed_db"), databaseFile()).isEmpty());
+
+    {
+        QSqlDatabase db = QSqlDatabase::database(QStringLiteral("closed_db"), false);
+        Query query(db, TARGET_TABLE);
+        QCOMPARE(query.columnNames().count(), 6);
+
+        // the owner is free to close its connection: the Query must fail
+        // predictably. QSqlQuery::exec() alone would only warn here and set no lastError()
+        db.close();
+
+        QVERIFY(!query.performSQL(QStringLiteral("SELECT 1")).isActive());
+        QVERIFY(query.hasError());
+        QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
+
+        QVERIFY(query.select().perform().isEmpty());
+        QVERIFY(query.hasError());
+        QVERIFY(query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+                    .values({1, QStringLiteral("GUID_CLOSED"), QStringLiteral("CLOSED")})
+                    .perform()
+                    .isEmpty());
+        QVERIFY(query.hasError());
+        QVERIFY(!query.delete_(OP::EQ(QStringLiteral("_id"), 1)).perform());
+        QVERIFY(query.hasError());
+        QVERIFY(!query.update({{QStringLiteral("descr"), QStringLiteral("CLOSED")}})
+                    .where(OP::EQ(QStringLiteral("_id"), 1))
+                    .perform());
+        QVERIFY(query.hasError());
+        QVERIFY(!query.transact([]{}));
+        QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
+        QVERIFY(query.tableColumnNames(TARGET_TABLE).isEmpty());
+
+        // nothing was executed behind the closed connection; no automatic
+        // reconnect either, the owner reopens and the Query keeps working.
+        // The recorded error is only replaced by the next statement, as usual.
+        QVERIFY(db.open());
+        QVERIFY(query.performSQL(QStringLiteral("SELECT 1")).isActive());
+        QVERIFY(!query.hasError());
+        QCOMPARE(query.select({QStringLiteral("_id")})
+                     .where(OP::EQ(QStringLiteral("name"), QStringLiteral("CLOSED")))
+                     .perform()
+                     .count(),
+                 0);
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("closed_db"));
+}
+
+void sqlbuilder_unit_test::test_removed_connection_never_falls_back()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    // an unrelated default connection, as an application may have one: a
+    // QSqlQuery built from an invalidated handle would silently run on it
+    QVERIFY(!addConnection(QString::fromLatin1(QSqlDatabase::defaultConnection), QStringLiteral(":memory:")).isEmpty());
+    QVERIFY(!addConnection(QStringLiteral("removed_db"), databaseFile()).isEmpty());
+
+    {
+        QSqlQuery witness(QSqlDatabase::database());
+        QVERIFY(witness.exec(QStringLiteral("CREATE TABLE witness (id INTEGER PRIMARY KEY)")));
+
+        Query query(QSqlDatabase::database(QStringLiteral("removed_db"), false), TARGET_TABLE);
+        QCOMPARE(query.columnNames().count(), 6);
+
+        // the owner breaks Qt's rule and removes the connection while a Query
+        // still uses it: Qt answers with its "still in use" warning below and
+        // invalidates every handle to the connection
+        QSqlDatabase::removeDatabase(QStringLiteral("removed_db"));
+
+        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO witness VALUES (1)")).isActive());
+        QVERIFY(query.hasError());
+        QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
+        QVERIFY(!query.transact([]{}));
+        QVERIFY(query.hasError());
+
+        // nothing leaked onto the default connection
+        QVERIFY(witness.exec(QStringLiteral("SELECT COUNT(*) FROM witness")));
+        QVERIFY(witness.next());
+        QCOMPARE(witness.value(0).toInt(), 0);
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("removed_db"));
+    QSqlDatabase::removeDatabase(QString::fromLatin1(QSqlDatabase::defaultConnection));
+}
+
+void sqlbuilder_unit_test::test_config_query_owns_its_connection()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    // a connection that does not belong to the library at all
+    QVERIFY(!addConnection(QStringLiteral("bystander_db"), databaseFile()).isEmpty());
+    const int connections = QSqlDatabase::connectionNames().count();
+
+    {
+        Query first(TARGET_TABLE);
+        Query second(TARGET_TABLE);
+
+        // every Config-based Query registers its own connection...
+        QCOMPARE(QSqlDatabase::connectionNames().count(), connections + 2);
+        QCOMPARE(first.select({QStringLiteral("_id")}).limit(1).perform().count(), 1);
+
+        // ...and owns it alone: first's transaction does not cover second
+        const bool ok = first.transact([&]{
+            first.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                            "(58, 'GUID_OWNED', 'OWNED_IN_TRX')"));
+            QVERIFY(!first.hasError());
+
+            const auto rows = second.select({QStringLiteral("name")})
+                                 .where(OP::EQ(QStringLiteral("name"), QStringLiteral("OWNED_IN_TRX")))
+                                 .perform();
+            QVERIFY(!second.hasError());
+            QCOMPARE(rows.count(), 0);
+        });
+        QVERIFY(ok);
+
+        const auto committed = second.select({QStringLiteral("name")})
+                                   .where(OP::EQ(QStringLiteral("name"), QStringLiteral("OWNED_IN_TRX")))
+                                   .perform();
+        QCOMPARE(committed.count(), 1);
+    }
+
+    // ...and releases it: nothing stays registered, the bystander is untouched
+    QCOMPARE(QSqlDatabase::connectionNames().count(), connections);
+    QVERIFY(QSqlDatabase::contains(QStringLiteral("bystander_db")));
+    QVERIFY(QSqlDatabase::database(QStringLiteral("bystander_db"), false).isOpen());
+
+    // a connection that fails to open (Qt warns about the unknown driver)
+    // leaves nothing registered behind
+    const QString driver = Config::DRIVER;
+    Config::setConnectionParams(QStringLiteral("QNOPE"), Config::HOSTNAME, Config::DBNAME,
+                                Config::USERNAME, Config::PASSWORD);
+    QVERIFY_EXCEPTION_THROWN(Query(TARGET_TABLE), std::runtime_error);
+    QCOMPARE(QSqlDatabase::connectionNames().count(), connections);
+    Config::setConnectionParams(driver, Config::HOSTNAME, Config::DBNAME, Config::USERNAME, Config::PASSWORD);
+
+    QSqlDatabase::removeDatabase(QStringLiteral("bystander_db"));
+}
+
+void sqlbuilder_unit_test::test_connection_thread_affinity()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(!addConnection(QStringLiteral("main_thread_db"), databaseFile()).isEmpty());
+
+    {
+        const QSqlDatabase db = QSqlDatabase::database(QStringLiteral("main_thread_db"), false);
+
+        // the handle belongs to this thread: using it from another one is
+        // rejected instead of touching the driver there
+        std::exception_ptr rejection;
+        std::thread other([&]{
+            try
+            {
+                Query foreign(db, TARGET_TABLE);
+            }
+            catch (...)
+            {
+                rejection = std::current_exception();
+            }
+        });
+        other.join();
+
+        QVERIFY(rejection != nullptr);
+        bool runtimeError = false;
+        try
+        {
+            std::rethrow_exception(rejection);
+        }
+        catch (const std::runtime_error&)
+        {
+            runtimeError = true;
+        }
+        QVERIFY(runtimeError);
+
+        // ...and in its own thread the same handle is accepted as usual
+        const Query own(db, TARGET_TABLE);
+        QCOMPARE(own.columnNames().count(), 6);
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("main_thread_db"));
+
+    // the supported pattern, one connection per thread, works concurrently now
+    // that the library keeps no connection of its own
+    const QStringList markers {QStringLiteral("FIRST_WORKER"), QStringLiteral("SECOND_WORKER")};
+    const auto runWorker = [&markers](const int index) -> bool
+    {
+        const QString name = QStringLiteral("worker_db_%1").arg(index);
+
+        bool ok = false;
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+            db.setDatabaseName(QStringLiteral(":memory:"));
+            ok = db.open();
+
+            QSqlQuery setup(db);
+            ok = ok && setup.exec(QStringLiteral("CREATE TABLE marker (tag TEXT NOT NULL)"));
+            ok = ok && setup.exec(QStringLiteral("INSERT INTO marker (tag) VALUES ('%1')").arg(markers[index]));
+
+            const Query query(db, QStringLiteral("marker"));
+            const auto rows = query.select().perform();
+            ok = ok && !query.hasError() && rows.count() == 1
+                 && rows.first().toMap()[QStringLiteral("tag")].toString() == markers[index];
+
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(name);
+        return ok;
+    };
+
+    bool results[] = {false, false};
+    std::thread first([&]{ results[0] = runWorker(0); });
+    std::thread second([&]{ results[1] = runWorker(1); });
+    first.join();
+    second.join();
+
+    QVERIFY2(results[0], "first worker thread failed");
+    QVERIFY2(results[1], "second worker thread failed");
+    QVERIFY(!QSqlDatabase::contains(QStringLiteral("worker_db_0")));
+    QVERIFY(!QSqlDatabase::contains(QStringLiteral("worker_db_1")));
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)

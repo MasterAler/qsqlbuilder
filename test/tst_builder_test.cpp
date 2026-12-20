@@ -8,6 +8,8 @@
 #include <QDebug>
 #include <QUuid>
 
+#include <utility>
+
 #include "Config.h"
 #include "Query.h"
 #include "Selector.h"
@@ -63,11 +65,21 @@ private slots:
     void test_join_complex();
     void test_multiple_joins();
 
+    void test_injected_connection();
+
 private:
     bool            m_showDebug;
     bool            m_settingsPresent {false};
     QString         m_witnessTable;
     QString         m_witnessValue;
+
+    // target of the verified setup connection, kept for tests that open
+    // connections of their own
+    QString         m_pgHost;
+    int             m_pgPort {0};
+    QString         m_pgDbName;
+    QString         m_pgUser;
+    QString         m_pgPassword;
 
     const QString   TARGET_TABLE;
     const QString   SECOND_TABLE;
@@ -114,6 +126,12 @@ void builder_test::initTestCase()
         QVERIFY2(portOk && pgPort > 0 && pgPort < 65536,
                  "QSQLBUILDER_TEST_PGPORT must be a valid TCP port number");
     }
+
+    m_pgHost = pgHost;
+    m_pgPort = pgPort;
+    m_pgDbName = pgDbName;
+    m_pgUser = pgUser;
+    m_pgPassword = pgPassword;
 
     QString setupError;
     {
@@ -193,7 +211,7 @@ void builder_test::initTestCase()
 
                     if (setupError.isEmpty())
                     {
-                        // per-run witness: the library connection must read
+                        // per-run witness: a library connection must read
                         // this row back before any test runs, which proves it
                         // reaches the very server and database the fixture
                         // just wrote to (a name/port match alone cannot
@@ -219,15 +237,17 @@ void builder_test::initTestCase()
     }
     QVERIFY2(setupError.isEmpty(), qPrintable(setupError));
 
-    // configure the library connection; the port must reach it too, otherwise
-    // setup and tests could talk to different servers
+    // configure the library: every Config-based Query opens its own connection
+    // from these parameters; the port must reach it too, otherwise setup and
+    // tests could talk to different servers
     Config::setConnectionParams(QStringLiteral("QPSQL"), pgHost, pgDbName, pgUser, pgPassword);
     if (pgPort > 0)
         Config::setConnectionPort(pgPort);
     Query::setQueryLoggingEnabled(true);
 
-    // verify that the library's own connection reaches the same server and
-    // database as the verified setup connection, before anything runs through it
+    // verify that a library connection (the same Config is used by every
+    // Query below) reaches the same server and database as the verified setup
+    // connection, before anything runs through it
     {
         Query identityQuery;
         QSqlQuery identity = identityQuery.performSQL(
@@ -934,6 +954,72 @@ void builder_test::test_multiple_joins()
     bool ok = third_query.delete_(OP::IN("_id", delList)).perform();
     Q_ASSERT(ok);
     Q_ASSERT(!third_query.hasError());
+}
+
+void builder_test::test_injected_connection()
+{
+    /* A connection the test owns completely, configured like the verified
+       setup one: the library must borrow it without ever opening, closing or
+       removing it, and two Query objects on it share its transaction. */
+    const QString INJECTED {"INJECTED_TEST"};
+    const QString KEPT {"INJECTED_KEPT"};
+    const QString ROLLED_BACK {"INJECTED_ROLLED_BACK"};
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QPSQL"), INJECTED);
+        db.setHostName(m_pgHost);
+        if (m_pgPort > 0)
+            db.setPort(m_pgPort);
+        db.setDatabaseName(m_pgDbName);
+        db.setUserName(m_pgUser);
+        db.setPassword(m_pgPassword);
+        Q_ASSERT(db.open());
+
+        {
+            Query first(db, TARGET_TABLE);
+            const Query second(db, TARGET_TABLE);
+            Q_ASSERT(first.tableName() == TARGET_TABLE);
+            Q_ASSERT(first.primaryKeyName() == QStringLiteral("_id"));
+            Q_ASSERT(first.columnNames() == second.columnNames());
+
+            // one connection: each Query sees what the other one autocommitted
+            second.performSQL(QString("INSERT INTO %1 (_otype, guid, name) VALUES (60, 'GUID_INJECTED', '%2')")
+                                  .arg(TARGET_TABLE, KEPT));
+            Q_ASSERT(!second.hasError());
+            const auto kept = first.select({"_id"}).where(OP::EQ("name", KEPT)).perform();
+            Q_ASSERT(!first.hasError());
+            Q_ASSERT(kept.count() == 1);
+
+            // ...and a transaction started through one Query covers the other
+            // one, so the rollback below discards second's insert
+            bool ok = first.transact([&]{
+                second.performSQL(QString("INSERT INTO %1 (_otype, guid, name) VALUES (61, 'GUID_INJECTED', '%2')")
+                                      .arg(TARGET_TABLE, ROLLED_BACK));
+                Q_ASSERT(!second.hasError());
+
+                first.performSQL(QString("SELECT no_such_column FROM %1;").arg(TARGET_TABLE));
+                Q_ASSERT(first.hasError());
+            });
+            Q_ASSERT(!ok);
+
+            const auto check = first.select({"_id"}).where(OP::EQ("name", ROLLED_BACK)).perform();
+            Q_ASSERT(!first.hasError());
+            Q_ASSERT(check.isEmpty());
+        }
+
+        // both Query objects are gone: the connection is exactly as it was
+        Q_ASSERT(db.isOpen());
+        QSqlQuery probe(db);
+        Q_ASSERT(probe.exec(QStringLiteral("SELECT current_database()")));
+        Q_ASSERT(probe.next());
+        Q_ASSERT(probe.value(0).toString() == m_pgDbName);
+    }
+    QSqlDatabase::removeDatabase(INJECTED);
+
+    // a builder stored from a temporary Config-based Query: the temporary's
+    // private connection lives until the builder is done with it
+    auto retained = Query(TARGET_TABLE).select({"_id"}).where(OP::EQ("name", KEPT)).limit(1);
+    const auto rows = std::move(retained).perform();
+    Q_ASSERT(rows.count() == 1);
 }
 
 QTEST_MAIN(builder_test)
