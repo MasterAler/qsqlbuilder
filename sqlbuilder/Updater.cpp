@@ -1,16 +1,17 @@
 #include "Updater.h"
 #include "Query.h"
+#include "QueryContext.h"
 
 #include<QSqlQuery>
 
 struct Updater::UpdaterPrivate
 {
-    UpdaterPrivate(const Query* q, const QVariantMap& updateValues)
-        : m_query(q)
+    UpdaterPrivate(const std::shared_ptr<QueryContext>& context, const QVariantMap& updateValues)
+        : m_context(context)
         , m_updateValues(updateValues)
     {}
 
-    const Query*        m_query;
+    std::shared_ptr<QueryContext> m_context;
     const QVariantMap   m_updateValues;
 
     QString             m_where;
@@ -21,7 +22,7 @@ const QString Updater::UPDATE_SQL { "UPDATE %1 SET %2 WHERE %3" };
 /***************************************************************************************/
 
 Updater::Updater(const Query* q, const QVariantMap& updateValues)
-    : impl(new UpdaterPrivate(q, updateValues))
+    : impl(new UpdaterPrivate(Query::contextOf(q), updateValues))
 { }
 
 Updater::~Updater()
@@ -46,10 +47,10 @@ bool Updater::perform() &&
     }
 
     const QString sql = Updater::UPDATE_SQL
-                    .arg(impl->m_query->tableName())
+                    .arg(impl->m_context->m_tableName)
                     .arg(setPart.join(','))
                     .arg(impl->m_where.isEmpty() ? "True" : impl->m_where);
 
-    QSqlQuery q = impl->m_query->performSQL(sql);
+    QSqlQuery q = impl->m_context->performSQL(sql);
     return q.numRowsAffected() > 0;
 }

@@ -13,6 +13,7 @@ add_library(QSqlBuilder STATIC
     Updater.cpp
     Config.h
     Query.h
+    QueryContext.h
     Selector.h
     Where.h
     Inserter.h

@@ -78,7 +78,9 @@ class Selector
 public:
     /*!
      * \brief Selector  -- constructor of the generator, don't use it manually
-     * \param q         -- ptr to the Query class, that created it
+     * \param q         -- the Query class, that created it. It is only read here: the generator
+     *                     keeps a shared execution context, not the Query pointer, and stays
+     *                     valid after the Query is destroyed or moved from
      * \param fields    --list of column names in SELECT ... FROM
      */
     explicit Selector(const Query* q, const QStringList& fields);

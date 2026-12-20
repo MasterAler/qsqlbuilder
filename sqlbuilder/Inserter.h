@@ -17,7 +17,9 @@ class Inserter
 public:
     /*!
      * \brief Inserter  -- constructor, obviously
-     * \param q         -- ptr to the Query class, that created it
+     * \param q         -- the Query class, that created it. It is only read here: the generator
+     *                     keeps a shared execution context, not the Query pointer, and stays
+     *                     valid after the Query is destroyed or moved from
      * \param fields    -- list of column names in INSERT INTO tbl (...)
      */
     Inserter(const Query* q, const QStringList& fields);
