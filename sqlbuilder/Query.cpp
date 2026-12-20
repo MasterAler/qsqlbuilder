@@ -27,8 +27,10 @@ struct Query::QueryPrivate
         m_DB.setHostName(Config::HOSTNAME);
         m_DB.setUserName(Config::USERNAME);
         m_DB.setPassword(Config::PASSWORD);
-        if (Config::PORT > 0)
-            m_DB.setPort(Config::PORT);
+        // -1 restores the driver default: the shared connection is reused
+        // across Query instances, so a previously set port must not survive
+        // Config::setConnectionPort(0)
+        m_DB.setPort(Config::PORT > 0 ? Config::PORT : -1);
 
         if (!m_DB.isOpen())
         {

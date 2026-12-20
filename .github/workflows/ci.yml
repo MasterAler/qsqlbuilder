@@ -55,7 +55,7 @@ jobs:
 
   # Opt-in integration suite: the legacy QtTest suite against a dedicated,
   # disposable PostgreSQL database in a service container. The suite creates
-  # and truncates its own tables there.
+  # and drops its own tables there.
   integration:
     name: integration-ubuntu-qt6.7-postgresql
     runs-on: ubuntu-latest

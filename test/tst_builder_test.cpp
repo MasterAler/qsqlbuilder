@@ -66,6 +66,8 @@ private slots:
 private:
     bool            m_showDebug;
     bool            m_settingsPresent {false};
+    QString         m_witnessTable;
+    QString         m_witnessValue;
 
     const QString   TARGET_TABLE;
     const QString   SECOND_TABLE;
@@ -114,7 +116,6 @@ void builder_test::initTestCase()
     }
 
     QString setupError;
-    int setupServerPort {0};
     {
         const QString CONN_NAME {"LOL_TEST"};
         {
@@ -192,18 +193,23 @@ void builder_test::initTestCase()
 
                     if (setupError.isEmpty())
                     {
-                        // identity of the verified target, compared with the
-                        // library connection below
-                        QSqlQuery identity(conn);
-                        if (identity.exec(QStringLiteral("SELECT current_database(), inet_server_port()"))
-                                && identity.next())
+                        // per-run witness: the library connection must read
+                        // this row back before any test runs, which proves it
+                        // reaches the very server and database the fixture
+                        // just wrote to (a name/port match alone cannot
+                        // distinguish e.g. two containers with the same
+                        // internal port)
+                        m_witnessTable = QStringLiteral("qsqlb_witness_%1")
+                                            .arg(QUuid::createUuid().toString(QUuid::Id128));
+                        m_witnessValue = QUuid::createUuid().toString(QUuid::Id128);
+
+                        QSqlQuery witness(conn);
+                        if (!witness.exec(QString("CREATE TABLE %1 (marker text);").arg(m_witnessTable))
+                                || !witness.exec(QString("INSERT INTO %1 (marker) VALUES ('%2');")
+                                                     .arg(m_witnessTable, m_witnessValue)))
                         {
-                            setupServerPort = identity.value(1).toInt();
-                        }
-                        else
-                        {
-                            setupError = QStringLiteral("could not read the target identity: %1")
-                                                    .arg(identity.lastError().text());
+                            setupError = QStringLiteral("witness creation failed: %1")
+                                                    .arg(witness.lastError().text());
                         }
                     }
                 }
@@ -225,13 +231,22 @@ void builder_test::initTestCase()
     {
         Query identityQuery;
         QSqlQuery identity = identityQuery.performSQL(
-                    QStringLiteral("SELECT current_database(), inet_server_port()"));
+                    QStringLiteral("SELECT current_database()"));
         QVERIFY2(!identityQuery.hasError() && identity.next(),
                  qPrintable(QStringLiteral("library connection failed: %1")
                                 .arg(identityQuery.lastError().text())));
-        QVERIFY2(identity.value(0).toString() == pgDbName && identity.value(1).toInt() == setupServerPort,
-                 "the library connection reached a different PostgreSQL target than the verified "
-                 "setup connection (check QSQLBUILDER_TEST_PGPORT)");
+        QVERIFY2(identity.value(0).toString() == pgDbName,
+                 "the library connection reached a different database than the verified "
+                 "setup connection");
+
+        Query witnessQuery;
+        QSqlQuery witness = witnessQuery.performSQL(
+                    QString("SELECT marker FROM %1;").arg(m_witnessTable));
+        QVERIFY2(!witnessQuery.hasError() && witness.next()
+                     && witness.value(0).toString() == m_witnessValue,
+                 "the library connection does not see the fixture witness row: it reached "
+                 "a different PostgreSQL server or database than the verified setup "
+                 "connection (check QSQLBUILDER_TEST_PGPORT)");
     }
 
     m_settingsPresent = true;
@@ -244,11 +259,13 @@ void builder_test::cleanupTestCase()
         return;
 
     /* The suite owns every table it drops (they were verified as absent in
-       initTestCase), and the target is a dedicated disposable database. */
+       initTestCase), and the target is a dedicated disposable database.
+       Plain DROP, no CASCADE: anything outside the suite referencing these
+       tables fails the cleanup loudly instead of being silently removed. */
     Query query;
-    for (const QString& table : {SECOND_TABLE, THIRD_TABLE, TARGET_TABLE})
+    for (const QString& table : {SECOND_TABLE, THIRD_TABLE, TARGET_TABLE, m_witnessTable})
     {
-        query.performSQL(QString("DROP TABLE IF EXISTS %1 CASCADE;").arg(table));
+        query.performSQL(QString("DROP TABLE IF EXISTS %1;").arg(table));
         QVERIFY2(!query.hasError(),
                  qPrintable(QString("cleanup failed for %1: %2").arg(table, query.lastError().text())));
     }
