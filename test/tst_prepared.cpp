@@ -12,6 +12,7 @@
 #include "SqlFragment.h"
 
 using namespace QSqlBuilderInternal;
+using namespace QSqlBuilder;
 
 static_assert(!std::is_default_constructible_v<PreparedResult>);
 
@@ -102,7 +103,7 @@ void PreparedTest::roundTripAfterCompilation()
 
     Config::setConnectionParams(QStringLiteral("QSQLITE"), QString(), QStringLiteral(":memory:"),
                                 QString(), QString());
-    auto context = QueryContext::owned(QStringLiteral("sample"), QString());
+    auto context = QueryContext::owned();
     QVERIFY(context->performSQL(QStringLiteral(
         "CREATE TABLE sample (label TEXT, payload BLOB, note TEXT, stamp TEXT, enabled INTEGER, amount INTEGER)"
     )).isActive());
@@ -142,7 +143,7 @@ void PreparedTest::operationOutcomes()
 
     Config::setConnectionParams(QStringLiteral("QSQLITE"), QString(), QStringLiteral(":memory:"),
                                 QString(), QString());
-    auto context = QueryContext::owned(QStringLiteral("sample"), QString());
+    auto context = QueryContext::owned();
     QVERIFY(context->performSQL(QStringLiteral("CREATE TABLE sample (id INTEGER PRIMARY KEY)")).isActive());
 
     const auto badSql = QStringLiteral("SELECT FROM sample");

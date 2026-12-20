@@ -130,7 +130,7 @@ public:
 public:
     /*!
      * \brief performSQL -- performs *raw* SQL, because not all use-cases can be covered
-     *  in the current library implementation in principle. Also used internally by the generators.
+ *  in the current library implementation in principle.
      *  Only a named Query performs raw SQL: the returned QSqlQuery is bound to the
      *  connection and keeps neither this Query nor a Config-owned connection alive,
      *  so it must not outlive them. A temporary Query is refused at compile time
@@ -192,4 +192,6 @@ private:
 
     // Null only in a moved-from Query.
     std::shared_ptr<QueryContext> impl;
+    QString m_tableName;
+    QString m_primaryKey;
 };

@@ -5,6 +5,7 @@
 
 #include "Where.h"
 QT_FORWARD_DECLARE_CLASS(Query)
+struct QueryContext;
 
 /*!
  * \brief The Updater class
@@ -27,10 +28,11 @@ public:
      * (obviously) column names on values being set
      */
     Updater(const Query* q, const QVariantMap& updateValues);
+    Updater(const QString& table, const QVariantMap& updateValues);
     ~Updater();
 
     Updater(Updater&&);
-    Updater& operator=(Updater&&) = default;
+    Updater& operator=(Updater&&);
 
     /*!
      * \brief where     -- "WHERE ..." clause (see OP namespace for details)
@@ -38,6 +40,8 @@ public:
      * \return          -- this generator as rvalue to be reused
      */
     Updater where(OP::Clause&& clause) &&;
+
+    QSqlBuilder::CompilationResult build() const;
 
     /*!
      * \brief perform   -- executes the generated query
@@ -47,8 +51,7 @@ public:
 
 private:
     struct UpdaterPrivate;
+    std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<UpdaterPrivate> impl;
-
-    static const QString UPDATE_SQL;
 };
 

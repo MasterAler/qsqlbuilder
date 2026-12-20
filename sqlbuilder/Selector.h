@@ -5,6 +5,7 @@
 
 #include "Where.h"
 QT_FORWARD_DECLARE_CLASS(Query)
+struct QueryContext;
 
 //--------------------------- *** helpers go here *** ----------------------------------//
 
@@ -84,10 +85,11 @@ public:
      * \param fields    --list of column names in SELECT ... FROM
      */
     explicit Selector(const Query* q, const QStringList& fields);
+    Selector(const QString& table, const QStringList& fields);
     ~Selector();
 
     Selector(Selector&&);
-    Selector& operator=(Selector&&) = default;
+    Selector& operator=(Selector&&);
 
     /*!
      * \brief join                      -- adds "JOIN ..." part, use thoughtfully
@@ -139,7 +141,7 @@ public:
 
     /*!
      * \brief having        -- "HAVING ..." part
-     * \param havingClause  -- some manually-written clause as string
+     * \param havingClause  -- trusted SQL predicate, without bind markers
      * \return              -- this generator as rvalue to be reused
      */
     Selector having(const QString& havingClause) &&;
@@ -151,6 +153,8 @@ public:
      */
     Selector offset(int offset) &&;
 
+    QSqlBuilder::CompilationResult build() const;
+
     /*!
      * \brief perform   -- executes the query, returning the data
      * \return          -- list of QVariantMaps with keys similar to columns & aliases provided earlier
@@ -158,8 +162,9 @@ public:
     QVariantList perform() &&;
 
 private:
-    struct SelectorPrivate;
-    std::unique_ptr<SelectorPrivate> impl;
+    QSqlBuilder::CompilationResult compile(const QStringList& fields, const QMap<QString, QString>& qualifiers) const;
 
-    static const QString SELECT_SQL;
+    struct SelectorPrivate;
+    std::shared_ptr<QueryContext> m_context;
+    std::unique_ptr<SelectorPrivate> impl;
 };

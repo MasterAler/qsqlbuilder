@@ -4,6 +4,12 @@
 
 namespace QSqlBuilderInternal {
 
+QString quoteColumn(QString name)
+{
+    name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + name + QLatin1Char('"');
+}
+
 SqlFragment SqlFragment::trustedSyntax(QString sql)
 {
     SqlFragment fragment;
@@ -26,12 +32,12 @@ SqlFragment& SqlFragment::append(SqlFragment fragment)
     return *this;
 }
 
-CompilationResult SqlFragment::compile() const
+QSqlBuilder::CompilationResult SqlFragment::compile() const
 {
     if (m_sql.trimmed().isEmpty())
-        return CompileError{QStringLiteral("SQL statement is empty")};
+        return QSqlBuilder::CompileError{QStringLiteral("SQL statement is empty")};
 
-    return CompiledQuery(m_sql, m_bindings);
+    return QSqlBuilder::CompiledQuery(m_sql, m_bindings);
 }
 
 }

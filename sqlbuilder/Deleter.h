@@ -5,6 +5,7 @@
 
 #include "Where.h"
 QT_FORWARD_DECLARE_CLASS(Query)
+struct QueryContext;
 
 /*!
  * \brief The Deleter class
@@ -24,10 +25,13 @@ public:
      * \param whereClause   -- "WHERE ..." clause (see OP namespace for details)
      */
     Deleter(const Query* q, OP::Clause&& whereClause);
+    Deleter(const QString& table, OP::Clause&& whereClause);
     ~Deleter();
 
     Deleter(Deleter&&);
-    Deleter& operator=(Deleter&&) = default;
+    Deleter& operator=(Deleter&&);
+
+    QSqlBuilder::CompilationResult build() const;
 
     /*!
      * \brief perform   -- executes the generated query
@@ -37,7 +41,6 @@ public:
 
 private:
     struct DeleterPrivate;
+    std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<DeleterPrivate> impl;
-
-    static const QString DELETE_SQL;
 };
