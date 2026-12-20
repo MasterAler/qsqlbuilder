@@ -936,65 +936,94 @@ void builder_test::test_join_complex()
     const auto query = Query(TARGET_TABLE);
     const auto second_query = Query(SECOND_TABLE);
 
-    auto id = query
-            .insert({"name", "guid", "_otype"})
-            .values({"NULL_TEST", "SMTH", 1234})
-            .perform();
-    Q_ASSERT(!query.hasError());
-    Q_ASSERT(id.count() == 1);
+    const auto insertObject = [&] {
+        const auto ids = query
+                .insert({"name", "guid", "_otype"})
+                .values({"NULL_TEST", "SMTH", 1234})
+                .perform();
+        Q_ASSERT(!query.hasError());
+        Q_ASSERT(ids.count() == 1);
+        return ids.first();
+    };
 
-    auto id2 = second_query
+    // Both tables count their ids on their own, so on fresh tables the object
+    // and the entry can get the same one, which is exactly what has to differ
+    // below. The entry is linked to a second object then: its id is the first
+    // one plus one, so it cannot equal the entry's.
+    QList<int> fixtureObjects {insertObject()};
+    const auto entryIds = second_query
             .insert({"some_text", "some_fkey"})
-            .values({"OLOLOLOL", id.first()})
+            .values({"OLOLOLOL", fixtureObjects.first()})
             .perform();
     Q_ASSERT(!second_query.hasError());
-    Q_ASSERT(id2.count() == 1);
+    Q_ASSERT(entryIds.count() == 1);
+    const int entryId = entryIds.first();
+
+    if (fixtureObjects.first() == entryId)
+    {
+        fixtureObjects.append(insertObject());
+        Q_ASSERT(fixtureObjects.last() != entryId);
+        const bool relinked = second_query
+                .update({{"some_fkey", fixtureObjects.last()}})
+                .where(OP::EQ("_id", entryId))
+                .perform();
+        Q_ASSERT(relinked);
+        Q_ASSERT(!second_query.hasError());
+    }
+    const int objectId = fixtureObjects.last();
 
     const auto entries = TableRef(SECOND_TABLE);
     const auto objects = TableRef(TARGET_TABLE);
     const auto on = entries["some_fkey"] == objects["_id"];
 
-    // the WHERE names the joined table's _id, which is not the second table's
-    auto lame_join = second_query
+    // the joined table's _id filtered by the entry's own id finds nothing, the
+    // fixture entry included: the two ids differ by construction
+    const auto lame_join = second_query
             .select(entries, {objects["_id"], objects["_parent"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
             .join(objects, on)
-            .where(objects["_id"] == id2.first())
+            .where(objects["_id"] == entryId && entries["_id"] == entryId)
             .orderBy("_id", Order::ASC)
             .perform();
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(lame_join.isEmpty());
 
+    // the entry's _id finds the fixture entry, with both qualified ids readable
     auto other_join_res = second_query
-            .select(entries, {entries["_id"], objects["_parent"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
+            .select(entries, {entries["_id"], objects["_id"].as("object_id"), objects["_parent"], entries["some_text"],
+                              objects["name"], objects["guid"], objects["descr"]})
             .join(objects, on)
-            .where(entries["_id"] == id2.first())
+            .where(entries["_id"] == entryId)
             .orderBy("_id", Order::ASC)
             .perform();
     Q_ASSERT(!second_query.hasError());
-    Q_ASSERT(!other_join_res.isEmpty());
     Q_ASSERT(other_join_res.count() == 1);
-    Q_ASSERT(other_join_res.first().toMap()["_id"].toInt() == id2.first());
+    Q_ASSERT(other_join_res.first().toMap()["_id"].toInt() == entryId);
+    Q_ASSERT(other_join_res.first().toMap()["object_id"].toInt() == objectId);
 
     // strange order test
     other_join_res = second_query
-            .select(entries, {entries["_id"], objects["_parent"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
-            .where(entries["_id"] == id2.first())
+            .select(entries, {entries["_id"], objects["_id"].as("object_id"), objects["_parent"], entries["some_text"],
+                              objects["name"], objects["guid"], objects["descr"]})
+            .where(entries["_id"] == entryId)
             .orderBy("_id", Order::ASC)
             .join(objects, on)
             .perform();
     Q_ASSERT(!second_query.hasError());
-    Q_ASSERT(!other_join_res.isEmpty());
     Q_ASSERT(other_join_res.count() == 1);
-    Q_ASSERT(other_join_res.first().toMap()["_id"].toInt() == id2.first());
+    Q_ASSERT(other_join_res.first().toMap()["_id"].toInt() == entryId);
+    Q_ASSERT(other_join_res.first().toMap()["object_id"].toInt() == objectId);
 
     // cascade delete test
 
-    bool ok = query.delete_(OP::EQ("_id", id.first())).perform();
+    QVariantList objectIds;
+    for (const int& id: fixtureObjects)
+        objectIds << id;
+    bool ok = query.delete_(OP::IN("_id", objectIds)).perform();
     Q_ASSERT(!query.hasError());
     Q_ASSERT(ok);
 
-    auto tst = second_query.select().where(OP::EQ("_id", id2.first())).perform();
-    Q_ASSERT(!query.hasError());
+    auto tst = second_query.select().where(OP::EQ("_id", entryId)).perform();
+    Q_ASSERT(!second_query.hasError());
     Q_ASSERT(tst.isEmpty());
 }
 

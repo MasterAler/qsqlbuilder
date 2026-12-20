@@ -365,11 +365,10 @@ reference such as `r["naem"]` reports a missing column. Give projections
 distinct output names with `.as()` when they share a column name.
 
 `crossJoin(table)` adds a Cartesian product without an ON clause. Passing
-`Join::CROSS` to an overload that takes an ON predicate or a column pair fails
-at build time. Migrate to `crossJoin(TableRef(...))` for a Cartesian product
-or to INNER JOIN to keep a condition from a former CROSS JOIN.
+`Join::CROSS` to `join()` fails at build time: use `crossJoin(TableRef(...))`
+for a Cartesian product, or INNER JOIN to keep a condition.
 
-Like `where()`, both `join()` overloads and `crossJoin()` consume the builder.
+Like `where()`, `join()` and `crossJoin()` consume the builder.
 To extend a named builder, move it and keep the result:
 
 ```cpp
@@ -390,15 +389,16 @@ side for a name that both tables have, and not always the one you meant. Write
 the pair as a predicate and say which one you want:
 
 ```cpp
-// before: and whose "id" was that, the base one or the joined one?
-auto rows = query.select({"id", "some_text", "name"})
-    .join("other_table_name", {"some_fkey", "id"}, Join::INNER, true);
+using namespace QSqlBuilder;
 
-// now: the joined table's id, spelled out
-const auto entries = TableRef(query.tableName());
-const auto objects = TableRef("other_table_name");
-rows = query.select(entries, {objects["id"], entries["some_text"], objects["name"]})
-    .join(objects, entries["some_fkey"] == objects["id"])
+// Once upon a time: .join("other_table_name", {"some_fkey", "id"}, Join::INNER, true)
+// and whose "id" was that, the base one or the joined one?
+const auto query = Query(db, "my_table");
+const auto base = TableRef(query.tableName());
+const auto other = TableRef("other_table_name");
+
+auto rows = query.select(base, {other["id"], base["some_text"], other["name"]})
+    .join(other, base["some_fkey"] == other["id"])
     .orderBy("some_text", Order::ASC)
     .perform();
 ```
@@ -409,7 +409,7 @@ an error (`ambiguous column name`), in `select()` and in `where()` alike, which
 beats a guess. So next to a JOIN either qualify the shared names with
 `table["column"]` or leave them out of the plain string list; a string
 projection with names unique among the tables, like
-`query.select({"some_text"}).join(objects, ...)`, is fine as it is.
+`query.select({"some_text"}).join(other, ...)`, is fine as it is.
 `select()` with no fields still means "every column of my table" and keeps
 working with JOINs: those columns are qualified with the table.
 
