@@ -30,6 +30,7 @@ There is a `Query` class, which is supposed to be used locally/on demand/once pe
 
 ```cpp
 Config::setConnectionParams("QPSQL", "127.0.0.1", "db_name", "root", ""); // specify your connection parameters here
+Config::setConnectionPort(5433); // optional non-default TCP port, set before the first Query
 Query::setQueryLoggingEnabled(true); // enable/disable logging via qDebug()
 ```
 Logging is essentially useful to check the generated SQL for better understanding the concept, it's likely that examples do not cover all the caveats.
@@ -248,15 +249,19 @@ Unit tests (`test/tst_unit.cpp`, CTest name `unit`) need no external database: t
 
 Recorded baseline limitation, not hidden: Qt 5.15.2 bundles SQLite 3.33, while `INSERT ... RETURNING` requires SQLite >= 3.35. On such builds the insert-path unit tests are skipped with a message (they run fully on Qt 6). The binary-value rendering documented in issue #1 (hex text, not real binary binding) is pinned by tests as the current behavior.
 
-Integration tests (`test/tst_builder_test.cpp`, the legacy QtTest suite, CTest name `integration`) target a real PostgreSQL instance and are opt-in twice: build them with `-DQSQLBUILDER_BUILD_INTEGRATION_TESTS=ON`, then point them at a **dedicated throwaway database** via environment variables:
+Integration tests (`test/tst_builder_test.cpp`, the legacy QtTest suite, CTest name `integration`) target a real PostgreSQL instance and are opt-in and **fail closed**:
+
+1. Build them with `-DQSQLBUILDER_BUILD_INTEGRATION_TESTS=ON`.
+2. Point them at a **dedicated, empty (fresh) disposable database whose name starts with `qsqlbuilder`** via environment variables:
 
 ```
 QSQLBUILDER_TEST_PGHOST, QSQLBUILDER_TEST_PGDB, QSQLBUILDER_TEST_PGUSER   (required)
-QSQLBUILDER_TEST_PGPASSWORD, QSQLBUILDER_TEST_PGDRIVER (default QPSQL),
-QSQLBUILDER_TEST_PGPORT, QSQLBUILDER_TEST_PGROLE (default: PGUSER)        (optional)
+QSQLBUILDER_TEST_PGPASSWORD, QSQLBUILDER_TEST_PGPORT                      (optional)
 ```
 
-Without these variables the suite skips itself. It creates and truncates its own tables (`some_object`, `other_table`, `third_table`) — never point it at a database with data you care about. There are no hard-coded connection parameters anymore; CI runs this suite against a disposable PostgreSQL container.
+`QSQLBUILDER_TEST_PGPORT` is applied to *every* connection the suite and the library open (via `Config::setConnectionPort`), so a setup on a non-default port cannot drift onto another server. The driver is always QPSQL.
+
+Without the required variables the suite skips itself. Before running anything it verifies that its setup connection and the library's shared connection reach the same server and database (`current_database()`/`inet_server_port()`), refuses to run if any of its tables already exists, creates its own tables and drops them in cleanup; every connection, setup or cleanup error fails the suite loudly instead of being logged and ignored. There are no hard-coded connection parameters, and the suite never reuses or truncates tables it did not create — never point it at a database with data you care about anyway. CI runs this suite against a disposable PostgreSQL 16 container published on a non-default host port (5433), exercising the port setting end to end.
 
 ## Requirements
 

@@ -74,128 +74,168 @@ private:
 
 void builder_test::initTestCase()
 {
-    /* Integration tests are opt-in and target a DEDICATED test database only:
-       the suite creates, truncates and grants on its own tables. Connection
-       settings come from environment variables, there are no defaults that
-       could silently hit a real database. */
+    /* Fail-closed opt-in: the suite runs only against a dedicated, FRESH
+       (empty) PostgreSQL database whose name starts with "qsqlbuilder".
+       Connection settings come from environment variables; there are no
+       defaults that could silently hit a real database. Any connection or
+       setup problem fails the suite instead of being logged and ignored,
+       and the fixture only touches tables it has just created itself. */
 
     const QString pgDriver   {qEnvironmentVariable("QSQLBUILDER_TEST_PGDRIVER")};
     const QString pgHost     {qEnvironmentVariable("QSQLBUILDER_TEST_PGHOST")};
-    const QString pgPort     {qEnvironmentVariable("QSQLBUILDER_TEST_PGPORT")};
+    const QString pgPortStr  {qEnvironmentVariable("QSQLBUILDER_TEST_PGPORT")};
     const QString pgDbName   {qEnvironmentVariable("QSQLBUILDER_TEST_PGDB")};
     const QString pgUser     {qEnvironmentVariable("QSQLBUILDER_TEST_PGUSER")};
     const QString pgPassword {qEnvironmentVariable("QSQLBUILDER_TEST_PGPASSWORD")};
-    const QString dbRole     {qEnvironmentVariable("QSQLBUILDER_TEST_PGROLE", pgUser)};
 
     if (pgHost.isEmpty() || pgDbName.isEmpty() || pgUser.isEmpty())
     {
-        QSKIP("Integration tests are opt-in: set QSQLBUILDER_TEST_PGHOST, QSQLBUILDER_TEST_PGDB, "
-              "QSQLBUILDER_TEST_PGUSER (and optionally QSQLBUILDER_TEST_PGPASSWORD, "
-              "QSQLBUILDER_TEST_PGDRIVER, QSQLBUILDER_TEST_PGPORT, QSQLBUILDER_TEST_PGROLE) "
-              "pointing at a dedicated throwaway PostgreSQL database. The suite creates and "
-              "truncates its own tables there, never point it at a production database.");
+        QSKIP("Integration tests are opt-in: set QSQLBUILDER_TEST_PGHOST, QSQLBUILDER_TEST_PGDB and "
+              "QSQLBUILDER_TEST_PGUSER (plus optionally QSQLBUILDER_TEST_PGPASSWORD and "
+              "QSQLBUILDER_TEST_PGPORT) pointing at a dedicated, EMPTY throwaway PostgreSQL database "
+              "named qsqlbuilder* (e.g. qsqlbuilder_test). The suite verifies a fresh target, creates "
+              "its own tables and drops them afterwards.");
         return;
     }
 
-    m_settingsPresent = true;
+    QVERIFY2(pgDbName.startsWith(QStringLiteral("qsqlbuilder"), Qt::CaseInsensitive),
+             qPrintable(QStringLiteral("QSQLBUILDER_TEST_PGDB must be a dedicated disposable database "
+                                       "named qsqlbuilder* (got '%1')").arg(pgDbName)));
+    QVERIFY2(pgDriver.isEmpty() || pgDriver == QStringLiteral("QPSQL"),
+             "Only the QPSQL driver is supported by this suite");
 
-    const QString CONN_NAME {"LOL_TEST"};
+    int pgPort {0};
+    if (!pgPortStr.isEmpty())
     {
-        QSqlDatabase conn = QSqlDatabase::addDatabase(pgDriver.isEmpty() ? QStringLiteral("QPSQL")
-                                                                         : pgDriver, CONN_NAME);
-        conn.setHostName(pgHost);
-        if (!pgPort.isEmpty())
-            conn.setPort(pgPort.toInt());
-        conn.setDatabaseName(pgDbName);
-        conn.setUserName(pgUser);
-        conn.setPassword(pgPassword);
-
-        if (!conn.open())
-            qCritical() << "DATABASE IS NOT AVAILABLE";
-        else
-        {
-            QSqlQuery query(conn);
-
-            if (!conn.tables().contains(TARGET_TABLE))
-            {
-                const QString createSQL = QString("CREATE TABLE %1 \
-                                                  ( \
-                                                      _id serial NOT NULL, \
-                                                      _otype integer NOT NULL, \
-                                                      _parent integer, \
-                                                      guid text NOT NULL, \
-                                                      name text NOT NULL, \
-                                                      descr text, \
-                                                      CONSTRAINT some_object_pkey PRIMARY KEY (_id) \
-                                                  );").arg(TARGET_TABLE);
-
-                if (!query.exec(createSQL))
-                {
-                    qCritical() << "table1 creation failed: " << query.lastError().text();
-                    throw std::runtime_error("TEST TABLE1 CREATION FAILED");
-                }
-
-                const QString ownerSQL = QString("ALTER TABLE %1 OWNER to %2;").arg(TARGET_TABLE, dbRole);
-
-                if (!query.exec(ownerSQL))
-                    qCritical() << "owner change failed";
-
-                const QString grantSQL = QString("GRANT ALL ON TABLE %1 TO %2;").arg(TARGET_TABLE, dbRole);
-
-                if (!query.exec(grantSQL))
-                    qCritical() << "grant role failed";
-            }
-
-            if (!conn.tables().contains(THIRD_TABLE))
-            {
-                const QString createThirdSql = QString("CREATE TABLE %1 \
-                                                        ( \
-                                                            _id serial NOT NULL, \
-                                                            some_date date NOT NULL DEFAULT CURRENT_DATE, \
-                                                            CONSTRAINT third_table_pkey PRIMARY KEY (_id) \
-                                                        )").arg(THIRD_TABLE);
-                if (!query.exec(createThirdSql))
-                {
-                    qCritical() << "table3 creation failed: " << query.lastError().text();
-                    throw std::runtime_error("TEST TABLE2 CREATION FAILED");
-                }
-            }
-
-            if (!conn.tables().contains(SECOND_TABLE))
-            {
-                const QString createSecondSql = QString("CREATE TABLE %1 \
-                                                        ( \
-                                                            _id serial NOT NULL, \
-                                                            some_text text NOT NULL, \
-                                                            some_fkey integer NOT NULL , \
-                                                            date_fkey integer, \
-                                                            CONSTRAINT other_table_pkey PRIMARY KEY (_id), \
-                                                            CONSTRAINT other_table__some_fkey_fkey FOREIGN KEY (some_fkey) \
-                                                            REFERENCES some_object (_id) MATCH SIMPLE \
-                                                            ON UPDATE CASCADE \
-                                                            ON DELETE CASCADE, \
-                                                            CONSTRAINT other_table__date_fkey_fkey FOREIGN KEY (date_fkey) \
-                                                            REFERENCES third_table (_id) MATCH SIMPLE \
-                                                            ON UPDATE CASCADE \
-                                                            ON DELETE SET NULL \
-                                                        )").arg(SECOND_TABLE);
-                if (!query.exec(createSecondSql))
-                {
-                    qCritical() << "table2 creation failed: " << query.lastError().text();
-                    throw std::runtime_error("TEST TABLE2 CREATION FAILED");
-                }
-            }
-            qInfo() << "sample tables prepared";
-        }
+        bool portOk {false};
+        pgPort = pgPortStr.toInt(&portOk);
+        QVERIFY2(portOk && pgPort > 0 && pgPort < 65536,
+                 "QSQLBUILDER_TEST_PGPORT must be a valid TCP port number");
     }
-    QSqlDatabase::removeDatabase(CONN_NAME);
 
-    // configure connection 4 library classes
-    Config::setConnectionParams(pgDriver.isEmpty() ? QStringLiteral("QPSQL") : pgDriver,
-                                pgHost, pgDbName, pgUser, pgPassword);
+    QString setupError;
+    int setupServerPort {0};
+    {
+        const QString CONN_NAME {"LOL_TEST"};
+        {
+            QSqlDatabase conn = QSqlDatabase::addDatabase(QStringLiteral("QPSQL"), CONN_NAME);
+            conn.setHostName(pgHost);
+            if (pgPort > 0)
+                conn.setPort(pgPort);
+            conn.setDatabaseName(pgDbName);
+            conn.setUserName(pgUser);
+            conn.setPassword(pgPassword);
+
+            if (!conn.open())
+            {
+                setupError = QStringLiteral("connection to the test PostgreSQL server failed: %1")
+                                        .arg(conn.lastError().text());
+            }
+            else
+            {
+                // the target must be fresh: no pre-existing tables are reused
+                for (const QString& table : {TARGET_TABLE, SECOND_TABLE, THIRD_TABLE})
+                {
+                    if (conn.tables().contains(table))
+                    {
+                        setupError = QStringLiteral("target database is not fresh: table '%1' already exists, "
+                                                    "refusing to touch it (drop the tables or recreate the "
+                                                    "disposable database)").arg(table);
+                        break;
+                    }
+                }
+
+                if (setupError.isEmpty())
+                {
+                    QSqlQuery query(conn);
+
+                    const QString createSQL = QString("CREATE TABLE %1 \
+                                                      ( \
+                                                          _id serial NOT NULL, \
+                                                          _otype integer NOT NULL, \
+                                                          _parent integer, \
+                                                          guid text NOT NULL, \
+                                                          name text NOT NULL, \
+                                                          descr text, \
+                                                          CONSTRAINT some_object_pkey PRIMARY KEY (_id) \
+                                                      );").arg(TARGET_TABLE);
+                    if (!query.exec(createSQL))
+                        setupError = QStringLiteral("table1 creation failed: %1").arg(query.lastError().text());
+
+                    const QString createThirdSql = QString("CREATE TABLE %1 \
+                                                            ( \
+                                                                _id serial NOT NULL, \
+                                                                some_date date NOT NULL DEFAULT CURRENT_DATE, \
+                                                                CONSTRAINT third_table_pkey PRIMARY KEY (_id) \
+                                                            )").arg(THIRD_TABLE);
+                    if (setupError.isEmpty() && !query.exec(createThirdSql))
+                        setupError = QStringLiteral("table3 creation failed: %1").arg(query.lastError().text());
+
+                    const QString createSecondSql = QString("CREATE TABLE %1 \
+                                                            ( \
+                                                                _id serial NOT NULL, \
+                                                                some_text text NOT NULL, \
+                                                                some_fkey integer NOT NULL , \
+                                                                date_fkey integer, \
+                                                                CONSTRAINT other_table_pkey PRIMARY KEY (_id), \
+                                                                CONSTRAINT other_table__some_fkey_fkey FOREIGN KEY (some_fkey) \
+                                                                REFERENCES some_object (_id) MATCH SIMPLE \
+                                                                ON UPDATE CASCADE \
+                                                                ON DELETE CASCADE, \
+                                                                CONSTRAINT other_table__date_fkey_fkey FOREIGN KEY (date_fkey) \
+                                                                REFERENCES third_table (_id) MATCH SIMPLE \
+                                                                ON UPDATE CASCADE \
+                                                                ON DELETE SET NULL \
+                                                            )").arg(SECOND_TABLE);
+                    if (setupError.isEmpty() && !query.exec(createSecondSql))
+                        setupError = QStringLiteral("table2 creation failed: %1").arg(query.lastError().text());
+
+                    if (setupError.isEmpty())
+                    {
+                        // identity of the verified target, compared with the
+                        // library connection below
+                        QSqlQuery identity(conn);
+                        if (identity.exec(QStringLiteral("SELECT current_database(), inet_server_port()"))
+                                && identity.next())
+                        {
+                            setupServerPort = identity.value(1).toInt();
+                        }
+                        else
+                        {
+                            setupError = QStringLiteral("could not read the target identity: %1")
+                                                    .arg(identity.lastError().text());
+                        }
+                    }
+                }
+            }
+        }
+        QSqlDatabase::removeDatabase(CONN_NAME);
+    }
+    QVERIFY2(setupError.isEmpty(), qPrintable(setupError));
+
+    // configure the library connection; the port must reach it too, otherwise
+    // setup and tests could talk to different servers
+    Config::setConnectionParams(QStringLiteral("QPSQL"), pgHost, pgDbName, pgUser, pgPassword);
+    if (pgPort > 0)
+        Config::setConnectionPort(pgPort);
     Query::setQueryLoggingEnabled(true);
 
-    Query().performSQL(QString("TRUNCATE TABLE %1 CASCADE;").arg(TARGET_TABLE));
+    // verify that the library's own connection reaches the same server and
+    // database as the verified setup connection, before anything runs through it
+    {
+        Query identityQuery;
+        QSqlQuery identity = identityQuery.performSQL(
+                    QStringLiteral("SELECT current_database(), inet_server_port()"));
+        QVERIFY2(!identityQuery.hasError() && identity.next(),
+                 qPrintable(QStringLiteral("library connection failed: %1")
+                                .arg(identityQuery.lastError().text())));
+        QVERIFY2(identity.value(0).toString() == pgDbName && identity.value(1).toInt() == setupServerPort,
+                 "the library connection reached a different PostgreSQL target than the verified "
+                 "setup connection (check QSQLBUILDER_TEST_PGPORT)");
+    }
+
+    m_settingsPresent = true;
+    qInfo() << "sample tables prepared on a verified disposable target";
 }
 
 void builder_test::cleanupTestCase()
@@ -203,15 +243,15 @@ void builder_test::cleanupTestCase()
     if (!m_settingsPresent)
         return;
 
-    /* Uncomment to make real cleanup, choose appropriate */
-
-    Query(TARGET_TABLE).performSQL(QString("TRUNCATE TABLE %1;").arg(TARGET_TABLE));
-
-    // -- or full clean --
-
-//    Query(TARGET_TABLE).performSQL(QString("DROP TABLE %1;").arg(TARGET_TABLE));
-//    Query(TARGET_TABLE).performSQL(QString("DROP TABLE %1;").arg(SECOND_TABLE));
-//    Query(TARGET_TABLE).performSQL(QString("DROP TABLE %1;").arg(THIRD_TABLE));
+    /* The suite owns every table it drops (they were verified as absent in
+       initTestCase), and the target is a dedicated disposable database. */
+    Query query;
+    for (const QString& table : {SECOND_TABLE, THIRD_TABLE, TARGET_TABLE})
+    {
+        query.performSQL(QString("DROP TABLE IF EXISTS %1 CASCADE;").arg(table));
+        QVERIFY2(!query.hasError(),
+                 qPrintable(QString("cleanup failed for %1: %2").arg(table, query.lastError().text())));
+    }
 }
 
 void builder_test::test_insert_sql()

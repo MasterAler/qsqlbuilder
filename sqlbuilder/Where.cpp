@@ -85,6 +85,9 @@ QString Clause::escapeValue(const QVariant& value)
 
     case QMetaType::QByteArray:
     {
+        if (value.toByteArray().isNull())
+            return NULL_STR;
+
         static const char hexchars[] = "0123456789abcdef";
         QString res;
         QByteArray ba = value.toByteArray();

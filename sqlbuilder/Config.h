@@ -30,9 +30,20 @@ struct Config
         Config::PASSWORD = password;
     }
 
+    /*!
+     * \brief setConnectionPort -- optional TCP port of the database server.
+     * Applied when the shared connection is opened, so set it before the
+     * first Query is created. 0 (the default) keeps the driver default port.
+     */
+    static void setConnectionPort(int port)
+    {
+        Config::PORT = port;
+    }
+
     static QString DRIVER;
     static QString DBNAME;
     static QString HOSTNAME;
     static QString USERNAME;
     static QString PASSWORD;
+    static int PORT;
 };

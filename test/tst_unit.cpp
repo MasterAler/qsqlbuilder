@@ -48,6 +48,7 @@ private slots:
     void test_escape_null();
     void test_escape_date_time();
     void test_escape_bytearray_hex();
+    void test_escape_bytearray_null();
     void test_escape_default_fallback();
 
     void test_clause_eq();
@@ -228,6 +229,14 @@ void sqlbuilder_unit_test::test_escape_bytearray_hex()
     bytes.append('\xff');
     // issue #1 background: binary data is rendered as a plain hex string
     QCOMPARE(OP::Clause::escapeValue(QVariant(bytes)), QStringLiteral("'0001ff'"));
+}
+
+void sqlbuilder_unit_test::test_escape_bytearray_null()
+{
+    // default-constructed QByteArray is null (SQL NULL); an empty literal
+    // array is a distinct non-null value on Qt 5 and Qt 6 ('')
+    QCOMPARE(OP::Clause::escapeValue(QVariant(QByteArray())), QStringLiteral("NULL"));
+    QCOMPARE(OP::Clause::escapeValue(QVariant(QByteArray(""))), QStringLiteral("''"));
 }
 
 void sqlbuilder_unit_test::test_escape_default_fallback()

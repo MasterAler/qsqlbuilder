@@ -27,6 +27,8 @@ struct Query::QueryPrivate
         m_DB.setHostName(Config::HOSTNAME);
         m_DB.setUserName(Config::USERNAME);
         m_DB.setPassword(Config::PASSWORD);
+        if (Config::PORT > 0)
+            m_DB.setPort(Config::PORT);
 
         if (!m_DB.isOpen())
         {
