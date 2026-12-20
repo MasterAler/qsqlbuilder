@@ -17,6 +17,10 @@ struct PreparedResult
 {
     enum class Status { Success, CompileError, ConnectionError, PrepareError, ExecError };
 
+    PreparedResult(Status operationStatus, const QSqlError& operationError)
+        : status(operationStatus), error(operationError)
+    { }
+
     Status status;
     QSqlError error;
     QStringList columns;

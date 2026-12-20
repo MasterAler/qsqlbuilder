@@ -5,11 +5,15 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 
+#include <type_traits>
+
 #include "Config.h"
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
 using namespace QSqlBuilderInternal;
+
+static_assert(!std::is_default_constructible_v<PreparedResult>);
 
 class PreparedTest : public QObject
 {
