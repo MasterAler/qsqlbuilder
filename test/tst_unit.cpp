@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 #include "Config.h"
 #include "Query.h"
@@ -335,6 +336,15 @@ void sqlbuilder_unit_test::test_compile_projection_validation()
 void sqlbuilder_unit_test::test_compile_joins()
 {
     using namespace QSqlBuilder;
+    using ColumnPair = std::pair<QString, QString>;
+    using LegacyJoin = Selector (Selector::*)(const QString&, const ColumnPair&, Join::JoinType, bool) &&;
+    using StructuredJoin = Selector (Selector::*)(TableRef, OP::Clause, Join::JoinType) &&;
+    static_assert(!std::is_invocable_v<decltype(static_cast<LegacyJoin>(&Selector::join)),
+                                      Selector&, QString, ColumnPair, Join::JoinType, bool>);
+    static_assert(!std::is_invocable_v<decltype(static_cast<StructuredJoin>(&Selector::join)),
+                                      Selector&, TableRef, OP::Clause, Join::JoinType>);
+    static_assert(!std::is_invocable_v<decltype(&Selector::crossJoin), Selector&, TableRef>);
+
     const auto users = TableRef::qualified({"app", "users"}).as("u");
     const auto roles = TableRef("roles").as("r");
     const auto teams = TableRef("teams").as("t");
@@ -343,8 +353,8 @@ void sqlbuilder_unit_test::test_compile_joins()
     const auto teamSize = QVariant::fromValue(qlonglong{5000000000});
 
     auto query = Selector(users, {users["id"].as("user_id"), roles["id"].as("role_id")})
-        .where(users["active"] == true)
-        .join(roles, (users["role_id"] == roles["id"]) && (roles["name"] == roleName))
+        .where(users["active"] == true);
+    query = std::move(query).join(roles, (users["role_id"] == roles["id"]) && (roles["name"] == roleName))
         .join(teams, (roles["team_id"] == teams["id"]) && OP::GE(teams["size"], teamSize), Join::LEFT)
         .crossJoin(dates)
         .groupBy(QStringLiteral("u.id, r.id"))

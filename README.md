@@ -356,13 +356,23 @@ auto rows = Query(db).select(u, {u["id"].as("user_id"), r["id"].as("role_id"), t
 `join(table, on, type)` defaults to INNER. Each ON predicate can reference the
 new table and any table introduced earlier. For a self-join, give each reference
 to the same table a distinct alias. The database resolves unqualified names
-in structured joins and reports ambiguous ones. Give projections distinct
-output names with `.as()` when they share a column name.
+in structured joins and reports ambiguous ones. Qualify joined projections
+with table references such as `r["name"]`. SQLite can treat an unresolved
+bare quoted column such as `"naem"` as a string literal, while a qualified
+reference such as `r["naem"]` reports a missing column. Give projections
+distinct output names with `.as()` when they share a column name.
 
 `crossJoin(table)` adds a Cartesian product without an ON clause. Passing
 `Join::CROSS` to an overload that takes an ON predicate or a column pair fails
 at build time. Migrate to `crossJoin(TableRef(...))` for a Cartesian product
 or to INNER JOIN to keep a condition from a former CROSS JOIN.
+
+Like `where()`, both `join()` overloads and `crossJoin()` consume the builder.
+To extend a named builder, move it and keep the result:
+
+```cpp
+s = std::move(s).join(r, u["role_id"] == r["id"]);
+```
 
 Joins render in call order. Bindings follow SQL order even if the fluent
 calls are arranged differently: JOIN … ON, WHERE, HAVING, then pagination.

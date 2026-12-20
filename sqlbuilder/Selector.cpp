@@ -105,7 +105,7 @@ Selector::Selector(Selector&&) = default;
 Selector& Selector::operator=(Selector&&) = default;
 
 Selector Selector::join(const QString& otherTable, const std::pair<QString, QString>& joinColumns,
-                        Join::JoinType joinType, bool resolveDisambigToOther)
+                        Join::JoinType joinType, bool resolveDisambigToOther) &&
 {
     auto parts = parseSimpleName(otherTable);
     const QString legacyName = parts.isEmpty() ? QString() : otherTable;
@@ -116,13 +116,13 @@ Selector Selector::join(const QString& otherTable, const std::pair<QString, QStr
     return std::move(*this);
 }
 
-Selector Selector::join(TableRef otherTable, OP::Clause on, Join::JoinType joinType)
+Selector Selector::join(TableRef otherTable, OP::Clause on, Join::JoinType joinType) &&
 {
     impl->joins.append(SelectorPrivate::JoinPart{std::move(otherTable), joinType, std::move(on)});
     return std::move(*this);
 }
 
-Selector Selector::crossJoin(TableRef otherTable)
+Selector Selector::crossJoin(TableRef otherTable) &&
 {
     impl->joins.append(SelectorPrivate::JoinPart{std::move(otherTable), Join::CROSS, std::nullopt});
     return std::move(*this);

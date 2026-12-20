@@ -94,10 +94,10 @@ public:
      * \return                          -- this generator as rvalue to be reused
      */
     Selector join(const QString& otherTable, const std::pair<QString, QString>& joinColumns
-                  , Join::JoinType joinType, bool resolveDisambigToOther = false);
+                  , Join::JoinType joinType, bool resolveDisambigToOther = false) &&;
 
-    Selector join(QSqlBuilder::TableRef otherTable, OP::Clause on, Join::JoinType joinType = Join::INNER);
-    Selector crossJoin(QSqlBuilder::TableRef otherTable);
+    Selector join(QSqlBuilder::TableRef otherTable, OP::Clause on, Join::JoinType joinType = Join::INNER) &&;
+    Selector crossJoin(QSqlBuilder::TableRef otherTable) &&;
 
     /*!
      * \brief where     -- "WHERE ..." clause (see OP namespace for details)
