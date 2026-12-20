@@ -138,6 +138,9 @@ const auto u = TableRef::qualified({"main", "users"}).as("u");
 const auto r = TableRef("roles").as("r");
 const auto sameRole = u["role_id"] == r["id"];        // two identifiers
 const auto hasName = u["name"] == QStringLiteral("r.id");  // one bound value
+
+auto built = Selector(u, {u["id"].as("user_id"), u["name"]}).where(hasName).build();
+auto rows = Query(db).select(u, {u["id"].as("user_id"), u["name"]}).where(hasName).perform();
 ```
 
 `TableRef(name)`, `ColumnRef(name)`, `table[name]` and `.as(alias)` take
@@ -282,24 +285,49 @@ Q_ASSERT(!query.hasError());
 Q_ASSERT(check1.count() == 1);
 ```
 
-Want to see it roll back? Replace the DELETE in the callback (and its assertions) with an empty update:
+Want to see it roll back? Let's try breaking the same transaction in two different ways.
+The table in the self-test has an integer primary key called `_id`. We'll insert two
+rows and then try to give them both the same ID.
+
+`transact()` tells us whether the transaction committed. Here we'll use
+`withTransaction()` so we can also see what went wrong.
 
 ```cpp
-query.update({}).where(OP::EQ("_id", ids.first())).execute();
-```
+const auto marker = QUuid::createUuid().toString();
+const auto result = query.withTransaction([&] {
+    const auto ids = query.insert({"_otype", "guid", "name"})
+        .values({33, QUuid::createUuid().toString(), marker})
+        .values({33, QUuid::createUuid().toString(), marker})
+        .perform();
 
-The builder rejects the empty update before it reaches the database. Now `ok` is false and neither of the two new rows survives.
+    if (query.hasError() || ids.size() != 2)
+        throw std::runtime_error("Expected two inserted rows");
 
-`transact()` reports plain success/failure; it is the compatibility form of
-`withTransaction()`, which says how the transaction ended:
-
-```cpp
-const auto result = query.withTransaction([&]{ /* the same body as above */ });
+    // Oops! The first row already has this ID.
+    query.update({{"_id", ids.first()}}).where(OP::EQ("_id", ids.last())).execute();
+});
 
 if (!result)
-    qWarning() << result.error.text();          // the first operation that failed
-// result.status: Committed, RolledBack, BeginFailed, CommitFailed or RollbackFailed
+    qWarning() << result.error.text();
+
+Q_ASSERT(result.status == QSqlBuilder::TransactionStatus::RolledBack);
+
+// Did either row survive?
+const auto remaining = query.select({"_id"}).where(OP::EQ("name", marker)).perform();
+Q_ASSERT(!query.hasError());
+Q_ASSERT(remaining.isEmpty());
 ```
+
+The database rejects the UPDATE because the primary key must be unique.
+Now run the example again with just the UPDATE line changed to
+
+```cpp
+query.update({}).where(OP::EQ("_id", ids.last())).execute();
+```
+
+This time there's nothing to put in the SET clause, so the builder rejects the
+UPDATE before it reaches the database. In both runs the INSERT succeeded,
+but the rollback undid it. Compare `result.error.text()` to see which check failed.
 
 - All builders on the same connection participate. The first failure blocks further statements through the library and triggers a rollback attempt. Errors from a caller-managed `QSqlQuery` aren't tracked.
 - A nested call on the same connection returns `BeginFailed` without running its callback. The outer transaction continues.
