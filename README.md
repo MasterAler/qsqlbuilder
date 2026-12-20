@@ -20,6 +20,14 @@ When a thing like the descibed here could be of use:
 In other languages there exist reflection, LINQ (in C#) and other conveniences. But in C++ a small custom builder can help instead.
 Basic CRUD (create + read + update + delete) are implemented, by "create" an INSERT query is meant.
 
+## Requirements
+
+- **C++17** or newer and **CMake 3.16** or newer.
+- **Qt 5.15 or Qt 6** with Core and Sql. Building the tests also requires Qt Test.
+
+CI tests Qt 5.15.2 and 6.7.2 on Windows (MSVC), and Qt 5.15.2 and 6.7.3 on Linux (GCC).
+Database tests cover SQLite (QSQLITE) and PostgreSQL (QPSQL). Other drivers are unverified.
+
 ## Usage
 
 There is a `Query` class, which is supposed to be used locally/on demand/once per set of requests. Should not be a global state. Other classes are internal generators and are designed to be rvalue-only. Thread-safety is that of `QSqlDatabase`: a `Query` belongs to the thread it was created in, and so does its connection. Of course, the generators consist of string manipulations only, that's pretty safe, but if you start a transaction in one thread (thransactions are supported) and perform a SELECT in the ither -- that should cause a failure. Exactly as it does with the QSqlDatabase. You can still have a `Query` lvalue instance (it is move-constructible). By the way, despite the methods returning some internall classes all the time, it won't cost you much in terms of performance, the classes are not only lightweight but also heavily use copy elision everywhere.
@@ -387,12 +395,8 @@ There possible exist some other hacky ways to use the builder, I just did my bes
 
 ## Building
 
-CMake is the only supported build system.
-
-Requires CMake >= 3.16, C++17 and Qt 5.15 or Qt 6 with Core and Sql. Tests also require Qt Test.
-
 ```sh
-cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.7.2/gcc_64
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.7.3/gcc_64
 cmake --build build
 (cd build && ctest --output-on-failure)
 ```
@@ -417,8 +421,6 @@ QSQLBUILDER_TEST_PGPASSWORD, QSQLBUILDER_TEST_PGPORT                      (optio
 ```
 
 The suite skips if required settings are missing. It checks that both connections reach the same database, refuses existing test tables and drops its own tables during cleanup.
-
-The database tests cover PostgreSQL and SQLite. Other Qt SQL drivers are unverified.
 
 ## Credits
 
