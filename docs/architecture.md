@@ -44,16 +44,20 @@ COMMIT or ROLLBACK on the connection of the Query it was called on, and returns 
 CommitFailed, RollbackFailed), the first failure and a failed ROLLBACK. While the
 callback runs, a transaction scope registered for the connection in its thread
 receives the error of every operation that fails there through the library,
-whichever `QueryContext` ran it, including builders retained from temporaries
-and failures before the driver is reached; the first one decides the outcome,
-and a stale `lastError()` does not. The context that started the transaction is
-kept alive across the callback. Nested calls on the connection are refused, an
-exception from the callback is rethrown after the rollback. The registry is
-thread-local and keyed by connection name: nothing is shared between
-connections or threads. Limits: a caller-driven `QSqlQuery`, a transaction
-begun outside the library and operations attempted from another thread (which
-fail with a connection error) are not tracked; the legacy `bool transact()` is
-kept as a wrapper that reports only whether the transaction committed.
+whichever `QueryContext` ran it, including builders retained from temporaries,
+failures before the driver is reached and driver calls that fail without an
+error; the first one decides the outcome, and a stale `lastError()` does not.
+After a failure nothing more is dispatched on that connection: each further
+operation fails with a transaction error naming the cause, because an engine may
+end the transaction by itself and a later statement would persist outside it.
+The context that started the transaction is kept alive across the callback.
+Nested calls on the connection are refused, an exception from the callback is
+rethrown after the rollback. The registry is thread-local and keyed by
+connection name: nothing is shared between connections or threads. Limits: a
+caller-driven `QSqlQuery`, a transaction begun outside the library and
+operations attempted from another thread (which fail with a connection error)
+are not tracked; the legacy `bool transact()` is kept as a wrapper that reports
+only whether the transaction committed.
 
 Write safety (#7): an UPDATE without `where()` fails compilation unless
 `allRows()` allows it; DELETE always requires an explicit clause. UPDATE and

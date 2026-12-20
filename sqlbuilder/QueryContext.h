@@ -81,6 +81,15 @@ struct QueryContext
     bool transactionActive() const;
 
     /*!
+     * \brief transactionFailure -- the failure an operation reports when the transaction
+     * on the context's connection has already failed; an invalid error otherwise.
+     * Once a transaction has failed, nothing more is sent to the driver on its
+     * connection: an engine may end the transaction by itself (SQLite does for
+     * some errors), and a statement sent afterwards would run, and persist, outside it.
+     */
+    QSqlError transactionFailure() const;
+
+    /*!
      * \brief performSQL -- executes raw SQL on the connection and records the error.
      * A connection that is invalid, closed or bound to another thread fails here
      * before any driver is touched and returns a query detached from every

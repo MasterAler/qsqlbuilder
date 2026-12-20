@@ -717,9 +717,11 @@ void builder_test::test_transcations()
     Q_ASSERT(!query.hasError());
     Q_ASSERT(check2.isEmpty());
 
-    // A failed statement followed by another one: PostgreSQL aborts the
-    // transaction, so the later statement fails as well; the error reported is
-    // the original one, not the "transaction is aborted" one of the later
+    // A failed statement followed by another one: nothing more is sent to the
+    // server after the failure, the later statement is refused here with a
+    // transaction error naming the original one (left to PostgreSQL, it would
+    // fail with "current transaction is aborted" instead). The error reported
+    // for the transaction is the original one in both cases.
     QSqlError original;
     const QString HIDDEN_NAME {"HIDDEN_FAILURE"};
     const auto outcome = query.withTransaction([&]{
@@ -730,6 +732,8 @@ void builder_test::test_transcations()
         query.performSQL(QString("INSERT INTO %1 (_otype, guid, name) VALUES (34, 'GUID_TRX', '%2')")
                              .arg(TARGET_TABLE, HIDDEN_NAME));
         Q_ASSERT(query.hasError());
+        Q_ASSERT(query.lastError().type() == QSqlError::TransactionError);
+        Q_ASSERT(query.lastError().databaseText().contains(original.databaseText()));
     });
     Q_ASSERT(outcome.status == QSqlBuilder::TransactionStatus::RolledBack);
     Q_ASSERT(outcome.error.databaseText() == original.databaseText());

@@ -94,6 +94,8 @@ private slots:
 
     // transaction outcomes and write safety
     void test_transaction_tracks_first_failure();
+    void test_transaction_stops_after_failure();
+    void test_transaction_failed_call_without_error();
     void test_transaction_participation();
     void test_transaction_ignores_unrelated_failures();
     void test_transaction_exception_rolls_back();
@@ -1635,8 +1637,8 @@ void sqlbuilder_unit_test::test_transaction_tracks_first_failure()
 
     Query query(TARGET_TABLE);
 
-    // A failure followed by success: the transaction used to look at the last
-    // error only and committed the work of the failed statement
+    // A failure used to be hidden by the last error only: the next successful
+    // statement overwrote it and the failed statement's work was committed
     QSqlError original;
     const auto result = query.withTransaction([&]{
         query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
@@ -1644,9 +1646,21 @@ void sqlbuilder_unit_test::test_transaction_tracks_first_failure()
         QVERIFY(query.hasError());
         original = query.lastError();
 
-        query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
-                                        "(58, 'GUID_TR5', 'TRX_HIDDEN_FAILURE_OK')"));
-        QVERIFY(!query.hasError());
+        // Nothing more reaches the driver on the connection: neither raw SQL...
+        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                                 "(58, 'GUID_TR5', 'TRX_HIDDEN_FAILURE_OK')")).isActive());
+        QVERIFY(query.hasError());
+        QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
+        QVERIFY(query.lastError().databaseText().contains(original.databaseText()));
+        QCOMPARE(query.lastError().nativeErrorCode(), original.nativeErrorCode());
+
+        // ...nor a prepared statement, which says so through its status
+        const auto refused = query.update({{QStringLiteral("descr"), QStringLiteral("REFUSED")}})
+                                  .where(OP::EQ(QStringLiteral("_id"), 1))
+                                  .execute();
+        QCOMPARE(refused.status, QSqlBuilder::ExecutionResult::Status::TransactionFailed);
+        QCOMPARE(refused.rowsAffected, -1);
+        QVERIFY(refused.error.databaseText().contains(original.databaseText()));
     });
     QCOMPARE(result.status, QSqlBuilder::TransactionStatus::RolledBack);
     QVERIFY(!result.committed());
@@ -1664,6 +1678,101 @@ void sqlbuilder_unit_test::test_transaction_tracks_first_failure()
     QVERIFY(rows.isEmpty());
 }
 
+void sqlbuilder_unit_test::test_transaction_stops_after_failure()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    // SQLite ends the transaction itself for some errors; a statement sent after
+    // such a failure would run in autocommit mode and survive the rollback
+    QVERIFY(!addConnection(QStringLiteral("trx_autocommit"), QStringLiteral(":memory:")).isEmpty());
+    QVERIFY(!addConnection(QStringLiteral("trx_bystander"), QStringLiteral(":memory:")).isEmpty());
+
+    {
+        const QSqlDatabase db = QSqlDatabase::database(QStringLiteral("trx_autocommit"), false);
+        QSqlQuery setup(db);
+        QVERIFY2(setup.exec(QStringLiteral(
+                     "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER UNIQUE ON CONFLICT ROLLBACK)")),
+                  qPrintable(setup.lastError().text()));
+        QVERIFY(setup.exec(QStringLiteral("INSERT INTO t VALUES (1, 10), (2, 20)")));
+
+        Query a(db, QStringLiteral("t"));
+        Query b(db, QStringLiteral("t"));
+        Query bystander(QSqlDatabase::database(QStringLiteral("trx_bystander"), false), QStringLiteral("t"));
+        QVERIFY(bystander.performSQL(QStringLiteral("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")).isActive());
+
+        const auto set = [](Query& query, int value) {
+            return query.update({{QStringLiteral("v"), value}})
+                       .where(OP::EQ(QStringLiteral("id"), 1))
+                       .execute();
+        };
+
+        QSqlError conflict;
+        const auto result = a.withTransaction([&]{
+            QCOMPARE(set(a, 11).status, QSqlBuilder::ExecutionResult::Status::Success);
+
+            // UNIQUE conflict with row 2: the ROLLBACK conflict clause ends the whole transaction
+            const auto failed = set(b, 20);
+            QCOMPARE(failed.status, QSqlBuilder::ExecutionResult::Status::ExecError);
+            QVERIFY(failed.error.databaseText().contains(QStringLiteral("UNIQUE")));
+            conflict = failed.error;
+
+            // Nothing more is sent through either Query, and the refusal names the cause
+            const auto refused = set(a, 12);
+            QCOMPARE(refused.status, QSqlBuilder::ExecutionResult::Status::TransactionFailed);
+            QCOMPARE(refused.rowsAffected, -1);
+            QVERIFY(refused.error.databaseText().contains(conflict.databaseText()));
+            QVERIFY(a.select({QStringLiteral("v")}).perform().isEmpty());
+            QCOMPARE(a.lastError().type(), QSqlError::TransactionError);
+            QVERIFY(!b.performSQL(QStringLiteral("UPDATE t SET v = 13 WHERE id = 1")).isActive());
+
+            // Another connection is not affected
+            QVERIFY(bystander.performSQL(QStringLiteral("INSERT INTO t VALUES (1, 10)")).isActive());
+            QVERIFY(!bystander.hasError());
+        });
+
+        // SQLite has no transaction left to roll back, so the final ROLLBACK fails;
+        // the first write went with the transaction and the third never ran
+        QCOMPARE(result.status, QSqlBuilder::TransactionStatus::RollbackFailed);
+        QCOMPARE(result.error.databaseText(), conflict.databaseText());
+        QVERIFY(result.rollbackError.isValid());
+
+        QSqlQuery check(db);
+        QVERIFY(check.exec(QStringLiteral("SELECT v FROM t WHERE id = 1")));
+        QVERIFY(check.next());
+        QCOMPARE(check.value(0).toInt(), 10);
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("trx_autocommit"));
+    QSqlDatabase::removeDatabase(QStringLiteral("trx_bystander"));
+}
+
+void sqlbuilder_unit_test::test_transaction_failed_call_without_error()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    Query query(TARGET_TABLE);
+
+    // QSQLITE fails exec() of an empty statement without recording an error:
+    // the returned flag alone has to fail the transaction
+    const auto result = query.withTransaction([&]{
+        QVERIFY(query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                                "(79, 'GUID_EMPTY', 'TRX_EMPTY')")).isActive());
+
+        QVERIFY(!query.performSQL(QString()).isActive());
+        QVERIFY(query.hasError());
+    });
+    QCOMPARE(result.status, QSqlBuilder::TransactionStatus::RolledBack);
+    QCOMPARE(result.error.type(), QSqlError::StatementError);
+    QVERIFY(!result.error.databaseText().isEmpty());
+    QVERIFY(!result.rollbackError.isValid());
+    QCOMPARE(query.lastError().text(), result.error.text());
+
+    QVERIFY(query.select({QStringLiteral("name")})
+                .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_EMPTY")))
+                .perform().isEmpty());
+    QVERIFY(!query.hasError());
+}
+
 void sqlbuilder_unit_test::test_transaction_participation()
 {
     SKIP_WITHOUT_SQLITE();
@@ -1676,8 +1785,9 @@ void sqlbuilder_unit_test::test_transaction_participation()
         Query b(db, TARGET_TABLE);
 
         // One connection, separate Query objects: a write through A, a failure
-        // through B, then a success through A and through a builder retained
-        // from a temporary Query. The failure through B decides the outcome.
+        // through B, then more work through A and through a builder retained
+        // from a temporary Query. The failure through B decides the outcome,
+        // and nothing sent after it reaches the driver any more.
         QSqlError original;
         const auto result = a.withTransaction([&]{
             QVERIFY(a.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
@@ -1693,18 +1803,22 @@ void sqlbuilder_unit_test::test_transaction_participation()
             auto retained = Query(db, TARGET_TABLE)
                                 .update({{QStringLiteral("descr"), QStringLiteral("TRX_PARTICIPATION")}})
                                 .where(OP::EQ(QStringLiteral("name"), QStringLiteral("NAME_1")));
-            QVERIFY(std::move(retained).perform());
+            const auto refused = std::move(retained).execute();
+            QCOMPARE(refused.status, QSqlBuilder::ExecutionResult::Status::TransactionFailed);
+            QVERIFY(refused.error.databaseText().contains(original.databaseText()));
 
-            QVERIFY(a.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
-                                               "(69, 'GUID_PART', 'TRX_PARTICIPATION')")).isActive());
-            QVERIFY(!a.hasError());
+            QVERIFY(!a.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                                 "(69, 'GUID_PART', 'TRX_PARTICIPATION')")).isActive());
+            QVERIFY(a.hasError());
+            QCOMPARE(a.lastError().type(), QSqlError::TransactionError);
         });
 
         QCOMPARE(result.status, QSqlBuilder::TransactionStatus::RolledBack);
         QCOMPARE(result.error.text(), original.text());
         QCOMPARE(result.error.nativeErrorCode(), original.nativeErrorCode());
         QVERIFY(!result.rollbackError.isValid());
-        // A's own last error is clean; the transaction's failure is what lastError() reports
+        // the transaction's failure is what both Query objects report afterwards
+        QCOMPARE(b.lastError().text(), original.text());
         QCOMPARE(a.lastError().text(), original.text());
 
         const auto written = a.select({QStringLiteral("_id")})

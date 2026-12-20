@@ -131,10 +131,15 @@ public:
      *                         failure is also recorded as lastError()
      * Every operation that fails on the connection during the call decides the outcome,
      *                         through whichever Query or builder retained from a temporary it
-     *                         ran and whether or not later operations succeed: compilation,
-     *                         connection, prepare and execution failures all count, the first
-     *                         one is error() and rolls the transaction back. Operations on
-     *                         other connections, a caller's own QSqlQuery and a transaction
+     *                         ran: compilation, connection, prepare and execution failures all
+     *                         count, also a driver call that fails without reporting an error.
+     *                         The first one is TransactionResult::error and rolls the transaction
+     *                         back. From then on nothing more is sent to the driver on that
+     *                         connection, raw SQL included: an engine may end the transaction
+     *                         by itself, and a statement sent afterwards would persist outside
+     *                         it. Each further operation fails with a transaction error naming
+     *                         that cause (ExecutionResult::Status::TransactionFailed). Operations
+     *                         on other connections, a caller's own QSqlQuery and a transaction
      *                         begun outside the library are not seen.
      * \throws                -- whatever the callback throws, after the rollback; a ROLLBACK
      *                         that fails on the way is recorded as lastError() and warned about

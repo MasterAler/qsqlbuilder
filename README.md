@@ -174,7 +174,8 @@ count, zero included, or the error.
 ```cpp
 const auto result = query.delete_(OP::EQ("id", 11)).execute();
 if (!result)
-    qWarning() << result.error.text();   // compile, connection, prepare or execution failure
+    qWarning() << result.error.text();   // not executed: compile, connection, prepare or execution
+                                          // failure, or the transaction had already failed
 else if (result.rowsAffected == 0)
     qInfo() << "no such row";            // executed fine, nothing matched
 ```
@@ -288,10 +289,11 @@ if (!result)
 // result.status: Committed, RolledBack, BeginFailed, CommitFailed or RollbackFailed
 ```
 
-- Every operation that fails on the connection during the call decides the outcome, whether or not later operations succeed: the first failure is `error()`, rolls the transaction back and is recorded as `lastError()` as well. Compilation, connection, prepare and execution failures all count, also before any SQL reaches the driver.
+- Every operation that fails on the connection during the call decides the outcome: the first failure is `error`, rolls the transaction back and is recorded as `lastError()` as well. Compilation, connection, prepare and execution failures all count, also before any SQL reaches the driver, and so does a driver call that fails without reporting an error.
+- After a failure nothing more is sent to the driver on that connection, raw SQL included: an engine may end the transaction by itself (SQLite does for some errors), and a statement sent afterwards would run and persist outside it. Each further operation fails with a transaction error naming the cause; `execute()` reports `ExecutionResult::Status::TransactionFailed` for it.
 - Every `Query` on the connection takes part, and so does a builder retained from a temporary `Query`: they share the database transaction although their `lastError()`s are separate. Operations on other connections, a `QSqlQuery` driven by the caller and a transaction begun outside the library with `QSqlDatabase::transaction()` are not seen.
 - `BeginFailed`: nothing ran, because the connection cannot be used, `BEGIN` failed or the call is nested. Nested transactions are refused on every database: the inner body never runs and the outer transaction goes on, whereas PostgreSQL alone would let the inner commit commit the outer transaction as well. A transaction on another connection inside the body is separate.
-- `CommitFailed`: `error()` is the `COMMIT` failure, a `ROLLBACK` is attempted and `rollbackError()` is set when that failed too. `RollbackFailed`: `error()` is the failed operation, `rollbackError()` the failed `ROLLBACK`; the connection may still be in a transaction.
+- `CommitFailed`: `error` is the `COMMIT` failure, a `ROLLBACK` is attempted and `rollbackError` is set when that failed too. `RollbackFailed`: `error` is the failed operation, `rollbackError` the failed `ROLLBACK`; the connection may still be in a transaction, or the engine had ended it already (SQLite then answers the `ROLLBACK` with "no transaction is active"), in which case the data is still as rolled back because nothing ran after the failure.
 - An exception thrown by the body is rethrown after the rollback. A `ROLLBACK` that fails on the way is recorded as `lastError()` and warned about.
 - An error recorded before the transaction does not affect it.
 

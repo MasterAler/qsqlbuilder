@@ -55,13 +55,12 @@ namespace {
 // shared between connections or threads and nothing needs locking.
 thread_local QHash<QString, TransactionScope*> transactions;
 
-// The driver's reason for a failed BEGIN, COMMIT or ROLLBACK; QSqlDatabase
-// returns false without recording one when it refuses the call itself.
-QSqlError transactionError(const QSqlDatabase& db, const QString& fallback)
+// The driver's reason for a failed BEGIN, COMMIT, ROLLBACK, prepare() or exec().
+// QSqlDatabase and QSqlQuery also return false without recording one, so the
+// library then supplies the fact itself.
+QSqlError callFailure(const QSqlError& error, QSqlError::ErrorType type, const QString& fallback)
 {
-    const QSqlError error = db.lastError();
-    return error.isValid() ? error
-                           : QSqlError(QStringLiteral("QSqlBuilder::Query"), fallback, QSqlError::TransactionError);
+    return error.isValid() ? error : QSqlError(QStringLiteral("QSqlBuilder::Query"), fallback, type);
 }
 
 }
@@ -144,6 +143,19 @@ bool QueryContext::transactionActive() const
     return transactions.contains(m_DB.connectionName());
 }
 
+QSqlError QueryContext::transactionFailure() const
+{
+    const TransactionScope* const transaction = transactions.value(m_DB.connectionName());
+    if (!transaction || !transaction->error.isValid())
+        return QSqlError();
+
+    // The cause travels with the refusal; the transaction's own result keeps the error itself.
+    return QSqlError(QStringLiteral("QSqlBuilder::Query"),
+                     QStringLiteral("statement not executed, the transaction has already failed: ")
+                         + transaction->error.databaseText(),
+                     QSqlError::TransactionError, transaction->error.nativeErrorCode());
+}
+
 QSqlError QueryContext::recordFailure(const QSqlError& error)
 {
     m_lastError = error;
@@ -189,6 +201,12 @@ bool QueryContext::checkConnection()
 
 QSqlQuery QueryContext::performSQL(const QString& sql)
 {
+    if (const QSqlError refused = transactionFailure(); refused.isValid())
+    {
+        m_lastError = refused;
+        return detachedQuery();
+    }
+
     if (!checkConnection())
     {
         recordFailure(m_lastError);
@@ -196,12 +214,14 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
     }
 
     QSqlQuery sqlQuery(m_DB);
-    sqlQuery.exec(sql);
+    const bool executed = sqlQuery.exec(sql);
 
     if (QueryContext::LOG_QUERIES.load(std::memory_order_relaxed))
         qDebug() << sqlQuery.lastQuery();
 
-    recordFailure(sqlQuery.lastError());
+    recordFailure(executed ? sqlQuery.lastError()
+                           : callFailure(sqlQuery.lastError(), QSqlError::StatementError,
+                                         QStringLiteral("Could not execute statement")));
     return sqlQuery;
 }
 
@@ -211,6 +231,9 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
     using namespace QSqlBuilder;
     using namespace QSqlBuilderInternal;
     using Status = PreparedResult::Status;
+
+    if (const QSqlError refused = transactionFailure(); refused.isValid())
+        return {Status::TransactionFailed, m_lastError = refused};
 
     if (const auto* error = std::get_if<CompileError>(&compilation))
         return {Status::CompileError, recordFailure(
@@ -225,13 +248,15 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
         qDebug() << statement.sql();
 
     if (!query.prepare(statement.sql()))
-        return {Status::PrepareError, recordFailure(query.lastError())};
+        return {Status::PrepareError, recordFailure(callFailure(query.lastError(), QSqlError::StatementError,
+                                                                QStringLiteral("Could not prepare statement")))};
 
     for (const QVariant& value : statement.bindings())
         query.addBindValue(value);
 
     if (!query.exec())
-        return {Status::ExecError, recordFailure(query.lastError())};
+        return {Status::ExecError, recordFailure(callFailure(query.lastError(), QSqlError::StatementError,
+                                                             QStringLiteral("Could not execute statement")))};
 
     PreparedResult result{Status::Success, QSqlError()};
     if (query.isSelect())
@@ -265,7 +290,7 @@ QStringList QueryContext::tableColumnNames(const QString& tableName) const
 {
     QStringList result;
 
-    if (!connectionProblem().isNull())
+    if (!connectionProblem().isNull() || transactionFailure().isValid())
         return result;
 
     const QSqlRecord columns = m_DB.record(tableName);
@@ -277,7 +302,7 @@ QStringList QueryContext::tableColumnNames(const QString& tableName) const
 
 QString QueryContext::primaryKeyName(const QString& tableName) const
 {
-    if (!connectionProblem().isNull())
+    if (!connectionProblem().isNull() || transactionFailure().isValid())
         return {};
     return m_DB.primaryIndex(tableName).fieldName(0);
 }
@@ -399,7 +424,8 @@ QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& op
                                   QSqlError::TransactionError));
 
     if (!db.transaction())
-        return notBegun(transactionError(db, QStringLiteral("Could not begin transaction")));
+        return notBegun(callFailure(db.lastError(), QSqlError::TransactionError,
+                                    QStringLiteral("Could not begin transaction")));
 
     TransactionScope transaction(db);
 
@@ -420,8 +446,10 @@ QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& op
             return connectionError;
 
         const bool done = commit ? db.commit() : db.rollback();
-        return done ? QSqlError() : transactionError(db, commit ? QStringLiteral("Could not commit transaction")
-                                                                : QStringLiteral("Could not roll back transaction"));
+        return done ? QSqlError()
+                    : callFailure(db.lastError(), QSqlError::TransactionError,
+                                  commit ? QStringLiteral("Could not commit transaction")
+                                         : QStringLiteral("Could not roll back transaction"));
     };
 
     if (thrown)

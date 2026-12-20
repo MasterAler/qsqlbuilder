@@ -7,12 +7,21 @@ namespace QSqlBuilder {
 /*!
  * \brief The ExecutionResult struct
  * is the outcome of one UPDATE or DELETE: the number of rows the driver
- * reports as affected, zero included, or the error that stopped the statement.
- * It keeps neither the Query nor the builder alive.
+ * reports as affected, zero included, the error that stopped the statement,
+ * or the fact that it was not executed at all because its transaction had
+ * already failed. It keeps neither the Query nor the builder alive.
  */
 struct ExecutionResult
 {
-    enum class Status { Success, CompileError, ConnectionError, PrepareError, ExecError };
+    enum class Status
+    {
+        Success,
+        CompileError,
+        ConnectionError,
+        PrepareError,
+        ExecError,
+        TransactionFailed   // not sent: an earlier operation failed the transaction; error names its cause
+    };
 
     ExecutionResult(Status operationStatus, const QSqlError& operationError, int affectedRows)
         : status(operationStatus), error(operationError), rowsAffected(affectedRows)
