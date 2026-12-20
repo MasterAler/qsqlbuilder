@@ -7,7 +7,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 
-#include "SqlFragment.h"
+#include "CompiledQuery.h"
 
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
 
@@ -33,7 +33,7 @@ struct PreparedResult
 /*!
  * \brief The QueryContext struct
  * is the execution context shared by a Query and every generator created from
- * it: the connection, the metadata of the target table and the last error.
+ * it: the connection and the last error.
  * Generators hold a shared_ptr to the context instead of a Query pointer,
  * so a stored builder never dangles after its Query is destroyed or moved from.
  * Internal helper: not part of the public API.
@@ -59,7 +59,7 @@ struct QueryContext
      * \brief owned     -- opens a private connection from Config
      * \throws std::runtime_error if the connection was not opened
      */
-    static std::shared_ptr<QueryContext> owned(const QString& tableName, const QString& pkey);
+    static std::shared_ptr<QueryContext> owned();
 
     /*!
      * \brief borrowed  -- uses the caller's open connection without taking ownership.
@@ -69,7 +69,9 @@ struct QueryContext
      * \throws std::invalid_argument if db is invalid or not open
      * \throws std::runtime_error if the driver belongs to another thread or has no thread left
      */
-    static std::shared_ptr<QueryContext> borrowed(const QSqlDatabase& db, const QString& tableName, const QString& pkey);
+    static std::shared_ptr<QueryContext> borrowed(const QSqlDatabase& db);
+
+    static QueryContext& forExecution(QueryContext* context);
 
     /*!
      * \brief performSQL -- executes raw SQL on the connection and records the error.
@@ -81,24 +83,23 @@ struct QueryContext
      */
     QSqlQuery performSQL(const QString& sql);
 
-    QSqlBuilderInternal::PreparedResult performCompiled(const QSqlBuilderInternal::CompilationResult& compilation);
+    QSqlBuilderInternal::PreparedResult performCompiled(const QSqlBuilder::CompilationResult& compilation);
 
     /*!
      * \brief tableColumnNames -- list of columns of an arbitrary table, empty
      * if the table does not exist or the connection cannot be used
      */
     QStringList tableColumnNames(const QString& tableName) const;
+    QString primaryKeyName(const QString& tableName) const;
 
     /*!
      * \brief connectionError -- invalid QSqlError if the connection can be used
      * from the calling thread, a QSqlError::ConnectionError otherwise
      */
     QSqlError connectionError() const;
+    bool checkConnection();
 
     QSqlDatabase        m_DB;
-    QString             m_tableName;
-    QString             m_pkey;
-    QStringList         m_columnNames;
     QSqlError           m_lastError;
 
     // atomic: workers may log while the flag is reconfigured
@@ -108,7 +109,6 @@ private:
     QueryContext() = default;
 
     QString connectionProblem() const;
-    void loadTable(const QString& tableName, const QString& pkey);
 
     // non-empty only for a connection this context created and owns
     QString             m_ownedConnectionName;

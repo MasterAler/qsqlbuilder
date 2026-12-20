@@ -1,155 +1,162 @@
 #include "Where.h"
-#include "Query.h"
+#include "SqlFragment.h"
 
-#include <QDateTime>
+#include <utility>
 
 namespace OP
 {
 
+using QSqlBuilderInternal::quoteColumn;
+using QSqlBuilderInternal::SqlFragment;
+
+struct Clause::Node
+{
+    Kind kind;
+    QString column;
+    SqlFragment suffix;
+    std::shared_ptr<const Node> left;
+    std::shared_ptr<const Node> right;
+
+    SqlFragment render(const QMap<QString, QString>& qualifiers) const
+    {
+        switch (kind)
+        {
+        case Kind::Column:
+        {
+            QString prefix;
+            const auto qualifier = qualifiers.constFind(column);
+            if (qualifier != qualifiers.cend())
+                prefix = quoteColumn(*qualifier) + QLatin1Char('.');
+            return SqlFragment::trustedSyntax(prefix + quoteColumn(column)).append(suffix);
+        }
+        case Kind::Syntax:
+            return suffix;
+        case Kind::Not:
+            return SqlFragment::trustedSyntax(QStringLiteral("NOT ("))
+                .append(left->render(qualifiers))
+                .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+        case Kind::And:
+        case Kind::Or:
+            return SqlFragment::trustedSyntax(QStringLiteral("("))
+                .append(left->render(qualifiers))
+                .append(SqlFragment::trustedSyntax(kind == Kind::And ? QStringLiteral(") AND (")
+                                                                   : QStringLiteral(") OR (")))
+                .append(right->render(qualifiers))
+                .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+        }
+
+        Q_UNREACHABLE();
+        return {};
+    }
+};
+
+struct PredicateBuilder
+{
+    static Clause column(const QString& field, SqlFragment suffix)
+    {
+        return Clause(std::make_shared<Clause::Node>(
+            Clause::Node{Clause::Kind::Column, field, std::move(suffix), {}, {}}));
+    }
+
+    static Clause compare(const QString& field, const QString& op, const QVariant& value)
+    {
+        return column(field, SqlFragment::trustedSyntax(op).append(SqlFragment::value(value)));
+    }
+};
+
+Clause::Clause(std::shared_ptr<const Node> node)
+    : m_node(std::move(node))
+{ }
+
+Clause::Clause(const QString& field, const QString& op, const QString& value)
+    : Clause(PredicateBuilder::column(field, SqlFragment::trustedSyntax(
+          QStringLiteral(" %1 %2").arg(op, value))))
+{ }
+
+Clause Clause::trustedSql(const QString& sql)
+{
+    return Clause(std::make_shared<Node>(Node{Kind::Syntax, {}, SqlFragment::trustedSyntax(sql), {}, {}}));
+}
+
 Clause Clause::operator!() &&
 {
-    m_sql = QString("NOT (%1)").arg(m_sql);
-    return std::move(*this);
+    return Clause(std::make_shared<Node>(Node{Kind::Not, {}, {}, m_node, {}}));
+}
+
+Clause Clause::combine(Kind kind, const Clause& other) const
+{
+    return Clause(std::make_shared<Node>(Node{kind, {}, {}, m_node, other.m_node}));
 }
 
 Clause Clause::operator&&(Clause&& other) &&
 {
-    m_sql = QString("(%1) AND (%2)").arg(m_sql, other.m_sql);
-    return std::move(*this);
+    return combine(Kind::And, other);
 }
 
 Clause Clause::operator||(Clause&& other) &&
 {
-    m_sql = QString("(%1) OR (%2)").arg(m_sql, other.m_sql);
-    return std::move(*this);
+    return combine(Kind::Or, other);
 }
 
-QString Clause::getSQl() &&
+SqlFragment Clause::render(const QMap<QString, QString>& qualifiers) const
 {
-    return std::move(m_sql);
+    return m_node->render(qualifiers);
 }
 
-QString Clause::escapeValue(const QVariant& value)
+QSqlBuilder::CompilationResult Clause::build() const
 {
-    /* Honestly taken from QSqlDriver class */
-    const QString NULL_STR = "NULL";
-
-    if (value.isNull())
-        return NULL_STR;
-
-    QString result;
-
-    // QVariant::isNull() used to delegate to the wrapped type's isNull()
-    // (null QString, invalid QDate, ...) until Qt 6; the explicit checks
-    // below keep identical SQL on Qt 5 and Qt 6.
-
-    // userType() + QMetaType:: labels instead of the removed-in-Qt6
-    // QVariant::type() / QVariant::Type: same numeric values on Qt 5 and 6.
-    switch(value.userType())
-    {
-    case QMetaType::Int:
-    case QMetaType::UInt:
-        result = value.toString();
-        break;
-
-    case QMetaType::QDate:
-        if (!value.toDate().isValid())
-            return NULL_STR;
-        result = value.toDate().toString(Qt::ISODate);
-        break;
-    case QMetaType::QTime:
-        if (!value.toTime().isValid())
-            return NULL_STR;
-        result = value.toTime().toString(Qt::ISODate);
-        break;
-    case QMetaType::QDateTime:
-        if (!value.toDateTime().isValid())
-            return NULL_STR;
-        result = value.toDateTime().toString(Qt::ISODate);
-        break;
-
-    case QMetaType::QChar:
-        if (value.toChar().isNull())
-            return NULL_STR;
-        result = value.toString().trimmed().replace('\'', "''");
-        break;
-    case QMetaType::QString:
-        if (value.toString().isNull())
-            return NULL_STR;
-        result = value.toString().trimmed().replace('\'', "''");
-        break;
-
-    case QMetaType::Bool:
-        result = QString::number(value.toBool());
-        break;
-
-    case QMetaType::QByteArray:
-    {
-        if (value.toByteArray().isNull())
-            return NULL_STR;
-
-        static const char hexchars[] = "0123456789abcdef";
-        QString res;
-        QByteArray ba = value.toByteArray();
-        for (int i = 0; i < ba.size(); ++i)
-        {
-            uchar s = static_cast<uchar>(ba[i]);
-            res += QLatin1Char(hexchars[s >> 4]);
-            res += QLatin1Char(hexchars[s & 0x0f]);
-        }
-        result = res;
-        break;
-    }
-
-    default:
-        result = value.toString();
-    }
-
-    return QString("'%1'").arg(result);
+    return render().compile();
 }
 
 Clause EQ(const QString& fieldName, const QVariant& value)
 {
-    return Clause{fieldName, "=", Clause::escapeValue(value.toString())};
+    return PredicateBuilder::compare(fieldName, QStringLiteral(" = "), value);
 }
 
 Clause NEQ(const QString& fieldName, const QVariant& value)
 {
-    return Clause{fieldName, "!=", Clause::escapeValue(value.toString())};
+    return PredicateBuilder::compare(fieldName, QStringLiteral(" != "), value);
 }
 
 Clause LT(const QString& fieldName, const QVariant& value)
 {
-    return Clause{fieldName, "<", Clause::escapeValue(value.toString())};
+    return PredicateBuilder::compare(fieldName, QStringLiteral(" < "), value);
 }
 
 Clause GT(const QString& fieldName, const QVariant& value)
 {
-    return Clause{fieldName, ">", Clause::escapeValue(value.toString())};
+    return PredicateBuilder::compare(fieldName, QStringLiteral(" > "), value);
 }
 
 Clause LE(const QString& fieldName, const QVariant& value)
 {
-    return Clause{fieldName, "<=", Clause::escapeValue(value.toString())};
+    return PredicateBuilder::compare(fieldName, QStringLiteral(" <= "), value);
 }
 
 Clause GE(const QString& fieldName, const QVariant& value)
 {
-    return Clause{fieldName, ">=", Clause::escapeValue(value.toString())};
+    return PredicateBuilder::compare(fieldName, QStringLiteral(" >= "), value);
 }
 
 Clause IN(const QString& fieldName, const QVariantList& values)
 {
-    QStringList stringValues;
-    for (const QVariant& value : values)
-        stringValues << Clause::escapeValue(value);
+    if (values.isEmpty())
+        return Clause::trustedSql(QStringLiteral("1 = 0"));
 
-    return Clause{fieldName, "IN", QString("(%1)").arg(stringValues.join(','))};
+    auto suffix = SqlFragment::trustedSyntax(QStringLiteral(" IN ("));
+    for (auto value = values.cbegin(); value != values.cend(); ++value)
+    {
+        if (value != values.cbegin())
+            suffix.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
+        suffix.append(SqlFragment::value(*value));
+    }
+    suffix.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+    return PredicateBuilder::column(fieldName, std::move(suffix));
 }
 
 Clause IS_NULL(const QString& fieldName)
 {
-    return Clause{fieldName, "IS", Clause::escapeValue(QVariant())};
+    return PredicateBuilder::column(fieldName, SqlFragment::trustedSyntax(QStringLiteral(" IS NULL")));
 }
 
 }

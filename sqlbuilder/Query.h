@@ -53,7 +53,8 @@ public:
      * \param db        -- a valid, open connection; it is borrowed and must stay open
      *                     while the Query and the generators created from it are used
      * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- primary key name, in case Qt will not be able to determine it
+     * \param pkey      -- trusted RETURNING expression. When omitted, lookup of the
+     *                     first primary key column is deferred until needed.
      * \throws std::invalid_argument if db is invalid or not open
      * \throws std::runtime_error if the driver of db belongs to another thread
      *                     or its thread is already gone
@@ -64,7 +65,8 @@ public:
      * \brief Query     -- legacy constructor: opens a private connection from Config
      *                     and owns it until destruction
      * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- primary key name, in case Qt will not be able to determine it
+     * \param pkey      -- trusted RETURNING expression. When omitted, lookup of the
+     *                     first primary key column is deferred until needed.
      * \throws std::runtime_error if database was not opened
      */
     Query(const QString& tableName = QString(), const QString& pkey = QString());
@@ -130,7 +132,7 @@ public:
 public:
     /*!
      * \brief performSQL -- performs *raw* SQL, because not all use-cases can be covered
-     *  in the current library implementation in principle. Also used internally by the generators.
+ *  in the current library implementation in principle.
      *  Only a named Query performs raw SQL: the returned QSqlQuery is bound to the
      *  connection and keeps neither this Query nor a Config-owned connection alive,
      *  so it must not outlive them. A temporary Query is refused at compile time
@@ -192,4 +194,6 @@ private:
 
     // Null only in a moved-from Query.
     std::shared_ptr<QueryContext> impl;
+    QString m_tableName;
+    QString m_primaryKey;
 };

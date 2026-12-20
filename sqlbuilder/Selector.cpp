@@ -1,193 +1,197 @@
 #include "Selector.h"
 #include "Query.h"
 #include "QueryContext.h"
+#include "SqlFragment.h"
 
-#include <QSqlQuery>
-#include <QSqlRecord>
 #include <QSet>
+
+#include <optional>
+#include <utility>
+
+using QSqlBuilderInternal::quoteColumn;
+using QSqlBuilderInternal::SqlFragment;
 
 struct Selector::SelectorPrivate
 {
-    SelectorPrivate(const std::shared_ptr<QueryContext>& context, const QStringList& fields)
-        : m_context(context)
-        , m_fields(!fields.isEmpty() ? fields : context->m_columnNames)
-        , m_where{""}
-        , m_limit{""}
-        , m_order{""}
-        , m_having{""}
-        , m_groupBy{""}
-        , m_offset{""}
-    { }
-
     struct JoinPart
     {
-        QString     m_sql;
-        QString     m_joinTable;
-        bool        m_joinDisambigToOther;
+        QString table;
+        std::pair<QString, QString> columns;
+        Join::JoinType type;
+        bool preferJoinedTable;
     };
 
-    std::shared_ptr<QueryContext> m_context;
-    QStringList         m_fields;
+    SelectorPrivate(const QString& table, const QStringList& fields)
+        : table(table), fields(fields)
+    { }
 
-    QString             m_where;
-    QString             m_limit;
-    QString             m_order;
+    QString table;
+    QStringList fields;
+    std::optional<OP::Clause> where;
+    QString order;
+    QString having;
+    QString groupBy;
+    int limit = 0;
+    std::optional<int> offset;
+    QList<JoinPart> joins;
 
-    QString             m_having;
-    QString             m_groupBy;
-    QString             m_offset;
-
-    QList<JoinPart>     m_joinParts;
-
-    // This should resolve disambiduation in column names
-    // (QSet::fromList is gone since Qt 6)
-    void resolveColumnDisambiguation()
+    QString qualifiedColumn(const QString& table, const QString& column) const
     {
-        QSet<QString> thisColumnSet;
-        for (const QString& name : m_context->m_columnNames)
-            thisColumnSet.insert(name);
-
-        for (const auto& part: m_joinParts)
-        {
-            QSet<QString> otherColumnSet;
-            for (const QString& name : m_context->tableColumnNames(part.m_joinTable))
-                otherColumnSet.insert(name);
-            otherColumnSet.intersect(thisColumnSet);
-
-            for(int i = 0; i < m_fields.count(); ++i)
-            {
-                QString fieldName = m_fields[i];
-                if (otherColumnSet.contains(fieldName))
-                {
-                    QString resolutionFieldName = QString("%1.%2")
-                                                    .arg(!part.m_joinDisambigToOther
-                                                                ? m_context->m_tableName
-                                                                : part.m_joinTable)
-                                                    .arg(fieldName);
-                    // hacky a bit, but IT WORKS
-                    m_where.replace(fieldName, resolutionFieldName);
-                    m_where.replace('.', "\".\"");
-                    m_fields.replace(i, resolutionFieldName);
-                }
-            }
-        }
+        return quoteColumn(table) + QLatin1Char('.') + quoteColumn(column);
     }
 
-    //-------
-
-    QString getJoinTail() const
+    QMap<QString, QString> resolveLegacyColumns(const QueryContext& context,
+                                                const QStringList& baseColumns, const QStringList& projection) const
     {
-        QString result;
-
-        if (!m_joinParts.isEmpty())
+        const QSet<QString> base(baseColumns.cbegin(), baseColumns.cend());
+        QMap<QString, QString> qualifiers;
+        for (const auto& join : joins)
         {
-            QStringList joiner;
-            for (const auto& part: m_joinParts)
-                joiner << part.m_sql;
-            result = joiner.join(' ');
+            const auto joinedColumns = context.tableColumnNames(join.table);
+            const QSet<QString> joined(joinedColumns.cbegin(), joinedColumns.cend());
+            for (const QString& name : projection)
+            {
+                if (base.contains(name) && joined.contains(name) && !qualifiers.contains(name))
+                    qualifiers.insert(name, join.preferJoinedTable ? join.table : table);
+            }
         }
-
-        return result;
+        return qualifiers;
     }
 };
 
-/***************************************************************************************/
-
-const QString Selector::SELECT_SQL { "SELECT %1 FROM %2 %3 WHERE %4 %5;" };
-
 Selector::Selector(const Query* q, const QStringList& fields)
-    : impl(new SelectorPrivate(Query::contextOf(q), fields))
+    : m_context(Query::contextOf(q)), impl(new SelectorPrivate(q->m_tableName, fields))
 { }
 
-Selector::~Selector()
+Selector::Selector(const QString& table, const QStringList& fields)
+    : impl(new SelectorPrivate(table, fields))
 { }
 
-Selector::Selector(Selector &&) = default;
+Selector::~Selector() = default;
+Selector::Selector(Selector&&) = default;
+Selector& Selector::operator=(Selector&&) = default;
 
-Selector Selector::join(const QString& otherTable, const std::pair<QString, QString>& joinColumns, Join::JoinType joinType, bool resolveDisambigToOther)
+Selector Selector::join(const QString& otherTable, const std::pair<QString, QString>& joinColumns,
+                        Join::JoinType joinType, bool resolveDisambigToOther)
 {
-    SelectorPrivate::JoinPart part;
-
-    part.m_joinTable = otherTable;
-    part.m_joinDisambigToOther = resolveDisambigToOther;
-    part.m_sql = QString("%1 JOIN %2 on %3")
-                        .arg(QVariant::fromValue(joinType).toString())
-                        .arg(otherTable)
-                        .arg(QString("\"%1\".\"%2\"=\"%3\".\"%4\"")
-                                .arg(impl->m_context->m_tableName, joinColumns.first, otherTable, joinColumns.second));
-
-    impl->m_joinParts.append(part);
+    impl->joins.append(SelectorPrivate::JoinPart{otherTable, joinColumns, joinType, resolveDisambigToOther});
     return std::move(*this);
 }
 
 Selector Selector::where(OP::Clause&& clause) &&
 {
-    impl->m_where = std::move(clause).getSQl();
+    impl->where = std::move(clause);
     return std::move(*this);
 }
 
 Selector Selector::limit(int count) &&
 {
-    impl->m_limit = count > 0
-                    ? QString("LIMIT %1").arg(count)
-                    : "";
+    impl->limit = count;
     return std::move(*this);
 }
 
 Selector Selector::orderBy(const QString& field, Order::OrderType selectOrder) &&
 {
-    impl->m_order = QString("ORDER BY %1 %2").arg(field).arg(QVariant::fromValue(selectOrder).toString());
+    impl->order = QStringLiteral(" ORDER BY %1 %2").arg(field, QVariant::fromValue(selectOrder).toString());
     return std::move(*this);
 }
 
 Selector Selector::groupBy(const QString& field) &&
 {
-    impl->m_groupBy = QString("GROUP BY %1").arg(field);
+    impl->groupBy = QStringLiteral(" GROUP BY %1").arg(field);
     return std::move(*this);
 }
 
 Selector Selector::having(const QString& havingClause) &&
 {
-    impl->m_having = QString("HAVING %1").arg(havingClause);
+    impl->having = QStringLiteral(" HAVING %1").arg(havingClause);
     return std::move(*this);
 }
 
 Selector Selector::offset(int offset) &&
 {
-    impl->m_offset = QString("OFFSET %1").arg(offset);
+    impl->offset = offset;
     return std::move(*this);
+}
+
+QSqlBuilder::CompilationResult Selector::build() const
+{
+    if (impl->table.trimmed().isEmpty())
+        return QSqlBuilder::CompileError{QStringLiteral("SELECT requires a target table")};
+
+    QStringList fields = impl->fields;
+    QMap<QString, QString> qualifiers;
+    if (m_context && (fields.isEmpty() || !impl->joins.isEmpty()))
+    {
+        const auto error = m_context->connectionError();
+        if (error.isValid())
+            return QSqlBuilder::CompileError{error.databaseText()};
+
+        const auto baseColumns = m_context->tableColumnNames(impl->table);
+        if (fields.isEmpty())
+            fields = baseColumns;
+
+        qualifiers = impl->resolveLegacyColumns(*m_context, baseColumns, fields);
+    }
+
+    if (fields.isEmpty())
+        return QSqlBuilder::CompileError{QStringLiteral("SELECT requires an explicit or discoverable projection")};
+
+    return compile(fields, qualifiers);
+}
+
+QSqlBuilder::CompilationResult Selector::compile(const QStringList& fields,
+                                                const QMap<QString, QString>& qualifiers) const
+{
+    const bool discoveredFields = impl->fields.isEmpty();
+    QStringList projection;
+    for (const QString& field : fields)
+    {
+        const auto qualifier = qualifiers.constFind(field);
+        if (qualifier != qualifiers.cend())
+            projection.append(impl->qualifiedColumn(*qualifier, field));
+        else
+            projection.append(discoveredFields ? quoteColumn(field) : field);
+    }
+
+    auto sql = SqlFragment::trustedSyntax(QStringLiteral("SELECT %1 FROM %2")
+                                              .arg(projection.join(QStringLiteral(", ")), impl->table));
+
+    for (const auto& join : impl->joins)
+    {
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN %2 ON %3 = %4")
+            .arg(QVariant::fromValue(join.type).toString(), join.table,
+                 impl->qualifiedColumn(impl->table, join.columns.first),
+                 impl->qualifiedColumn(join.table, join.columns.second))));
+    }
+
+    if (impl->where)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(qualifiers));
+
+    sql.append(SqlFragment::trustedSyntax(impl->groupBy + impl->having + impl->order));
+    if (impl->limit > 0)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT "))).append(SqlFragment::value(impl->limit));
+    if (impl->offset)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OFFSET "))).append(SqlFragment::value(*impl->offset));
+
+    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile();
 }
 
 QVariantList Selector::perform() &&
 {
+    auto& context = QueryContext::forExecution(m_context.get());
+    if ((impl->fields.isEmpty() || !impl->joins.isEmpty()) && !context.checkConnection())
+        return {};
+
+    const auto executed = context.performCompiled(build());
     QVariantList result;
-    impl->resolveColumnDisambiguation();
-
-    const QStringList tail = QStringList()
-                            << impl->m_groupBy
-                            << impl->m_having
-                            << impl->m_order
-                            << impl->m_limit
-                            << impl->m_offset;
-
-    const QString sql = Selector::SELECT_SQL
-                    .arg(impl->m_fields.join(", "))
-                    .arg(impl->m_context->m_tableName)
-                    .arg(impl->getJoinTail())
-                    .arg(impl->m_where.isEmpty() ? "True" : impl->m_where)
-                    .arg(tail.join(" "));
-
-    QSqlQuery q = impl->m_context->performSQL(sql);
-    QSqlRecord r = q.record();
-
-    while(q.next())
+    result.reserve(executed.rows.size());
+    for (const auto& row : executed.rows)
     {
-        QVariantMap resultRow;
-        for(int i = 0; i < r.count(); ++i)
-            resultRow[r.fieldName(i)] = q.value(i);
-
-        result.append(resultRow);
+        QVariantMap fields;
+        for (int i = 0; i < executed.columns.size(); ++i)
+            fields[executed.columns.at(i)] = row.at(i);
+        result.append(fields);
     }
-
     return result;
 }

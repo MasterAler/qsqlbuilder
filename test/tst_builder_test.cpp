@@ -13,6 +13,7 @@
 #include "Config.h"
 #include "Query.h"
 #include "QueryContext.h"
+#include "SqlFragment.h"
 #include "Selector.h"
 #include "Inserter.h"
 #include "Deleter.h"
@@ -41,6 +42,7 @@ private slots:
 
     void test_raw_sql();
     void test_prepared_execution();
+    void test_prepared_crud();
     void test_select_basic();
     void test_star_selection();
 
@@ -343,7 +345,7 @@ void builder_test::test_prepared_execution()
 {
     using namespace QSqlBuilderInternal;
 
-    auto context = QueryContext::owned(QStringLiteral("qsqlb_prepared_sample"), QStringLiteral("id"));
+    auto context = QueryContext::owned();
     const auto setup = context->performSQL(QStringLiteral(
         "CREATE TEMP TABLE qsqlb_prepared_sample (id BIGINT PRIMARY KEY, label TEXT, payload BYTEA, note TEXT)"));
     QVERIFY2(setup.isActive(), qPrintable(context->m_lastError.text()));
@@ -389,6 +391,62 @@ void builder_test::test_prepared_execution()
     QCOMPARE(row.at(2).toByteArray(), payload);
     QVERIFY(row.at(3).isNull());
     qInfo() << "PostgreSQL server version" << row.at(4).toString();
+}
+
+void builder_test::test_prepared_crud()
+{
+    const auto table = QStringLiteral("crud_types");
+    Query query(table, QStringLiteral("id"));
+    QVERIFY2(query.performSQL(QStringLiteral(
+        "CREATE TEMP TABLE crud_types (id INTEGER PRIMARY KEY, label TEXT, payload BYTEA, "
+        "day DATE, amount BIGINT, note TEXT)")).isActive(), qPrintable(query.lastError().text()));
+
+    const auto label = QStringLiteral("  O'Brien ? :name \u0416  ");
+    const auto day = QDate(2026, 12, 20);
+    const auto bytes = QByteArray::fromHex("004100ff");
+    const auto amount = QVariant::fromValue(qlonglong{5000000000});
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QVariant null(QMetaType::fromType<QString>());
+#else
+    const QVariant null(QVariant::String);
+#endif
+
+    const QStringList fields{"id", "label", "payload", "day", "amount", "note"};
+    auto insert = query.insert(fields)
+        .values({1, label, bytes, day, amount, null})
+        .values({2, QStringLiteral("r.id"), QByteArray("x"), day, amount, QStringLiteral("present")});
+    const auto ids = std::move(insert).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(ids, (QList<int>{1, 2}));
+
+    const auto rows = query.select(fields)
+        .where(OP::EQ("label", label) && (OP::IS_NULL("note") || OP::EQ("label", QStringLiteral("r.id"))))
+        .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    const auto row = rows.constFirst().toMap();
+    QCOMPARE(row.value("label").toString(), label);
+    QCOMPARE(row.value("payload").toByteArray(), bytes);
+    QCOMPARE(row.value("day").toDate(), day);
+    QCOMPARE(row.value("amount").toLongLong(), amount.toLongLong());
+    QVERIFY(row.value("note").isNull());
+
+    const auto replacement = QByteArray::fromHex("ff0000ab");
+    QVERIFY2(query.update({{"payload", replacement}})
+                 .where(OP::EQ("label", QStringLiteral("r.id")))
+                 .perform(), qPrintable(query.lastError().text()));
+    const auto updated = query.select({"payload"}).where(OP::EQ("id", 2)).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(updated.size(), 1);
+    QCOMPARE(updated.constFirst().toMap().value("payload").toByteArray(), replacement);
+
+    QVERIFY(!query.delete_(OP::IN("id", {})).perform());
+    QVERIFY(!query.hasError());
+    QVERIFY2(query.delete_(OP::EQ("payload", bytes)).perform(), qPrintable(query.lastError().text()));
+    const auto remaining = query.select({"id"}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(remaining.size(), 1);
+    QCOMPARE(remaining.constFirst().toMap().value("id").toInt(), 2);
 }
 
 void builder_test::test_select_basic()

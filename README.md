@@ -79,6 +79,55 @@ This deliberately differs from the behavior before issue #4, when all `Query` ob
 
 Logging is essentially useful to check the generated SQL for better understanding the concept, it's likely that examples do not cover all the caveats. The examples below use the short `Query("my_table")` form for brevity.
 
+### Compiling and binding
+
+`build()` returns a `QSqlBuilder::CompilationResult`, containing either a
+`CompiledQuery` with `sql()` and ordered `bindings()`, or a `CompileError`
+with a message. The same compiler supplies the statement that `perform()`
+prepares and executes. Execution keeps the legacy return types and reports
+compilation and driver errors through `Query::lastError()`. With logging
+enabled, generated CRUD logs the SQL template with placeholders.
+
+Construct a builder directly to inspect its SQL before registering a database:
+
+```cpp
+#include "Selector.h"
+
+auto built = Selector("my_table", {"id", "name"})
+    .where(OP::EQ("name", QStringLiteral("r.id")))
+    .build();
+// SELECT id, name FROM my_table WHERE "name" = ?;
+// bindings: one QString containing r.id
+```
+
+The other standalone forms are `Inserter(table, fields, returning).values(row)`,
+`Updater(table, values)` and `Deleter(table, clause)`. Use a builder from a
+connected `Query` to call `perform()`. Calling it on a standalone builder
+throws `std::logic_error`.
+
+- Predicate arguments, INSERT rows, UPDATE values and pagination counts are
+  bound as typed `QVariant`s. Whitespace, Unicode and bytes are passed to Qt
+  unchanged. UPDATE binds SET values in `QVariantMap` key order before WHERE.
+  INSERT binds left to right within each row, in the order of `values()` calls.
+- Comparisons and nonempty IN follow SQL's NULL semantics. Use `OP::IS_NULL`
+  or `!OP::IS_NULL` to match NULL or non-NULL rows. Empty IN compiles to
+  `1 = 0`. Repeated `where()` calls replace the predicate and its bindings.
+- Legacy table names, SELECT projections, INSERT field lists, ORDER BY,
+  GROUP BY, HAVING and explicit RETURNING strings are trusted SQL inputs.
+  Predicate column names and UPDATE keys are quoted as single identifiers.
+  Use `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
+  SQL to these entry points and use a caller-managed `QSqlQuery` for custom
+  placeholders or syntax the driver interprets as bind markers.
+- `OP::Clause::getSQl()` and `escapeValue()` were removed. Use
+  `Clause::build()` to inspect a predicate and its bindings. The old
+  `Clause(field, op, value)` constructor is deprecated. Its operator and
+  right-hand operand are trusted SQL.
+- Connected builders read metadata at build time for an omitted SELECT
+  projection, an omitted INSERT key and legacy JOIN disambiguation. The
+  explicit metadata getters also query the connection on demand. Standalone
+  builders take the projection and RETURNING expression explicitly. With a
+  standalone JOIN, supply qualified projections wherever needed.
+
 ### Raw SQL (something too complex to be generated)
 
 ```cpp
@@ -92,7 +141,7 @@ Should be something *really* complex, then use a plin QSqlQuery, as usually, the
 ```cpp
 auto res = Query("my_table")
                 .select({"id", "name"})
-                .where(OP::EQ("some_field", "some_value") && OP::LE("id", 1234)) // WHERE ("some_field" = 'some_value') AND ("id" <= 1234)
+                .where(OP::EQ("some_field", "some_value") && OP::LE("id", 1234))
                 .orderBy("id", Order::DESC)
                 .limit(3)
                 .offset(20)
@@ -100,7 +149,7 @@ auto res = Query("my_table")
 
 auto res = Query("my_table")
                 .select({"id", "name", "guid"})
-                .where(OP::IN("id", {23, 55, 66, 77}) || !OP::IS_NULL("some_key")) // WHERE ("id" IN ('23', '55', '66', '77')) OR NOT("some_key" IS NULL)
+                .where(OP::IN("id", {23, 55, 66, 77}) || !OP::IS_NULL("some_key"))
                 .orderBy("id", Order::ASC)
                 .perform();
 ``` 
@@ -112,7 +161,7 @@ NOTE: the WHERE part is implemented cpp-style, it generates lots of braces, but 
 
 ```cpp
 const auto query = Query("my_table"); // yeah, you can have a variable
-bool ok = query.delete_(OP::IN("id", {11, 22, 33}).perform();
+bool ok = query.delete_(OP::IN("id", {11, 22, 33})).perform();
 ```
 Pretty simple, result means "affected rows > 0";
  
@@ -125,6 +174,8 @@ bool ok = query
             .perform();
 ```
 Same as DELETE, result means "affected rows > 0";
+An empty UPDATE value map fails compilation. An UPDATE with values and no
+`where()` still targets all rows.
 
 ### Insert
 
@@ -136,8 +187,16 @@ auto ids = query
             .values({42, QUuid::createUuid().toString(), QDate::currentDate().addDays(-3)})
             .perform();
 ```
-Returns a list of newly inserted ids. 
-NOTE: this functional relies on "... RETURNINF id;" feature support, my target was PostgreSQL. The `Query` class will try to determine the primary key, but if you *really mean something strange* another column can be specified instead, like `Query("my_table", "some_col")`. It is just a string, you can pass there whatever `RETURNING` supports, but a have not tested that option thorougly.
+Returns the first column of each returned row as an `int`, preserving the
+legacy result API. INSERT requires `RETURNING` support in the driver and
+database. For a connected `Query` the default is the first column of the
+primary key reported by Qt. Pass a trusted expression as the key, for example
+`Query("my_table", "some_col")`, to override it. A missing key, missing
+fields or rows, or any mismatch between the field count and a row's size fails
+compilation before execution. Generated keys and dialect support are tracked
+in [#12](https://github.com/MasterAler/qsqlbuilder/issues/12). The SQL Server
+binary insert report remains open pending verification on QODBC in
+[#13](https://github.com/MasterAler/qsqlbuilder/issues/13).
 
 ### Transactions
 
@@ -217,14 +276,16 @@ auto res = query
 ```
 
 Well, that is where the tricky part is. While you are having only two joined tables everything is pretty simple -- you specify the parameters and still don't nave to care about methods' call order.
-If you are not carefull and column's name disambiguation occurs, it's gonna be resolved in favour of the table, specified in the `Query`'s  constructor by deafult. Another behaviour can be obtained via boolean flag.
-
-But things are different with multiple joins. Actually, `join()` is the only method that doesn't overwrite the state being called more than once, accumulating JOIN parts instead. I cannot imagine from the top of my head WHY would anyone write SQL with multiple JOINs and column disambiguation at the same time, so here works a simple rule -- if you do it's either resolved by default or you *may* set a magic flag again... but wherever you do it, resolution's gonna work only in favour of the table in the first `join()` call, whatever it be.
+For each projected name shared by the base table and a joined table, the first
+join with that name determines its qualification. By default the base table
+wins. Set the last argument of that join to `true` to prefer the joined table.
+The same qualification applies to WHERE columns with that exact name.
+`join()` accumulates joins in call order.
 
 ```cpp
 auto res = complex_query
             .select({"_id", "some_text", "name", "guid", "some_date"})
-            .join("second_table", {"some_fkey", "_id"}, Join::INNER, true)  // disambig can ONLY be resolved to this table, no matter where is the flag
+            .join("second_table", {"some_fkey", "_id"}, Join::INNER, true)
             .join("third_table", {"date_fkey", "_id"}, Join::INNER, true)
             .where(OP::IN("_id", joinIds))
             .orderBy("_id", Order::ASC)
@@ -242,7 +303,7 @@ auto res = query.select({"*"})   // this means "SELECT * FROM ..."
             .limit(5)
             .perform();
 
-res = query.select({"*"})   // this means "SELECT id, name, ... FROM ...", all column names are inserted  
+res = query.select()        // this means "SELECT id, name, ... FROM ...", using table metadata
             .orderBy("_id", Order::ASC)
             .limit(5)
             .perform();
@@ -279,7 +340,11 @@ Verified locally with Qt 5.15.2 and Qt 6.7.2 (MSVC 2019/2022, x64); CI covers th
 
 Unit tests (`test/tst_unit.cpp`, CTest name `unit`) need no external database: they check SQL composition directly, and run the builder flows against a disposable SQLite database file created in a temporary directory.
 
-Recorded baseline limitation, not hidden: Qt 5.15.2 bundles SQLite 3.33, while `INSERT ... RETURNING` requires SQLite >= 3.35. On such builds the insert-path unit tests are skipped with a message (they run fully on Qt 6). The binary-value rendering documented in issue #1 (hex text, not real binary binding) is pinned by tests as the current behavior.
+Qt 5.15.2 bundles SQLite 3.33, while `INSERT ... RETURNING` requires SQLite
+>= 3.35. On older SQLite builds the execution tests that require RETURNING
+skip with a message. Compilation and validation tests still run. The CRUD
+tests on SQLite with RETURNING and PostgreSQL assert exact binary round-trips,
+including NUL bytes.
 
 Integration tests (`test/tst_builder_test.cpp`, the legacy QtTest suite, CTest name `integration`) target a real PostgreSQL instance and are opt-in and **fail closed**:
 

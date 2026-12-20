@@ -1,56 +1,64 @@
 #include "Updater.h"
 #include "Query.h"
 #include "QueryContext.h"
+#include "SqlFragment.h"
 
-#include<QSqlQuery>
+#include <optional>
+#include <utility>
+
+using QSqlBuilderInternal::quoteColumn;
+using QSqlBuilderInternal::SqlFragment;
 
 struct Updater::UpdaterPrivate
 {
-    UpdaterPrivate(const std::shared_ptr<QueryContext>& context, const QVariantMap& updateValues)
-        : m_context(context)
-        , m_updateValues(updateValues)
-    {}
-
-    std::shared_ptr<QueryContext> m_context;
-    const QVariantMap   m_updateValues;
-
-    QString             m_where;
+    QString table;
+    QVariantMap values;
+    std::optional<OP::Clause> where;
 };
 
-const QString Updater::UPDATE_SQL { "UPDATE %1 SET %2 WHERE %3" };
-
-/***************************************************************************************/
-
 Updater::Updater(const Query* q, const QVariantMap& updateValues)
-    : impl(new UpdaterPrivate(Query::contextOf(q), updateValues))
+    : m_context(Query::contextOf(q))
+    , impl(new UpdaterPrivate{q->m_tableName, updateValues, {}})
 { }
 
-Updater::~Updater()
+Updater::Updater(const QString& table, const QVariantMap& updateValues)
+    : impl(new UpdaterPrivate{table, updateValues, {}})
 { }
 
-Updater::Updater(Updater &&) = default;
+Updater::~Updater() = default;
+Updater::Updater(Updater&&) = default;
+Updater& Updater::operator=(Updater&&) = default;
 
 Updater Updater::where(OP::Clause&& clause) &&
 {
-    impl->m_where = std::move(clause).getSQl();
+    impl->where = std::move(clause);
     return std::move(*this);
+}
+
+QSqlBuilder::CompilationResult Updater::build() const
+{
+    if (impl->table.trimmed().isEmpty())
+        return QSqlBuilder::CompileError{QStringLiteral("UPDATE requires a target table")};
+    if (impl->values.isEmpty())
+        return QSqlBuilder::CompileError{QStringLiteral("UPDATE requires at least one SET value")};
+
+    auto sql = SqlFragment::trustedSyntax(QStringLiteral("UPDATE %1 SET ").arg(impl->table));
+    for (auto value = impl->values.cbegin(); value != impl->values.cend(); ++value)
+    {
+        if (value != impl->values.cbegin())
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
+        sql.append(SqlFragment::trustedSyntax(quoteColumn(value.key()) + QStringLiteral(" = ")));
+        sql.append(SqlFragment::value(value.value()));
+    }
+
+    if (impl->where)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render());
+
+    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile();
 }
 
 bool Updater::perform() &&
 {
-    QStringList setPart;
-    for(const QString& key : impl->m_updateValues.keys())
-    {
-        setPart << QString("\"%1\"=%2")
-                               .arg(key)
-                               .arg(OP::Clause::escapeValue(impl->m_updateValues[key]));
-    }
-
-    const QString sql = Updater::UPDATE_SQL
-                    .arg(impl->m_context->m_tableName)
-                    .arg(setPart.join(','))
-                    .arg(impl->m_where.isEmpty() ? "True" : impl->m_where);
-
-    QSqlQuery q = impl->m_context->performSQL(sql);
-    return q.numRowsAffected() > 0;
+    auto& context = QueryContext::forExecution(m_context.get());
+    return context.performCompiled(build()).rowsAffected > 0;
 }

@@ -21,7 +21,7 @@
  * Unit tests for QSqlBuilder.
  *
  * Three groups, none requires an external database or network access:
- * 1. Pure SQL composition tests (OP clauses, value escaping).
+ * 1. Pure SQL composition tests (OP clauses, CRUD and typed bindings).
  * 2. Builder flow tests against a disposable SQLite database file
  *    created in a temporary directory at runtime.
  * 3. Connection ownership, Query lifetime and thread affinity tests on
@@ -44,27 +44,17 @@ public:
 private slots:
     void initTestCase();
 
-    // pure SQL composition, no database involved
-    void test_escape_int();
-    void test_escape_string();
-    void test_escape_string_quotes();
-    void test_escape_string_trimmed();
-    void test_escape_bool();
-    void test_escape_null();
-    void test_escape_date_time();
-    void test_escape_bytearray_hex();
-    void test_escape_bytearray_null();
-    void test_escape_default_fallback();
-
-    void test_clause_eq();
-    void test_clause_comparisons();
-    void test_clause_in();
-    void test_clause_is_null();
-    void test_clause_composition();
+    void test_compile_predicates();
+    void test_compile_crud();
+    void test_compile_validation();
     void test_join_order_enum_rendering();
 
     // builder flows on a disposable SQLite database
     void test_query_metadata();
+    void test_lazy_metadata();
+    void test_implicit_projection_quotes_metadata();
+    void test_insert_quotes_discovered_primary_key();
+    void test_crud_bindings();
     void test_raw_sql();
     void test_select_basic();
     void test_select_star();
@@ -213,113 +203,101 @@ QString sqlbuilder_unit_test::addConnection(const QString& name, const QString& 
     return db.open() ? name : QString();
 }
 
-void sqlbuilder_unit_test::test_escape_int()
+namespace
 {
-    QCOMPARE(OP::Clause::escapeValue(QVariant(42)), QStringLiteral("'42'"));
-    QCOMPARE(OP::Clause::escapeValue(QVariant(42u)), QStringLiteral("'42'"));
+void compareStatement(const QSqlBuilder::CompilationResult& result, const QString& sql,
+                      const QVariantList& bindings)
+{
+    const auto* compiled = std::get_if<QSqlBuilder::CompiledQuery>(&result);
+    QVERIFY(compiled);
+    QCOMPARE(compiled->sql(), sql);
+    QCOMPARE(compiled->bindings(), bindings);
+    for (int i = 0; i < bindings.size(); ++i)
+        QCOMPARE(compiled->bindings().at(i).userType(), bindings.at(i).userType());
 }
 
-void sqlbuilder_unit_test::test_escape_string()
+QVariant typedNullString()
 {
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QStringLiteral("LOL"))), QStringLiteral("'LOL'"));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return QVariant(QMetaType::fromType<QString>());
+#else
+    return QVariant(QVariant::String);
+#endif
+}
 }
 
-void sqlbuilder_unit_test::test_escape_string_quotes()
+void sqlbuilder_unit_test::test_compile_predicates()
 {
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QStringLiteral("O'Brien"))), QStringLiteral("'O''Brien'"));
+    const auto null = typedNullString();
+    compareStatement(OP::EQ("a", null).build(), QStringLiteral("\"a\" = ?"), {null});
+    compareStatement(OP::NEQ("a", null).build(), QStringLiteral("\"a\" != ?"), {null});
+    compareStatement(OP::LT("a", 3).build(), QStringLiteral("\"a\" < ?"), {3});
+    compareStatement(OP::GT("a", 4).build(), QStringLiteral("\"a\" > ?"), {4});
+    compareStatement(OP::LE("a", 5).build(), QStringLiteral("\"a\" <= ?"), {5});
+    compareStatement(OP::GE("a", 6).build(), QStringLiteral("\"a\" >= ?"), {6});
+    compareStatement(OP::IN("a", {1, null}).build(), QStringLiteral("\"a\" IN (?, ?)"), {1, null});
+    compareStatement(OP::IN("a", {}).build(), QStringLiteral("1 = 0"), {});
+    compareStatement((!OP::IS_NULL("a")).build(), QStringLiteral("NOT (\"a\" IS NULL)"), {});
+    compareStatement(OP::EQ("a\"b", QStringLiteral("r.id")).build(), QStringLiteral("\"a\"\"b\" = ?"),
+                     {QStringLiteral("r.id")});
+    compareStatement(OP::Clause::trustedSql(QStringLiteral("abs(a) > b")).build(),
+                     QStringLiteral("abs(a) > b"), {});
+
+    const auto compilation = OP::EQ("a", null).build();
+    const auto* compiled = std::get_if<QSqlBuilder::CompiledQuery>(&compilation);
+    QVERIFY(compiled);
+    QVERIFY(compiled->bindings().first().isNull());
 }
 
-void sqlbuilder_unit_test::test_escape_string_trimmed()
+void sqlbuilder_unit_test::test_compile_crud()
 {
-    // legacy behavior: string data is trimmed before escaping
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QStringLiteral("  padded  "))), QStringLiteral("'padded'"));
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+
+    const QString label = QStringLiteral("r.id");
+    const auto bytes = QByteArray::fromHex("004100ff");
+    const auto date = QDate(2026, 12, 20);
+    const auto number = QVariant::fromValue(qlonglong{5000000000});
+    const auto null = typedNullString();
+    auto filter = [&] {
+        return (OP::EQ("label", label) || !OP::IN("id", {2, 3})) && OP::IS_NULL("note");
+    };
+
+    auto select = Selector("sample", {"id", "label"}).limit(9).offset(7)
+        .where(OP::EQ("id", -1)).where(filter());
+    const auto selectSql = QStringLiteral(
+        "SELECT id, label FROM sample WHERE ((\"label\" = ?) OR (NOT (\"id\" IN (?, ?)))) "
+        "AND (\"note\" IS NULL) LIMIT ? OFFSET ?;");
+    compareStatement(select.build(), selectSql, {label, 2, 3, 9, 7});
+    compareStatement(select.build(), selectSql, {label, 2, 3, 9, 7});
+
+    compareStatement(Inserter("sample", {"payload", "date", "amount", "note"}, "id")
+                         .values({bytes, date, number, null})
+                         .values({QByteArray("y"), date.addDays(1), 7, label}).build(),
+        QStringLiteral("INSERT INTO sample (payload, date, amount, note) VALUES (?, ?, ?, ?), "
+                       "(?, ?, ?, ?) RETURNING id;"),
+        {bytes, date, number, null, QByteArray("y"), date.addDays(1), 7, label});
+
+    compareStatement(Updater("sample", {{"payload", bytes}, {"amount", number}})
+                         .where(OP::EQ("id", -1)).where(OP::EQ("label", label)).build(),
+        QStringLiteral("UPDATE sample SET \"amount\" = ?, \"payload\" = ? WHERE \"label\" = ?;"),
+        {number, bytes, label});
+
+    compareStatement(Deleter("sample", OP::EQ("id", number)).build(),
+        QStringLiteral("DELETE FROM sample WHERE \"id\" = ?;"), {number});
+
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
-void sqlbuilder_unit_test::test_escape_bool()
+void sqlbuilder_unit_test::test_compile_validation()
 {
-    QCOMPARE(OP::Clause::escapeValue(QVariant(true)), QStringLiteral("'1'"));
-    QCOMPARE(OP::Clause::escapeValue(QVariant(false)), QStringLiteral("'0'"));
-}
-
-void sqlbuilder_unit_test::test_escape_null()
-{
-    QCOMPARE(OP::Clause::escapeValue(QVariant()), QStringLiteral("NULL"));
-    // null QString is null, not an empty string literal
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QString())), QStringLiteral("NULL"));
-}
-
-void sqlbuilder_unit_test::test_escape_date_time()
-{
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QDate(2026, 12, 20))), QStringLiteral("'2026-12-20'"));
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QTime(10, 30, 5))), QStringLiteral("'10:30:05'"));
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QDateTime(QDate(2026, 12, 20), QTime(10, 30, 5)))),
-             QStringLiteral("'2026-12-20T10:30:05'"));
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QDate())), QStringLiteral("NULL"));
-}
-
-void sqlbuilder_unit_test::test_escape_bytearray_hex()
-{
-    QByteArray bytes;
-    bytes.append('\x00');
-    bytes.append('\x01');
-    bytes.append('\xff');
-    // issue #1 background: binary data is rendered as a plain hex string
-    QCOMPARE(OP::Clause::escapeValue(QVariant(bytes)), QStringLiteral("'0001ff'"));
-}
-
-void sqlbuilder_unit_test::test_escape_bytearray_null()
-{
-    // default-constructed QByteArray is null (SQL NULL); an empty literal
-    // array is a distinct non-null value on Qt 5 and Qt 6 ('')
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QByteArray())), QStringLiteral("NULL"));
-    QCOMPARE(OP::Clause::escapeValue(QVariant(QByteArray(""))), QStringLiteral("''"));
-}
-
-void sqlbuilder_unit_test::test_escape_default_fallback()
-{
-    QCOMPARE(OP::Clause::escapeValue(QVariant(3.5)), QStringLiteral("'3.5'"));
-}
-
-/***************************************************************************************/
-
-void sqlbuilder_unit_test::test_clause_eq()
-{
-    QCOMPARE(OP::EQ(QStringLiteral("_id"), 42).getSQl(), QStringLiteral("\"_id\" = '42'"));
-    QCOMPARE(OP::EQ(QStringLiteral("name"), QStringLiteral("LOL")).getSQl(), QStringLiteral("\"name\" = 'LOL'"));
-    QCOMPARE(OP::EQ(QStringLiteral("descr"), QStringLiteral("O'Brien")).getSQl(), QStringLiteral("\"descr\" = 'O''Brien'"));
-    QCOMPARE(OP::EQ(QStringLiteral("some_date"), QDate(2026, 12, 20)).getSQl(),
-             QStringLiteral("\"some_date\" = '2026-12-20'"));
-}
-
-void sqlbuilder_unit_test::test_clause_comparisons()
-{
-    QCOMPARE(OP::NEQ(QStringLiteral("_id"), 42).getSQl(), QStringLiteral("\"_id\" != '42'"));
-    QCOMPARE(OP::LT(QStringLiteral("_id"), 100).getSQl(), QStringLiteral("\"_id\" < '100'"));
-    QCOMPARE(OP::GT(QStringLiteral("_id"), 100).getSQl(), QStringLiteral("\"_id\" > '100'"));
-    QCOMPARE(OP::LE(QStringLiteral("_id"), 100).getSQl(), QStringLiteral("\"_id\" <= '100'"));
-    QCOMPARE(OP::GE(QStringLiteral("_id"), 100).getSQl(), QStringLiteral("\"_id\" >= '100'"));
-}
-
-void sqlbuilder_unit_test::test_clause_in()
-{
-    QCOMPARE(OP::IN(QStringLiteral("_id"), QVariantList {2, 31}).getSQl(),
-             QStringLiteral("\"_id\" IN ('2','31')"));
-}
-
-void sqlbuilder_unit_test::test_clause_is_null()
-{
-    QCOMPARE(OP::IS_NULL(QStringLiteral("_parent")).getSQl(), QStringLiteral("\"_parent\" IS NULL"));
-}
-
-void sqlbuilder_unit_test::test_clause_composition()
-{
-    QCOMPARE((OP::EQ(QStringLiteral("a"), 1) && OP::EQ(QStringLiteral("b"), 2)).getSQl(),
-             QStringLiteral("(\"a\" = '1') AND (\"b\" = '2')"));
-    QCOMPARE((OP::EQ(QStringLiteral("a"), 1) || OP::EQ(QStringLiteral("b"), 2)).getSQl(),
-             QStringLiteral("(\"a\" = '1') OR (\"b\" = '2')"));
-    QCOMPARE((!OP::EQ(QStringLiteral("a"), 1)).getSQl(), QStringLiteral("NOT (\"a\" = '1')"));
-    QCOMPARE(((OP::EQ(QStringLiteral("a"), 1) && OP::EQ(QStringLiteral("b"), 2)) || OP::EQ(QStringLiteral("c"), 3)).getSQl(),
-             QStringLiteral("((\"a\" = '1') AND (\"b\" = '2')) OR (\"c\" = '3')"));
+    using QSqlBuilder::CompileError;
+    QVERIFY(std::holds_alternative<CompileError>(Selector("sample", {}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {}, "id").values({}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(InserterPerformer(Inserter("sample", {"id"}, "id")).build()));
+    QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}, "id").values({1}).values({2, 3}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}, {}).values({1}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(Updater("sample", {}).build()));
+    QVERIFY_EXCEPTION_THROWN(Selector("sample", {"id"}).perform(), std::logic_error);
 }
 
 void sqlbuilder_unit_test::test_join_order_enum_rendering()
@@ -349,6 +327,133 @@ void sqlbuilder_unit_test::test_query_metadata()
     QVERIFY(missing.columnNames().isEmpty());
     // missing table does not throw at construction; errors surface on execution
     QVERIFY(!missing.hasError());
+}
+
+void sqlbuilder_unit_test::test_lazy_metadata()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    Query query(QStringLiteral("late_table"));
+    auto select = query.select();
+    auto insert = query.insert({"label"}).values({QStringLiteral("new")});
+    QVERIFY(std::holds_alternative<QSqlBuilder::CompileError>(select.build()));
+    QVERIFY(std::holds_alternative<QSqlBuilder::CompileError>(insert.build()));
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE late_table (id INTEGER PRIMARY KEY, label TEXT)")));
+    compareStatement(select.build(), QStringLiteral("SELECT \"id\", \"label\" FROM late_table;"), {});
+    compareStatement(insert.build(), QStringLiteral("INSERT INTO late_table (label) VALUES (?) RETURNING \"id\";"),
+                     {QStringLiteral("new")});
+    QCOMPARE(query.columnNames(), (QStringList{"id", "label"}));
+    QCOMPARE(query.primaryKeyName(), QStringLiteral("id"));
+
+    QVERIFY(exec(QStringLiteral("ALTER TABLE late_table ADD COLUMN extra INTEGER")));
+    compareStatement(select.build(), QStringLiteral("SELECT \"id\", \"label\", \"extra\" FROM late_table;"), {});
+}
+
+void sqlbuilder_unit_test::test_implicit_projection_quotes_metadata()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral(
+        "CREATE TABLE discovered_projection (id INTEGER PRIMARY KEY, \"a+b\" INTEGER, a INTEGER, b INTEGER)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO discovered_projection VALUES (1, 42, 2, 3)")));
+
+    Query query(QStringLiteral("discovered_projection"));
+    const auto rows = query.select().perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.constFirst().toMap().value(QStringLiteral("a+b")).toInt(), 42);
+
+    const auto explicitRows = query.select({QStringLiteral("a+b AS sum")}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(explicitRows.size(), 1);
+    QCOMPARE(explicitRows.constFirst().toMap().value(QStringLiteral("sum")).toInt(), 5);
+}
+
+void sqlbuilder_unit_test::test_insert_quotes_discovered_primary_key()
+{
+    SKIP_WITHOUT_SQLITE();
+    SKIP_WITHOUT_RETURNING();
+
+    QVERIFY(exec(QStringLiteral(
+        "CREATE TABLE discovered_key (\"a+b\" INTEGER PRIMARY KEY, a INTEGER, b INTEGER)")));
+
+    Query query(QStringLiteral("discovered_key"));
+    const auto ids = query.insert({"a", "b"}).values({2, 3}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(ids, (QList<int>{1}));
+
+    Query explicitReturning(QStringLiteral("discovered_key"), QStringLiteral("a+b"));
+    const auto sums = explicitReturning.insert({"a", "b"}).values({2, 3}).perform();
+    QVERIFY2(!explicitReturning.hasError(), qPrintable(explicitReturning.lastError().text()));
+    QCOMPARE(sums, (QList<int>{5}));
+}
+
+void sqlbuilder_unit_test::test_crud_bindings()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    const QString table = QStringLiteral("crud_sample");
+    QVERIFY(exec(QStringLiteral("CREATE TABLE crud_sample ("
+                                "id INTEGER PRIMARY KEY, label TEXT, payload BLOB, "
+                                "day TEXT, amount INTEGER, note TEXT)")));
+    Query query(table, QStringLiteral("id"));
+    const QStringList fields{"id", "label", "payload", "day", "amount", "note"};
+    auto invalidInsert = query.insert(fields).values({1});
+    QVERIFY(std::move(invalidInsert).perform().isEmpty());
+    QCOMPARE(query.lastError().type(), QSqlError::StatementError);
+    QVERIFY(!query.update({}).perform());
+    QCOMPARE(query.lastError().type(), QSqlError::StatementError);
+    QVERIFY(query.select({"id"}).perform().isEmpty());
+    QVERIFY(!query.hasError());
+
+    SKIP_WITHOUT_RETURNING();
+    const QString label = QStringLiteral("  O'Brien ? :name \u0416  ");
+    const QString secondLabel = QStringLiteral("r.id");
+    const auto bytes = QByteArray::fromHex("004100ff");
+    const auto date = QDate(2026, 12, 20);
+    const auto amount = QVariant::fromValue(qlonglong{5000000000});
+    const auto null = typedNullString();
+    const QVariantList first{1, label, bytes, date, amount, null};
+    const QVariantList second{2, secondLabel, QByteArray("y"), date, amount, QStringLiteral("present")};
+    auto insert = query.insert(fields).values(first).values(second);
+    const auto offline = Inserter(table, fields, QStringLiteral("id")).values(first).values(second).build();
+    const auto* expected = std::get_if<QSqlBuilder::CompiledQuery>(&offline);
+    QVERIFY(expected);
+    compareStatement(insert.build(), expected->sql(), expected->bindings());
+    QCOMPARE(std::move(insert).perform(), (QList<int>{1, 2}));
+
+    const auto rows = query.select(fields).where(OP::EQ("label", label) && OP::IS_NULL("note")).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    const auto row = rows.constFirst().toMap();
+    QCOMPARE(row.value("label").toString(), label);
+    QCOMPARE(row.value("payload").toByteArray(), bytes);
+    QCOMPARE(row.value("day").toDate(), date);
+    QCOMPARE(row.value("amount").toLongLong(), amount.toLongLong());
+    QVERIFY(row.value("note").isNull());
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE r (id INTEGER PRIMARY KEY)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO r (id) VALUES (1), (2)")));
+    auto joined = query.select({"id", "label"}).join("r", {"id", "id"}, Join::INNER)
+        .where(OP::EQ("label", secondLabel) && !(OP::EQ("id", 1) || OP::IS_NULL("label")));
+    compareStatement(joined.build(), QStringLiteral(
+        "SELECT \"crud_sample\".\"id\", label FROM crud_sample INNER JOIN r ON \"crud_sample\".\"id\" = \"r\".\"id\" "
+        "WHERE (\"label\" = ?) AND (NOT ((\"crud_sample\".\"id\" = ?) OR (\"label\" IS NULL)));"),
+        {secondLabel, 1});
+    const auto joinedRows = std::move(joined).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(joinedRows.size(), 1);
+    QCOMPARE(joinedRows.constFirst().toMap().value("label").toString(), secondLabel);
+
+    QVERIFY(query.update({{"note", null}}).where(OP::EQ("id", 1)).where(OP::EQ("id", 2)).perform());
+    QVERIFY(!query.delete_(OP::IN("id", {})).perform());
+    QVERIFY(!query.hasError());
+    QVERIFY(query.delete_(OP::EQ("id", 1)).perform());
+    const auto remaining = query.select({"label", "note"}).perform();
+    QCOMPARE(remaining.size(), 1);
+    QCOMPARE(remaining.constFirst().toMap().value("label").toString(), secondLabel);
+    QVERIFY(remaining.constFirst().toMap().value("note").isNull());
 }
 
 void sqlbuilder_unit_test::test_raw_sql()

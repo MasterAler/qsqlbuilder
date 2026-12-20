@@ -61,7 +61,7 @@ QueryContext::~QueryContext()
     QSqlDatabase::removeDatabase(m_ownedConnectionName);
 }
 
-std::shared_ptr<QueryContext> QueryContext::owned(const QString& tableName, const QString& pkey)
+std::shared_ptr<QueryContext> QueryContext::owned()
 {
     std::shared_ptr<QueryContext> context(new QueryContext);
 
@@ -80,11 +80,10 @@ std::shared_ptr<QueryContext> QueryContext::owned(const QString& tableName, cons
         throw std::runtime_error(QStringLiteral("Database was not opened: %1")
                                      .arg(context->m_DB.lastError().text()).toStdString());
 
-    context->loadTable(tableName, pkey);
     return context;
 }
 
-std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db, const QString& tableName, const QString& pkey)
+std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db)
 {
     if (!db.isValid())
         throw std::invalid_argument("Query: a valid database connection is required");
@@ -98,8 +97,14 @@ std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db, con
 
     std::shared_ptr<QueryContext> context(new QueryContext);
     context->m_DB = db;
-    context->loadTable(tableName, pkey);
     return context;
+}
+
+QueryContext& QueryContext::forExecution(QueryContext* context)
+{
+    if (!context)
+        throw std::logic_error("A builder constructed without a Query can only be compiled");
+    return *context;
 }
 
 QString QueryContext::connectionProblem() const
@@ -126,10 +131,15 @@ QSqlError QueryContext::connectionError() const
     return QSqlError(QStringLiteral("QSqlBuilder::Query"), problem, QSqlError::ConnectionError);
 }
 
-QSqlQuery QueryContext::performSQL(const QString& sql)
+bool QueryContext::checkConnection()
 {
     m_lastError = connectionError();
-    if (m_lastError.isValid())
+    return !m_lastError.isValid();
+}
+
+QSqlQuery QueryContext::performSQL(const QString& sql)
+{
+    if (!checkConnection())
         return detachedQuery();
 
     QSqlQuery sqlQuery(m_DB);
@@ -143,8 +153,9 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
 }
 
 QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
-    const QSqlBuilderInternal::CompilationResult& compilation)
+    const QSqlBuilder::CompilationResult& compilation)
 {
+    using namespace QSqlBuilder;
     using namespace QSqlBuilderInternal;
     using Status = PreparedResult::Status;
 
@@ -154,8 +165,7 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
         return {Status::CompileError, m_lastError};
     }
 
-    m_lastError = connectionError();
-    if (m_lastError.isValid())
+    if (!checkConnection())
         return {Status::ConnectionError, m_lastError};
 
     const auto& statement = std::get<CompiledQuery>(compilation);
@@ -220,37 +230,27 @@ QStringList QueryContext::tableColumnNames(const QString& tableName) const
     return result;
 }
 
-void QueryContext::loadTable(const QString& tableName, const QString& pkey)
+QString QueryContext::primaryKeyName(const QString& tableName) const
 {
-    m_tableName = tableName;
-    m_pkey = pkey.isEmpty() ? m_DB.primaryIndex(m_tableName).fieldName(0) : pkey;
-
-    const QSqlRecord columns = m_DB.record(m_tableName);
-    for(int i = 0; i < columns.count(); ++i)
-        m_columnNames << columns.fieldName(i);
+    if (!connectionProblem().isNull())
+        return {};
+    return m_DB.primaryIndex(tableName).fieldName(0);
 }
 
 /**********************************************************************************/
 
 Query::Query(const QSqlDatabase& db, const QString& tableName, const QString& pkey)
-    : impl(QueryContext::borrowed(db, tableName, pkey))
+    : impl(QueryContext::borrowed(db)), m_tableName(tableName), m_primaryKey(pkey)
 { }
 
 Query::Query(const QString& tableName, const QString& pkey)
-    : impl(QueryContext::owned(tableName, pkey))
+    : impl(QueryContext::owned()), m_tableName(tableName), m_primaryKey(pkey)
 { }
 
 Query::~Query() = default;
 
-Query::Query(Query&& other) noexcept
-    : impl(std::move(other.impl))
-{ }
-
-Query& Query::operator=(Query&& other) noexcept
-{
-    impl = std::move(other.impl);
-    return *this;
-}
+Query::Query(Query&&) noexcept = default;
+Query& Query::operator=(Query&&) noexcept = default;
 
 std::shared_ptr<QueryContext> Query::contextOf(const Query* query)
 {
@@ -284,17 +284,19 @@ bool Query::hasError() const
 
 QString Query::tableName() const
 {
-    return contextOf(this)->m_tableName;
+    contextOf(this);
+    return m_tableName;
 }
 
 QString Query::primaryKeyName() const
 {
-    return contextOf(this)->m_pkey;
+    const auto context = contextOf(this);
+    return m_primaryKey.isEmpty() ? context->primaryKeyName(m_tableName) : m_primaryKey;
 }
 
 QStringList Query::columnNames() const
 {
-    return contextOf(this)->m_columnNames;
+    return tableColumnNames(m_tableName);
 }
 
 QStringList Query::tableColumnNames(const QString& tableName) const

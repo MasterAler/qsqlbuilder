@@ -13,6 +13,7 @@ add_library(QSqlBuilder STATIC
     Deleter.cpp
     Updater.cpp
     Config.h
+    CompiledQuery.h
     Query.h
     QueryContext.h
     SqlFragment.h

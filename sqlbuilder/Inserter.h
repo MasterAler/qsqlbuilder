@@ -1,10 +1,11 @@
 #pragma once
 
 #include <memory>
-#include <QVariant>
+#include "CompiledQuery.h"
 
 QT_FORWARD_DECLARE_CLASS(Query)
 QT_FORWARD_DECLARE_CLASS(InserterPerformer)
+struct QueryContext;
 
 /*!
  * \brief The Inserter class
@@ -23,10 +24,11 @@ public:
      * \param fields    -- list of column names in INSERT INTO tbl (...)
      */
     Inserter(const Query* q, const QStringList& fields);
+    Inserter(const QString& table, const QStringList& fields, const QString& returning);
     ~Inserter();
 
     Inserter(Inserter&&);
-    Inserter& operator=(Inserter&&) = default;
+    Inserter& operator=(Inserter&&);
 
     /*!
      * \brief values    -- adds list of values to be inserted to the generator
@@ -37,10 +39,10 @@ public:
 
 private:
     struct InserterPrivate;
+    std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<InserterPrivate> impl;
 
     friend class InserterPerformer;
-    static const QString INSERT_SQL;
 };
 
 /*******************************************************************************************/
@@ -66,8 +68,8 @@ public:
      */
     InserterPerformer(Inserter&& inserter);
 
-    InserterPerformer(InserterPerformer&&) = default;
-    InserterPerformer& operator=(InserterPerformer&&) = default;
+    InserterPerformer(InserterPerformer&&);
+    InserterPerformer& operator=(InserterPerformer&&);
 
     /*!
      * \brief values    -- adds list of values to be inserted to the generator
@@ -75,6 +77,8 @@ public:
      * \return          -- returns this generator, so that more values can be added
      */
     InserterPerformer values(const QVariantList& data) &&;
+
+    QSqlBuilder::CompilationResult build() const;
 
     /*!
      * \brief perform   -- executes the query
@@ -84,5 +88,8 @@ public:
     QList<int> perform() &&;
 
 private:
+    QSqlBuilder::CompilationResult compile(const QString& returning) const;
+
+    std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<Inserter::InserterPrivate> impl;
 };

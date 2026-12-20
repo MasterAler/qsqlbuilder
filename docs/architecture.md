@@ -6,12 +6,11 @@ This is a forward-looking design note, not documentation of implemented features
 
 Keep the fluent builder, small CRUD classes, Qt types, move-only builder stages where useful, and boolean predicate composition with OP::EQ/IN, &&, || and !. Avoid ORM models, reflection, tracking/persistence state and schema migration frameworks.
 
-The legacy implementation:
-- generates SQL by manually escaping values; Where.cpp stringifies comparisons and trims string data. Binary insertion issue #1 illustrates the risk;
-- connection lifetime is settled by #4: `Query(db, table)` borrows a caller-owned connection that the library never opens, closes or removes, the Config form owns one private connection per `Query`, and generators share a reference-counted execution context instead of holding a `Query` pointer;
-- resolves JOIN column names with replacement in already-generated SQL, and treats each ON pair as attached to the base table;
-- overwrites the last error during a transaction, and allows all-row mutations implicitly;
-- assumes INSERT RETURNING and int IDs.
+The current core borrows or owns its connection (#4), prepares statements
+with typed bindings (#5), and uses that path for CRUD (#6). The remaining
+legacy behaviors include implicit all-row UPDATEs, transaction outcomes driven
+by the last error, JOIN pairs anchored to the base table, and INSERT results
+using RETURNING and integer IDs.
 
 ## 2. Compilation and execution
 
@@ -28,9 +27,14 @@ In #5, internal fragments compose SQL and ordered bindings without a connection.
 
 Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements, caller-managed placeholders and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `performSQL()` or a caller-managed `QSqlQuery`, as appropriate.
 
-#6 will render its resolved CRUD operands into these fragments and pass the same compilation result to execution. The public `build()` interface remains open for review with that migration.
+#6 exposes `QSqlBuilder::CompilationResult` from `build()`: a
+`CompiledQuery` with SQL and bindings or a `CompileError`. Standalone
+builders take the table and explicit statement inputs. Connected builders
+resolve the legacy implicit projection, returning key and JOIN qualification
+on demand, then call the same renderer. JOIN qualification looks up exact
+column operands while rendering, including inside nested predicates.
 
-Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle, table metadata, last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context; transactions keep their legacy `lastError()`-based logic until #7.
+Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context; transactions keep their legacy `lastError()`-based logic until #7.
 
 Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `performSQL()` cursor retains its existing connection lifetime contract. Optional prepared SQL logging prints only the SQL template.
 
