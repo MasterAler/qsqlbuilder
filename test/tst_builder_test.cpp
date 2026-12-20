@@ -804,27 +804,28 @@ void builder_test::test_column_getter()
 void builder_test::test_select_functions()
 {
     const auto query = Query(TARGET_TABLE);
+    const QSqlBuilder::TableRef table(TARGET_TABLE);
 
-    auto res = query.select({"COUNT(*) as lol"}).perform();
-    Q_ASSERT(!query.hasError());
-    Q_ASSERT(!res.isEmpty());
-    Q_ASSERT(res.first().toMap().contains("lol"));
-
-    if (m_showDebug)
-        qInfo() << QJsonDocument::fromVariant(res);
-
-    res = query.select({"SUM(_id) as strange_sum"}).perform();
-    Q_ASSERT(!query.hasError());
-    Q_ASSERT(!res.isEmpty());
-    Q_ASSERT(res.first().toMap().contains("strange_sum"));
+    auto res = query.select(table, {QSqlBuilder::RawSql("COUNT(*)").as("lol")}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(res.size(), 1);
+    QVERIFY(res.first().toMap().contains("lol"));
 
     if (m_showDebug)
         qInfo() << QJsonDocument::fromVariant(res);
 
-    res = query.select({"MAX(_id) as max_id"}).perform();
-    Q_ASSERT(!query.hasError());
-    Q_ASSERT(!res.isEmpty());
-    Q_ASSERT(res.first().toMap().contains("max_id"));
+    res = query.select(table, {QSqlBuilder::RawSql("SUM(_id)").as("strange_sum")}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(res.size(), 1);
+    QVERIFY(res.first().toMap().contains("strange_sum"));
+
+    if (m_showDebug)
+        qInfo() << QJsonDocument::fromVariant(res);
+
+    res = query.select(table, {QSqlBuilder::RawSql("MAX(_id)").as("max_id")}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(res.size(), 1);
+    QVERIFY(res.first().toMap().contains("max_id"));
 
     if (m_showDebug)
         qInfo() << QJsonDocument::fromVariant(res);

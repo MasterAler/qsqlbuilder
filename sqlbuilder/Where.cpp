@@ -1,66 +1,87 @@
 #include "Where.h"
 #include "SqlFragment.h"
 
+#include <type_traits>
 #include <utility>
 
 namespace OP
 {
 
-using QSqlBuilderInternal::quoteColumn;
-using QSqlBuilderInternal::SqlFragment;
+using namespace QSqlBuilder;
+using namespace QSqlBuilderInternal;
 
 struct Clause::Node
 {
-    Kind kind;
-    QString column;
-    SqlFragment suffix;
-    std::shared_ptr<const Node> left;
-    std::shared_ptr<const Node> right;
-
-    SqlFragment render(const QMap<QString, QString>& qualifiers) const
+    struct Predicate
     {
-        switch (kind)
-        {
-        case Kind::Column:
-        {
-            QString prefix;
-            const auto qualifier = qualifiers.constFind(column);
-            if (qualifier != qualifiers.cend())
-                prefix = quoteColumn(*qualifier) + QLatin1Char('.');
-            return SqlFragment::trustedSyntax(prefix + quoteColumn(column)).append(suffix);
-        }
-        case Kind::Syntax:
-            return suffix;
-        case Kind::Not:
-            return SqlFragment::trustedSyntax(QStringLiteral("NOT ("))
-                .append(left->render(qualifiers))
-                .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
-        case Kind::And:
-        case Kind::Or:
-            return SqlFragment::trustedSyntax(QStringLiteral("("))
-                .append(left->render(qualifiers))
-                .append(SqlFragment::trustedSyntax(kind == Kind::And ? QStringLiteral(") AND (")
-                                                                   : QStringLiteral(") OR (")))
-                .append(right->render(qualifiers))
-                .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
-        }
+        ColumnRef column;
+        QString op;
+        std::variant<ColumnRef, QVariant, QVariantList, RawSql, std::monostate> operand;
 
-        Q_UNREACHABLE();
-        return {};
+        SqlFragment render(const LegacyQualifiers& qualifiers) const
+        {
+            auto sql = ReferenceRenderer::expression(column, qualifiers);
+            sql.append(SqlFragment::trustedSyntax(op));
+            std::visit([&](const auto& rhs) {
+                using Operand = std::decay_t<decltype(rhs)>;
+                if constexpr (std::is_same_v<Operand, QVariantList>)
+                {
+                    for (auto value = rhs.cbegin(); value != rhs.cend(); ++value)
+                    {
+                        if (value != rhs.cbegin())
+                            sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
+                        sql.append(SqlFragment::value(*value));
+                    }
+                    sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+                }
+                else if constexpr (!std::is_same_v<Operand, std::monostate>)
+                    sql.append(ReferenceRenderer::expression(rhs, qualifiers));
+            }, operand);
+            return sql;
+        }
+    };
+
+    struct Group
+    {
+        Kind kind;
+        std::shared_ptr<const Node> left;
+        std::shared_ptr<const Node> right;
+    };
+
+    std::variant<Predicate, RawSql, Group> expression;
+
+    SqlFragment render(const LegacyQualifiers& qualifiers) const
+    {
+        if (const auto* predicate = std::get_if<Predicate>(&expression))
+            return predicate->render(qualifiers);
+        if (const auto* raw = std::get_if<RawSql>(&expression))
+            return ReferenceRenderer::expression(*raw);
+
+        const auto& group = std::get<Group>(expression);
+        if (group.kind == Kind::Not)
+            return SqlFragment::trustedSyntax(QStringLiteral("NOT ("))
+                .append(group.left->render(qualifiers))
+                .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+
+        return SqlFragment::trustedSyntax(QStringLiteral("("))
+            .append(group.left->render(qualifiers))
+            .append(SqlFragment::trustedSyntax(group.kind == Kind::And ? QStringLiteral(") AND (")
+                                                                      : QStringLiteral(") OR (")))
+            .append(group.right->render(qualifiers))
+            .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     }
 };
 
 struct PredicateBuilder
 {
-    static Clause column(const QString& field, SqlFragment suffix)
+    static Clause predicate(Clause::Node::Predicate predicate)
     {
-        return Clause(std::make_shared<Clause::Node>(
-            Clause::Node{Clause::Kind::Column, field, std::move(suffix), {}, {}}));
+        return Clause(std::make_shared<Clause::Node>(Clause::Node{std::move(predicate)}));
     }
 
-    static Clause compare(const QString& field, const QString& op, const QVariant& value)
+    static ColumnRef legacyColumn(const QString& name)
     {
-        return column(field, SqlFragment::trustedSyntax(op).append(SqlFragment::value(value)));
+        return ColumnRef::qualified(name.split(QLatin1Char('.')));
     }
 };
 
@@ -69,94 +90,149 @@ Clause::Clause(std::shared_ptr<const Node> node)
 { }
 
 Clause::Clause(const QString& field, const QString& op, const QString& value)
-    : Clause(PredicateBuilder::column(field, SqlFragment::trustedSyntax(
-          QStringLiteral(" %1 %2").arg(op, value))))
+    : Clause(PredicateBuilder::predicate({PredicateBuilder::legacyColumn(field),
+                                          QStringLiteral(" %1 ").arg(op), RawSql(value)}))
 { }
 
 Clause Clause::trustedSql(const QString& sql)
 {
-    return Clause(std::make_shared<Node>(Node{Kind::Syntax, {}, SqlFragment::trustedSyntax(sql), {}, {}}));
+    return Clause(std::make_shared<Node>(Node{RawSql(sql)}));
 }
 
-Clause Clause::operator!() &&
+Clause Clause::operator!() const
 {
-    return Clause(std::make_shared<Node>(Node{Kind::Not, {}, {}, m_node, {}}));
+    return Clause(std::make_shared<Node>(Node{Node::Group{Kind::Not, m_node, {}}}));
 }
 
 Clause Clause::combine(Kind kind, const Clause& other) const
 {
-    return Clause(std::make_shared<Node>(Node{kind, {}, {}, m_node, other.m_node}));
+    return Clause(std::make_shared<Node>(Node{Node::Group{kind, m_node, other.m_node}}));
 }
 
-Clause Clause::operator&&(Clause&& other) &&
+Clause Clause::operator&&(const Clause& other) const
 {
     return combine(Kind::And, other);
 }
 
-Clause Clause::operator||(Clause&& other) &&
+Clause Clause::operator||(const Clause& other) const
 {
     return combine(Kind::Or, other);
 }
 
-SqlFragment Clause::render(const QMap<QString, QString>& qualifiers) const
+SqlFragment Clause::render(const LegacyQualifiers& qualifiers) const
 {
     return m_node->render(qualifiers);
 }
 
-QSqlBuilder::CompilationResult Clause::build() const
+CompilationResult Clause::build() const
 {
     return render().compile();
 }
 
 Clause EQ(const QString& fieldName, const QVariant& value)
 {
-    return PredicateBuilder::compare(fieldName, QStringLiteral(" = "), value);
+    return EQ(PredicateBuilder::legacyColumn(fieldName), value);
+}
+
+Clause EQ(const ColumnRef& column, const QVariant& value)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" = "), value});
 }
 
 Clause NEQ(const QString& fieldName, const QVariant& value)
 {
-    return PredicateBuilder::compare(fieldName, QStringLiteral(" != "), value);
+    return NEQ(PredicateBuilder::legacyColumn(fieldName), value);
+}
+
+Clause NEQ(const ColumnRef& column, const QVariant& value)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" != "), value});
 }
 
 Clause LT(const QString& fieldName, const QVariant& value)
 {
-    return PredicateBuilder::compare(fieldName, QStringLiteral(" < "), value);
+    return LT(PredicateBuilder::legacyColumn(fieldName), value);
+}
+
+Clause LT(const ColumnRef& column, const QVariant& value)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" < "), value});
 }
 
 Clause GT(const QString& fieldName, const QVariant& value)
 {
-    return PredicateBuilder::compare(fieldName, QStringLiteral(" > "), value);
+    return GT(PredicateBuilder::legacyColumn(fieldName), value);
+}
+
+Clause GT(const ColumnRef& column, const QVariant& value)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" > "), value});
 }
 
 Clause LE(const QString& fieldName, const QVariant& value)
 {
-    return PredicateBuilder::compare(fieldName, QStringLiteral(" <= "), value);
+    return LE(PredicateBuilder::legacyColumn(fieldName), value);
+}
+
+Clause LE(const ColumnRef& column, const QVariant& value)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" <= "), value});
 }
 
 Clause GE(const QString& fieldName, const QVariant& value)
 {
-    return PredicateBuilder::compare(fieldName, QStringLiteral(" >= "), value);
+    return GE(PredicateBuilder::legacyColumn(fieldName), value);
+}
+
+Clause GE(const ColumnRef& column, const QVariant& value)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" >= "), value});
 }
 
 Clause IN(const QString& fieldName, const QVariantList& values)
 {
+    return IN(PredicateBuilder::legacyColumn(fieldName), values);
+}
+
+Clause IN(const ColumnRef& column, const QVariantList& values)
+{
     if (values.isEmpty())
         return Clause::trustedSql(QStringLiteral("1 = 0"));
-
-    auto suffix = SqlFragment::trustedSyntax(QStringLiteral(" IN ("));
-    for (auto value = values.cbegin(); value != values.cend(); ++value)
-    {
-        if (value != values.cbegin())
-            suffix.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
-        suffix.append(SqlFragment::value(*value));
-    }
-    suffix.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
-    return PredicateBuilder::column(fieldName, std::move(suffix));
+    return PredicateBuilder::predicate({column, QStringLiteral(" IN ("), values});
 }
 
 Clause IS_NULL(const QString& fieldName)
 {
-    return PredicateBuilder::column(fieldName, SqlFragment::trustedSyntax(QStringLiteral(" IS NULL")));
+    return IS_NULL(PredicateBuilder::legacyColumn(fieldName));
+}
+
+Clause IS_NULL(const ColumnRef& column)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" IS NULL"), std::monostate{}});
+}
+
+}
+
+namespace QSqlBuilder {
+
+OP::Clause operator==(const ColumnRef& left, const ColumnRef& right)
+{
+    return OP::PredicateBuilder::predicate({left, QStringLiteral(" = "), right});
+}
+
+OP::Clause operator==(const ColumnRef& left, const QVariant& right)
+{
+    return OP::EQ(left, right);
+}
+
+OP::Clause operator!=(const ColumnRef& left, const ColumnRef& right)
+{
+    return OP::PredicateBuilder::predicate({left, QStringLiteral(" != "), right});
+}
+
+OP::Clause operator!=(const ColumnRef& left, const QVariant& right)
+{
+    return OP::NEQ(left, right);
 }
 
 }

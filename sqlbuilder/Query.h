@@ -97,6 +97,8 @@ public:
      * \return          -- select generator
      */
     Selector select(const QStringList& fields = QStringList()) const;
+    // Compile an explicit source and projection without schema metadata.
+    Selector select(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields) const;
 
     /*!
      * \brief insert    -- creates INSERT query generator
