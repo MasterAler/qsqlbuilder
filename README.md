@@ -176,6 +176,10 @@ When a table comes up in more than one place, declare it once as a plain
 struct and stop retyping the names. `Column.h` has what it needs:
 
 ```cpp
+#include "Column.h"
+
+using namespace QSqlBuilder;
+
 struct Users {
     explicit Users(QString alias = {})
         : table(aliased("users", alias)) {}
@@ -216,8 +220,9 @@ lets the struct stand in for `u.table` in `select()` and `join()`; writing
 `u.table` works just as well.
 
 A comparison takes values of the column's type: an integer column the integers
-it can hold, a `bool` column only `bool`, a text column strings, a `double`
-column floating-point values and integers up to 32 bits. The value may stand on
+it can hold, a signed value never going into an unsigned column, a `bool`
+column only `bool`, a text column strings, a `double` column floating-point
+values and integers up to 32 bits. The value may stand on
 either side, `100 < u.id` being `u.id > 100`. Whatever the literal was, the
 binding carries the column's type: `u.id > 100` binds a `qlonglong`. `in()`
 takes a braced list of such values or a `QList<T>`, and `isNull()` is

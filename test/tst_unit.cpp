@@ -398,6 +398,10 @@ void sqlbuilder_unit_test::test_compile_declared_columns()
     static_assert(!QSqlBuilderInternal::acceptsValue<uint, int>);
     static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, QString>);
     static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, QVariant>);
+    // ...holds for the whole range of the value: nothing signed goes to an unsigned column
+    static_assert(QSqlBuilderInternal::acceptsValue<qulonglong, uint>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qulonglong, int>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qulonglong, qlonglong>);
     static_assert(QSqlBuilderInternal::acceptsValue<bool, bool>);
     static_assert(!QSqlBuilderInternal::acceptsValue<bool, int>);
     static_assert(QSqlBuilderInternal::acceptsValue<double, double>);
@@ -429,6 +433,11 @@ void sqlbuilder_unit_test::test_compile_declared_columns()
     static_assert(!std::is_invocable_v<Compares, double, Column<qlonglong>>);
     static_assert(std::is_invocable_v<Orders, int, Column<qlonglong>>);
     static_assert(!std::is_invocable_v<Orders, const char*, Column<qlonglong>>);
+    // ...while an accepted value is taken from either side, exact or widened
+    static_assert(std::is_invocable_v<Compares, Column<qlonglong>, int>);
+    static_assert(std::is_invocable_v<Compares, int, Column<qlonglong>>);
+    static_assert(std::is_invocable_v<Compares, qlonglong, Column<qlonglong>>);
+    static_assert(std::is_invocable_v<Orders, qlonglong, Column<qlonglong>>);
 
     const Users u("u");
     const Users manager("m");
@@ -446,6 +455,22 @@ void sqlbuilder_unit_test::test_compile_declared_columns()
     compareStatement((u.name == "O'Brien").build(), QStringLiteral("\"u\".\"name\" = ?"),
                      {QStringLiteral("O'Brien")});
 
+    // equality reads the same from both sides, with an exact value and with a widened one
+    const qlonglong id = 7;
+    const QString name = QStringLiteral("Ann");
+    compareStatement((u.id == id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(7)});
+    compareStatement((id == u.id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(7)});
+    compareStatement((u.id != id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(7)});
+    compareStatement((id != u.id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(7)});
+    compareStatement((u.id == 5).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(5)});
+    compareStatement((5 == u.id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(5)});
+    compareStatement((u.id != 5).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(5)});
+    compareStatement((5 != u.id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(5)});
+    compareStatement((true == u.active).build(), QStringLiteral("\"u\".\"active\" = ?"), {true});
+    compareStatement((false != u.active).build(), QStringLiteral("\"u\".\"active\" != ?"), {false});
+    compareStatement((name == u.name).build(), QStringLiteral("\"u\".\"name\" = ?"), {name});
+    compareStatement((name != u.name).build(), QStringLiteral("\"u\".\"name\" != ?"), {name});
+
     // the value on the left mirrors the operator
     compareStatement((7 == u.id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(7)});
     compareStatement((7 != u.id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(7)});
@@ -457,6 +482,10 @@ void sqlbuilder_unit_test::test_compile_declared_columns()
     compareStatement(u.id.in({1, 2, 3}).build(), QStringLiteral("\"u\".\"id\" IN (?, ?, ?)"),
                      {qlonglong(1), qlonglong(2), qlonglong(3)});
     compareStatement(u.id.in(QList<qlonglong>()).build(), QStringLiteral("1 = 0"), {});
+    // an empty braced list is an empty list of any column's values
+    compareStatement(u.id.in({}).build(), QStringLiteral("1 = 0"), {});
+    compareStatement(u.active.in({}).build(), QStringLiteral("1 = 0"), {});
+    compareStatement(u.name.in({}).build(), QStringLiteral("1 = 0"), {});
     compareStatement(u.name.in({"Ann", "Bob"}).build(), QStringLiteral("\"u\".\"name\" IN (?, ?)"),
                      {QStringLiteral("Ann"), QStringLiteral("Bob")});
     compareStatement(u.name.in({QStringLiteral("Ann"), QString("Bob")}).build(),
