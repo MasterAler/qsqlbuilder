@@ -5,6 +5,7 @@
 
 #include <utility>
 
+using QSqlBuilderInternal::quoteColumn;
 using QSqlBuilderInternal::SqlFragment;
 
 struct Inserter::InserterPrivate
@@ -68,7 +69,9 @@ QSqlBuilder::CompilationResult InserterPerformer::build() const
         if (error.isValid())
             return QSqlBuilder::CompileError{error.databaseText()};
 
-        returning = m_context->primaryKeyName(impl->table);
+        const QString primaryKey = m_context->primaryKeyName(impl->table);
+        if (!primaryKey.isEmpty())
+            returning = quoteColumn(primaryKey);
     }
 
     if (returning.trimmed().isEmpty())

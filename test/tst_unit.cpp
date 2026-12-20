@@ -52,6 +52,8 @@ private slots:
     // builder flows on a disposable SQLite database
     void test_query_metadata();
     void test_lazy_metadata();
+    void test_implicit_projection_quotes_metadata();
+    void test_insert_quotes_discovered_primary_key();
     void test_crud_bindings();
     void test_raw_sql();
     void test_select_basic();
@@ -338,14 +340,53 @@ void sqlbuilder_unit_test::test_lazy_metadata()
     QVERIFY(std::holds_alternative<QSqlBuilder::CompileError>(insert.build()));
 
     QVERIFY(exec(QStringLiteral("CREATE TABLE late_table (id INTEGER PRIMARY KEY, label TEXT)")));
-    compareStatement(select.build(), QStringLiteral("SELECT id, label FROM late_table;"), {});
-    compareStatement(insert.build(), QStringLiteral("INSERT INTO late_table (label) VALUES (?) RETURNING id;"),
+    compareStatement(select.build(), QStringLiteral("SELECT \"id\", \"label\" FROM late_table;"), {});
+    compareStatement(insert.build(), QStringLiteral("INSERT INTO late_table (label) VALUES (?) RETURNING \"id\";"),
                      {QStringLiteral("new")});
     QCOMPARE(query.columnNames(), (QStringList{"id", "label"}));
     QCOMPARE(query.primaryKeyName(), QStringLiteral("id"));
 
     QVERIFY(exec(QStringLiteral("ALTER TABLE late_table ADD COLUMN extra INTEGER")));
-    compareStatement(select.build(), QStringLiteral("SELECT id, label, extra FROM late_table;"), {});
+    compareStatement(select.build(), QStringLiteral("SELECT \"id\", \"label\", \"extra\" FROM late_table;"), {});
+}
+
+void sqlbuilder_unit_test::test_implicit_projection_quotes_metadata()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral(
+        "CREATE TABLE discovered_projection (id INTEGER PRIMARY KEY, \"a+b\" INTEGER, a INTEGER, b INTEGER)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO discovered_projection VALUES (1, 42, 2, 3)")));
+
+    Query query(QStringLiteral("discovered_projection"));
+    const auto rows = query.select().perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.constFirst().toMap().value(QStringLiteral("a+b")).toInt(), 42);
+
+    const auto explicitRows = query.select({QStringLiteral("a+b AS sum")}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(explicitRows.size(), 1);
+    QCOMPARE(explicitRows.constFirst().toMap().value(QStringLiteral("sum")).toInt(), 5);
+}
+
+void sqlbuilder_unit_test::test_insert_quotes_discovered_primary_key()
+{
+    SKIP_WITHOUT_SQLITE();
+    SKIP_WITHOUT_RETURNING();
+
+    QVERIFY(exec(QStringLiteral(
+        "CREATE TABLE discovered_key (\"a+b\" INTEGER PRIMARY KEY, a INTEGER, b INTEGER)")));
+
+    Query query(QStringLiteral("discovered_key"));
+    const auto ids = query.insert({"a", "b"}).values({2, 3}).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(ids, (QList<int>{1}));
+
+    Query explicitReturning(QStringLiteral("discovered_key"), QStringLiteral("a+b"));
+    const auto sums = explicitReturning.insert({"a", "b"}).values({2, 3}).perform();
+    QVERIFY2(!explicitReturning.hasError(), qPrintable(explicitReturning.lastError().text()));
+    QCOMPARE(sums, (QList<int>{5}));
 }
 
 void sqlbuilder_unit_test::test_crud_bindings()

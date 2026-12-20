@@ -143,11 +143,15 @@ QSqlBuilder::CompilationResult Selector::build() const
 QSqlBuilder::CompilationResult Selector::compile(const QStringList& fields,
                                                 const QMap<QString, QString>& qualifiers) const
 {
+    const bool discoveredFields = impl->fields.isEmpty();
     QStringList projection;
     for (const QString& field : fields)
     {
         const auto qualifier = qualifiers.constFind(field);
-        projection.append(qualifier == qualifiers.cend() ? field : impl->qualifiedColumn(*qualifier, field));
+        if (qualifier != qualifiers.cend())
+            projection.append(impl->qualifiedColumn(*qualifier, field));
+        else
+            projection.append(discoveredFields ? quoteColumn(field) : field);
     }
 
     auto sql = SqlFragment::trustedSyntax(QStringLiteral("SELECT %1 FROM %2")
