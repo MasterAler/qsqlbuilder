@@ -24,9 +24,9 @@ struct CompiledQuery {
 };
 ```
 
-In #5, internal fragments compose SQL and ordered bindings without a connection. After resolving operand roles, the caller appends trusted SQL syntax and explicit value fragments in SQL order, for example UPDATE SET before WHERE. A value fragment emits one positional marker and retains the original QVariant, including typed SQL NULL. Compilation rejects an empty statement; SQL syntax and schema validation belong to the driver. Dialect choices are explicit inputs to the caller's rendering code.
+In #5, internal fragments compose SQL and ordered bindings without a connection. After resolving operand roles, the caller appends trusted SQL syntax and explicit value fragments in SQL order, for example UPDATE SET before WHERE. A value fragment emits one positional marker and retains the original QVariant, including typed SQL NULL. Compilation rejects an empty statement. The driver validates SQL syntax and schema. Dialect choices are explicit inputs to the caller's rendering code.
 
-Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements, caller-managed placeholders and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `performSQL()` or a caller-managed `QSqlQuery`, as appropriate. The compiler does not scan or rewrite raw SQL.
+Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements, caller-managed placeholders and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `performSQL()` or a caller-managed `QSqlQuery`, as appropriate.
 
 #6 will render its resolved CRUD operands into these fragments and pass the same compilation result to execution. The public `build()` interface remains open for review with that migration.
 
