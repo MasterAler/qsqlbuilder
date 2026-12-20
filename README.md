@@ -170,6 +170,68 @@ at build time when the names are known and at execution when the driver
 reports duplicates, for example with `*` or a raw expression. Give the
 projected columns distinct aliases to keep both values.
 
+### Declared columns
+
+When a table comes up in more than one place, declare it once as a plain
+struct and stop retyping the names. `Column.h` has what it needs:
+
+```cpp
+struct Users {
+    explicit Users(QString alias = {})
+        : table(aliased("users", alias)) {}
+
+    TableRef table;
+    Column<qlonglong> id     {table, "id"};
+    Column<QString>   name   {table, "name"};
+    Column<qlonglong> roleId {table, "role_id"};
+    Column<bool>      active {table, "active"};
+
+    operator TableRef() const { return table; }
+};
+
+struct Roles {
+    explicit Roles(QString alias = {})
+        : table(aliased("roles", alias)) {}
+
+    TableRef table;
+    Column<qlonglong> id    {table, "id"};
+    Column<QString>   title {table, "title"};
+
+    operator TableRef() const { return table; }
+};
+
+const Users u("u");
+const Roles r("r");
+auto rows = Query(db).select(u, {u.id, u.name.as("user_name"), r.title})
+    .join(r, u.roleId == r.id)
+    .where(u.active == true && u.id > 100)
+    .perform();
+```
+
+A `Column<T>` is a `ColumnRef` that also knows its type, so it goes wherever a
+reference goes and makes the same SQL. One instance is one table reference:
+`Users u("u")` writes `"u"."id"`, `Users()` writes `"users"."id"`, and a
+self-join is a second instance with another alias. The `operator TableRef()`
+lets the struct stand in for `u.table` in `select()` and `join()`; writing
+`u.table` works just as well.
+
+A comparison takes values of the column's type: an integer column the integers
+it can hold, a `bool` column only `bool`, a text column strings, a `double`
+column floating-point values and integers up to 32 bits. The value may stand on
+either side, `100 < u.id` being `u.id > 100`. Whatever the literal was, the
+binding carries the column's type: `u.id > 100` binds a `qlonglong`. `in()`
+takes a braced list of such values or a `QList<T>`, and `isNull()` is
+`OP::IS_NULL`. Columns of the same type, or two integer columns, compare with
+each other.
+
+A value of another type does not compile, `QVariant` included; `OP::EQ(u.id, variant)`
+stays for the untyped case. The types are those the Qt SQL drivers bind natively:
+`bool`, `int`, `uint`, `qlonglong`, `qulonglong`, `double`, `QString`,
+`QByteArray`, `QDate`, `QTime` and `QDateTime`. What the compiler checks is your
+C++ side, the names you use and the types you compare with; whether the
+database has the column and agrees with the type is still its call, as with
+`u["id"]`. `insert()`, `update()`, `orderBy()` and `groupBy()` keep taking names.
+
 ### Raw SQL (something too complex to be generated)
 
 ```cpp
