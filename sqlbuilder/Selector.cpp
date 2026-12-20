@@ -1,5 +1,6 @@
 #include "Selector.h"
 #include "Query.h"
+#include "QueryContext.h"
 
 #include <QSqlQuery>
 #include <QSqlRecord>
@@ -7,9 +8,9 @@
 
 struct Selector::SelectorPrivate
 {
-    SelectorPrivate(const Query* q, const QStringList& fields)
-        : m_query(q)
-        , m_fields(!fields.isEmpty() ? fields : q->columnNames())
+    SelectorPrivate(const std::shared_ptr<QueryContext>& context, const QStringList& fields)
+        : m_context(context)
+        , m_fields(!fields.isEmpty() ? fields : context->m_columnNames)
         , m_where{""}
         , m_limit{""}
         , m_order{""}
@@ -25,7 +26,7 @@ struct Selector::SelectorPrivate
         bool        m_joinDisambigToOther;
     };
 
-    const Query*        m_query;
+    std::shared_ptr<QueryContext> m_context;
     QStringList         m_fields;
 
     QString             m_where;
@@ -43,13 +44,13 @@ struct Selector::SelectorPrivate
     void resolveColumnDisambiguation()
     {
         QSet<QString> thisColumnSet;
-        for (const QString& name : m_query->columnNames())
+        for (const QString& name : m_context->m_columnNames)
             thisColumnSet.insert(name);
 
         for (const auto& part: m_joinParts)
         {
             QSet<QString> otherColumnSet;
-            for (const QString& name : m_query->tableColumnNames(part.m_joinTable))
+            for (const QString& name : m_context->tableColumnNames(part.m_joinTable))
                 otherColumnSet.insert(name);
             otherColumnSet.intersect(thisColumnSet);
 
@@ -60,7 +61,7 @@ struct Selector::SelectorPrivate
                 {
                     QString resolutionFieldName = QString("%1.%2")
                                                     .arg(!part.m_joinDisambigToOther
-                                                                ? m_query->tableName()
+                                                                ? m_context->m_tableName
                                                                 : part.m_joinTable)
                                                     .arg(fieldName);
                     // hacky a bit, but IT WORKS
@@ -95,7 +96,7 @@ struct Selector::SelectorPrivate
 const QString Selector::SELECT_SQL { "SELECT %1 FROM %2 %3 WHERE %4 %5;" };
 
 Selector::Selector(const Query* q, const QStringList& fields)
-    : impl(new SelectorPrivate(q, fields))
+    : impl(new SelectorPrivate(Query::contextOf(q), fields))
 { }
 
 Selector::~Selector()
@@ -113,7 +114,7 @@ Selector Selector::join(const QString& otherTable, const std::pair<QString, QStr
                         .arg(QVariant::fromValue(joinType).toString())
                         .arg(otherTable)
                         .arg(QString("\"%1\".\"%2\"=\"%3\".\"%4\"")
-                                .arg(impl->m_query->tableName(), joinColumns.first, otherTable, joinColumns.second));
+                                .arg(impl->m_context->m_tableName, joinColumns.first, otherTable, joinColumns.second));
 
     impl->m_joinParts.append(part);
     return std::move(*this);
@@ -171,12 +172,12 @@ QVariantList Selector::perform() &&
 
     const QString sql = Selector::SELECT_SQL
                     .arg(impl->m_fields.join(", "))
-                    .arg(impl->m_query->tableName())
+                    .arg(impl->m_context->m_tableName)
                     .arg(impl->getJoinTail())
                     .arg(impl->m_where.isEmpty() ? "True" : impl->m_where)
                     .arg(tail.join(" "));
 
-    QSqlQuery q = impl->m_query->performSQL(sql);
+    QSqlQuery q = impl->m_context->performSQL(sql);
     QSqlRecord r = q.record();
 
     while(q.next())

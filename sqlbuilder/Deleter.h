@@ -18,7 +18,9 @@ class Deleter
 public:
     /*!
      * \brief Deleter       -- constructs the generator
-     * \param q             -- ptr to the Query class, that created it
+     * \param q             -- the Query class, that created it. It is only read here: the generator
+     *                         keeps a shared execution context, not the Query pointer, and stays
+     *                         valid after the Query is destroyed or moved from
      * \param whereClause   -- "WHERE ..." clause (see OP namespace for details)
      */
     Deleter(const Query* q, OP::Clause&& whereClause);

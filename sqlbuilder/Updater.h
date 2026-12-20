@@ -20,7 +20,9 @@ class Updater
 public:
     /*!
      * \brief Updater       -- constructor of the generator, don't use it manually
-     * \param q             -- ptr to the Query class, that created it
+     * \param q             -- the Query class, that created it. It is only read here: the generator
+     *                         keeps a shared execution context, not the Query pointer, and stays
+     *                         valid after the Query is destroyed or moved from
      * \param updateValues  -- map of values like in "...SET column_name = 'value',...", maps
      * (obviously) column names on values being set
      */

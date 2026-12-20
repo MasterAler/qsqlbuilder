@@ -1,5 +1,6 @@
 #include "Inserter.h"
 #include "Query.h"
+#include "QueryContext.h"
 #include "Where.h"
 
 #include <QSqlQuery>
@@ -7,12 +8,12 @@
 
 struct Inserter::InserterPrivate
 {
-    InserterPrivate(const Query* q, const QStringList& fields)
-        : m_query(q)
+    InserterPrivate(const std::shared_ptr<QueryContext>& context, const QStringList& fields)
+        : m_context(context)
         , m_fields(fields)
     {}
 
-    const Query*        m_query;
+    std::shared_ptr<QueryContext> m_context;
     const QStringList   m_fields;
 
     QList<QVariantList> m_data;
@@ -23,7 +24,7 @@ struct Inserter::InserterPrivate
 const QString Inserter::INSERT_SQL { "INSERT INTO %1 %2 VALUES %3 RETURNING %4;" };
 
 Inserter::Inserter(const Query* q, const QStringList& fields)
-    : impl(new InserterPrivate(q, fields))
+    : impl(new InserterPrivate(Query::contextOf(q), fields))
 { }
 
 Inserter::~Inserter()
@@ -66,12 +67,12 @@ QList<int> InserterPerformer::perform() &&
     }
 
     const QString sql = Inserter::INSERT_SQL
-                    .arg(impl->m_query->tableName())
+                    .arg(impl->m_context->m_tableName)
                     .arg(QString("(%1)").arg(impl->m_fields.join(',')))
                     .arg(valueTail.join(','))
-                    .arg(impl->m_query->primaryKeyName());
+                    .arg(impl->m_context->m_pkey);
 
-    QSqlQuery q = impl->m_query->performSQL(sql);
+    QSqlQuery q = impl->m_context->performSQL(sql);
     while(q.next())
         result.append(q.value(0).toInt());
 

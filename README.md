@@ -22,23 +22,68 @@ Basic CRUD (create + read + update + delete) are implemented, by "create" an INS
 
 ## Usage
 
-There is a `Query` class, which is supposed to be used locally/on demand/once per set of requests. Should not be a global state, anyway it's instances share the connection, opening and closing it on costruction/destruction, other classes are intenal and designed to be rvalue-only. Thread-safety is questionable, it is equal to the thread-safety of QSqlDatabase class. Of course, the generators consist of string manipulations only, that's pretty safe, but if you start a transaction in one thread (thransactions are supported) and perform a SELECT in the ither -- that should cause a failure. Exactly as it does with the QSqlDatabase. You can still have a `Query` lvalue instance (it is move-constructible), no need to reopen connection every time. By the way, despite the methods returning some internall classes all the time, it won't cost you much in terms of performance, the classes are not only lightweight but also heavily use copy elision everywhere.
+There is a `Query` class, which is supposed to be used locally/on demand/once per set of requests. Should not be a global state. Other classes are internal generators and are designed to be rvalue-only. Thread-safety is that of `QSqlDatabase`: a `Query` belongs to the thread it was created in, and so does its connection. Of course, the generators consist of string manipulations only, that's pretty safe, but if you start a transaction in one thread (thransactions are supported) and perform a SELECT in the ither -- that should cause a failure. Exactly as it does with the QSqlDatabase. You can still have a `Query` lvalue instance (it is move-constructible). By the way, despite the methods returning some internall classes all the time, it won't cost you much in terms of performance, the classes are not only lightweight but also heavily use copy elision everywhere.
 
  The rest is better shown by example.
 
-### Configuration
+### Connections and lifetime
+
+Hand `Query` a connection you own: it is borrowed and never opened, closed or removed by the library.
+
+```cpp
+{
+    QSqlDatabase db = QSqlDatabase::addDatabase("QPSQL", "my_connection");
+    db.setHostName("127.0.0.1");
+    db.setDatabaseName("db_name");
+    db.setUserName("root");
+    db.open();
+
+    Query query(db, "my_table");                  // db is borrowed, not taken over
+    auto rows = query.select({"id", "name"}).perform();
+
+    Query another(db, "other_table");             // any number of Query objects on one connection,
+    QSqlQuery raw = query.performSQL("SELECT 1"); // they share it and its transactions
+}                                                // all Query objects are gone here
+QSqlDatabase::removeDatabase("my_connection");   // the owner disposes of the connection itself
+```
+
+- The connection must be valid, open and belong to the calling thread when `Query` is constructed, otherwise `std::invalid_argument` or `std::runtime_error` is thrown.
+- If the owner closes or removes the connection later, every operation fails predictably: a `QSqlQuery` detached from every connection, an empty result or `false`, plus a `QSqlError::ConnectionError` in `lastError()`. Nothing is ever executed on another connection: left to itself, `QSqlQuery` falls back to the application's default connection when given an invalid handle, and a statement attempted later through such a returned object is refused as well. There is no automatic reconnect: reopen the connection and the same `Query` keeps working.
+- Builders keep a shared reference to the `Query`'s execution context, not to the `Query` object, so a builder stored from a temporary `Query` stays valid:
+
+```cpp
+auto pending = Query(db, "my_table").select({"id"}).where(OP::GT("id", 10));
+auto rows = std::move(pending).perform();   // fine, the temporary Query is long gone
+```
+
+Errors are recorded in that context and read through `lastError()` of a living `Query`, so keep the `Query` in a variable when you need the details.
+- `Query` is move-only. A moved-from `Query` may only be destroyed or assigned to; any other call throws `std::logic_error`.
+- Threads: a `Query` belongs to the thread it was created in; used from another thread, every operation fails with a connection error. A `Query` created from `Config` must also be destroyed in that thread, and so must the builders created from it: its connection is closed and removed by the thread that releases the last reference. A `Query` over a borrowed connection can be destroyed anywhere.
+
+### Legacy: `Config`
+
+For source compatibility a `Query` can still be created from the global `Config` parameters. Every such `Query` opens its own private connection and owns it: the connection is closed and removed once the `Query` and everything created from it are destroyed. There is no shared connection anymore.
 
 ```cpp
 Config::setConnectionParams("QPSQL", "127.0.0.1", "db_name", "root", ""); // specify your connection parameters here
-Config::setConnectionPort(5433); // optional non-default TCP port, set before the first Query
+Config::setConnectionPort(5433); // optional non-default TCP port, applied to every Query created afterwards
 Query::setQueryLoggingEnabled(true); // enable/disable logging via qDebug()
 ```
-Logging is essentially useful to check the generated SQL for better understanding the concept, it's likely that examples do not cover all the caveats.
+
+This deliberately differs from the behavior before issue #4, when all `Query` objects shared one process-wide connection that every `Query` destructor closed:
+
+- a `transact()` covers only the `Query` it is called on; two `Query` objects no longer share a connection or a transaction;
+- each `Query` costs one connection open, so prefer the borrowed form above;
+- `QSqlQuery` objects returned by `performSQL()` must be consumed before the owning `Query` is destroyed (Qt's own rule for `removeDatabase()`): the result is bound to the connection and keeps neither the `Query` nor its connection alive, which is why `performSQL()` is refused on a temporary `Query` at compile time. A borrowed connection has no such restriction;
+- `Config` is global unsynchronized state: configure it once, before creating queries from several threads.
+
+Logging is essentially useful to check the generated SQL for better understanding the concept, it's likely that examples do not cover all the caveats. The examples below use the short `Query("my_table")` form for brevity.
 
 ### Raw SQL (something too complex to be generated)
 
 ```cpp
-QSqlQuery q = Query().performSQL("SELECT _id, name FROM my_table LIMIT 3;"); 
+const auto query = Query(db, "my_table");
+QSqlQuery q = query.performSQL("SELECT _id, name FROM my_table LIMIT 3;"); // keep query alive while q is used
 ```
 Should be something *really* complex, then use a plin QSqlQuery, as usually, the connection would be already configured.
 
@@ -248,7 +293,9 @@ QSQLBUILDER_TEST_PGPASSWORD, QSQLBUILDER_TEST_PGPORT                      (optio
 
 `QSQLBUILDER_TEST_PGPORT` is applied to *every* connection the suite and the library open (via `Config::setConnectionPort`), so a setup on a non-default port cannot drift onto another server. The driver is always QPSQL.
 
-Without the required variables the suite skips itself. Before running anything it verifies that its setup connection and the library's shared connection reach the same server and database (a per-run witness row written by the setup connection must be read back through the library connection), refuses to run if any of its tables already exists, creates its own tables and drops them in cleanup; every connection, setup or cleanup error fails the suite loudly instead of being logged and ignored. There are no hard-coded connection parameters, and the suite never reuses or truncates tables it did not create — never point it at a database with data you care about anyway. CI runs this suite against a disposable PostgreSQL 16 container published on a non-default host port (5433), exercising the port setting end to end.
+Without the required variables the suite skips itself. Before running anything it verifies that its setup connection and the library's connection reach the same server and database (a per-run witness row written by the setup connection must be read back through the library connection), refuses to run if any of its tables already exists, creates its own tables and drops them in cleanup; every connection, setup or cleanup error fails the suite loudly instead of being logged and ignored. There are no hard-coded connection parameters, and the suite never reuses or truncates tables it did not create — never point it at a database with data you care about anyway. CI runs this suite against a disposable PostgreSQL 16 container published on a non-default host port (5433), exercising the port setting end to end.
+
+Every Config-based `Query` opens its own connection (see "Connections and lifetime" above), so the suite exercises one connection per `Query` on a real server, plus a borrowed connection shared by several `Query` objects (`test_injected_connection`).
 
 ## Requirements
 

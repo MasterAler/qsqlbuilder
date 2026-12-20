@@ -10,6 +10,9 @@ QT_FORWARD_DECLARE_CLASS(QSqlDatabase)
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
 QT_FORWARD_DECLARE_CLASS(QSqlError)
 
+// internal execution context shared with the generators (QueryContext.h)
+struct QueryContext;
+
 QT_FORWARD_DECLARE_CLASS(Selector)
 QT_FORWARD_DECLARE_CLASS(Inserter)
 QT_FORWARD_DECLARE_CLASS(Deleter)
@@ -18,32 +21,66 @@ QT_FORWARD_DECLARE_CLASS(Updater)
 /*!
  * \brief The Query class
  * is the prime class, that manages everything and creates query classes.
- * Naming is not best perhaps, it shares a connection, performs SQL and 
- * provides access to all the other rvalue-only generators. They are rvalue-only,
+ * It binds a database connection to a target table, performs SQL and provides
+ * access to all the other rvalue-only generators. They are rvalue-only,
  * because reusing them is undefined in terms of common sense, but you can reuse this Query class.
- * It is designed to be used somewhere locally when needed, opens/closes it's shared connection
- * on construction/destruction. Provides all the basics, CRUD + transactions. It is supposed
- * that all tables have primary key, not that it won't work without those, but the classes were
+ * It is supposed that all tables have primary key, not that it won't work without those, but the classes were
  * tesed on the data where they exist, use-case was the similar.
+ *
+ * Connections come two ways:
+ * - Query(db, table) borrows the caller's connection. It is never opened, closed
+ *   or removed here, any number of Query objects may use it and it outlives them
+ *   all. This is the recommended form.
+ * - Query(table) opens a private connection from Config and owns it: the connection
+ *   is closed and removed once the Query and everything created from it are gone.
+ *   Kept for source compatibility with the legacy API, where every Query object
+ *   shared one process-wide connection and each destructor closed it.
+ *
+ * Generators keep the execution context alive, not the Query object: a builder stored
+ * from a temporary Query stays valid. A Query is move-only; a moved-from Query may
+ * only be destroyed or assigned to, anything else throws std::logic_error.
+ * A Query, like its connection, belongs to the thread it was created in, and every
+ * operation from another thread fails with a connection error. Use it there and, for
+ * the Config form, destroy it (and the builders created from it) there as well: the
+ * owned connection is closed and removed by the thread that releases the last reference.
  */
 class Query
 {
     Q_DISABLE_COPY(Query)
 public:
     /*!
-     * \brief Query     -- constructor, opens db connection, throws std::runtime_error if database was not opened
-     * \param tableName -- name of the table to be used in the current set of queries 
+     * \brief Query     -- binds the caller's connection to tableName
+     * \param db        -- a valid, open connection; it is borrowed and must stay open
+     *                     while the Query and the generators created from it are used
+     * \param tableName -- name of the table to be used in the current set of queries
      * \param pkey      -- primary key name, in case Qt will not be able to determine it
+     * \throws std::invalid_argument if db is invalid or not open
+     * \throws std::runtime_error if the driver of db belongs to another thread
+     *                     or its thread is already gone
+     */
+    Query(const QSqlDatabase& db, const QString& tableName = QString(), const QString& pkey = QString());
+
+    /*!
+     * \brief Query     -- legacy constructor: opens a private connection from Config
+     *                     and owns it until destruction
+     * \param tableName -- name of the table to be used in the current set of queries
+     * \param pkey      -- primary key name, in case Qt will not be able to determine it
+     * \throws std::runtime_error if database was not opened
      */
     Query(const QString& tableName = QString(), const QString& pkey = QString());
 
     /*!
-     * \brief ~Query    -- note: the destructors closes the shared connection
+     * \brief ~Query    -- releases the connection owned by a Config-based Query;
+     *                     a borrowed connection is left untouched
      */
     ~Query();
-    
-    Query(Query&&);
-    Query& operator=(Query&&) = default;
+
+    /*!
+     * \brief Query     -- moves the execution context over; the moved-from Query
+     *                     keeps no connection and must only be destroyed or assigned to
+     */
+    Query(Query&&) noexcept;
+    Query& operator=(Query&&) noexcept;
 
     /*!
      * \brief setQueryLoggingEnabled -- globally enables debug logging of SQL queries via qDebug()
@@ -81,8 +118,12 @@ public:
 
     /*!
      * \brief transact      -- executes the given commands in a trancation
-     * \param operations    -- some callable, containing queries' execution
-     * \return              -- success/failure of the transaction
+     * \param operations    -- some callable, containing queries' execution. It may move or
+     *                         reassign this very Query on the same thread: the transaction is
+     *                         committed or rolled back on the connection it started on, and the
+     *                         errors that decide it are read from that context
+     * \return              -- success/failure of the transaction, false with a recorded
+     *                         connection error if the connection cannot be used
      */
     bool     transact(std::function<void()>&& operations);
 
@@ -90,10 +131,18 @@ public:
     /*!
      * \brief performSQL -- performs *raw* SQL, because not all use-cases can be covered
      *  in the current library implementation in principle. Also used internally by the generators.
+     *  Only a named Query performs raw SQL: the returned QSqlQuery is bound to the
+     *  connection and keeps neither this Query nor a Config-owned connection alive,
+     *  so it must not outlive them. A temporary Query is refused at compile time
+     *  (MSVC does not enforce the lvalue qualifier on its own, hence the deleted overload).
+     *  When the connection is invalid, closed or belongs to another thread, returns
+     *  a query detached from every connection (a later exec() on it is refused)
+     *  and records a connection error.
      * \param sql        -- string with SQL query to be executed
      * \return           -- Qt's query object with the state of the query
      */
-    QSqlQuery performSQL(const QString& sql) const;
+    QSqlQuery performSQL(const QString& sql) const &;
+    QSqlQuery performSQL(const QString& sql) const && = delete;
 
     /*!
      * \brief lastError -- wrapper method for obtaining last error of the last query
@@ -128,15 +177,19 @@ public:
     /*!
      * \brief tableColumnNames  -- helper method, can get a list of column's names for arbitrary existing table
      * \param tableName         -- name of the table to be examined
-     * \return                  -- returns as supposed
+     * \return                  -- returns as supposed, empty if the connection cannot be used
      */
     QStringList tableColumnNames(const QString& tableName) const;
 
 private:
-    static QSqlDatabase& defaultConnection();
-    static bool LOG_QUERIES;
+    friend class Selector;
+    friend class Inserter;
+    friend class Deleter;
+    friend class Updater;
 
-private:
-    struct QueryPrivate;
-    std::unique_ptr<QueryPrivate> impl;
+    // Throws std::invalid_argument for a null Query, std::logic_error for a moved-from one.
+    static std::shared_ptr<QueryContext> contextOf(const Query* query);
+
+    // Null only in a moved-from Query.
+    std::shared_ptr<QueryContext> impl;
 };

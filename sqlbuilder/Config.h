@@ -9,6 +9,10 @@
  * managing and all, but it's not the purpose of the library,
  * so several static variables just store params, so that
  * other classes (Query class to be exact) are not garbaged with them.
+ * There is no shared connection behind them: every Query created from these
+ * params opens and owns a private one. The setters are not synchronized,
+ * configure everything before queries are created from several threads.
+ * Prefer passing an own QSqlDatabase to Query(db, table) over this global setup.
  */
 struct Config
 {
@@ -32,8 +36,8 @@ struct Config
 
     /*!
      * \brief setConnectionPort -- optional TCP port of the database server.
-     * Applied when the shared connection is opened, so set it before the
-     * first Query is created. 0 (the default) keeps the driver default port;
+     * Applied every time a Config-based Query opens its private connection.
+     * 0 (the default) keeps the driver default port;
      * out-of-range values are treated as the default.
      */
     static void setConnectionPort(int port)
