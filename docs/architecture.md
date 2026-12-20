@@ -104,6 +104,8 @@ Use small capability/dialect decisions for genuinely divergent syntax rather tha
 
 Pure builder tests compare SQL and bindings, including escaped/qualified identifiers, nested predicates, multi-row INSERT and binding order. Integration tests use disposable SQLite, dedicated PostgreSQL and SQL Server test instances. Track tested versions and feature matrix. Do not run original hard-coded test setup against existing user databases.
 
-Modern CMake build with Qt 5.15/6 initial compatibility, C++17, namespaced target and install/export. Add a validated vcpkg overlay port before seeking upstream publication. Packaging is downstream of correctness, not a reason to compromise the DSL.
+Use C++17 and CMake with Qt 5.15 or Qt 6. Expose one namespaced target through the installed package and FetchContent (#17). Propagate the matching Qt Core and Sql dependencies without requiring Qt Test in consuming applications.
+
+Use the same consumer example to verify Conan 2 (#22) and the vcpkg overlay (#23). For external Qt, require an explicit SDK selection and prevent binary reuse across incompatible Qt builds. Keep SDK paths local to the build environment. Test package-manager-provided Qt independently.
 
 Relevant Qt documentation: [QSqlQuery](https://doc.qt.io/qt-6/qsqlquery.html), [QSqlDatabase](https://doc.qt.io/qt-6/qsqldatabase.html), [QSqlDriver](https://doc.qt.io/qt-6/qsqldriver.html).

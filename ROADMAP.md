@@ -17,7 +17,8 @@ Initial supported targets after verification: Qt 5.15 / Qt 6, C++17, PostgreSQL,
 | Modern DSL | #8, #9 | Structured identifiers, aliases, reusable expressions and arbitrary ON clauses without editing already-generated SQL. |
 | Dialect support | #12, #13 | Verified PostgreSQL, SQLite, SQL Server/QODBC CRUD/transactions and capability matrix; no silent integer-only insert results. SQL Server binary report #1 verified on actual driver. |
 | Regression and docs | #15, #16 | Reproducible binding regression tests and working consumer examples; documentation of compatibility decisions. |
-| Packaging | #17 | Versioned release, CMake install/export, tested vcpkg overlay port; propose upstream only with maintainer approval. |
+| CMake and release | #17 | Build the #16 example with an existing Qt SDK via both a relocatable CMake install and FetchContent. Verify the versioned source archive. |
+| Package managers | #22, #23 | Test Conan 2 with external and Conan-managed Qt, then validate a vcpkg overlay with vcpkg-managed Qt. |
 
 Potential follow-ups, deliberately not required to ship a useful first version:
 - #10: optional metadata-aware name resolution (native database behavior remains default).
@@ -40,7 +41,16 @@ Keep the fluent API. A builder stores the statement being written. `build()` com
 1. #3 first; narrowly fix the build and make tests safe.
 2. Land #4 before integrating #5 into `Query`. Pure compilation work can proceed independently.
 3. Migrate CRUD in #6, then prioritize #7 and proceed to #8. Start #15 alongside #7 once #6 lands.
-4. #9 and #12 can proceed after #8. Verify #13 after both land. Finish #16 with the verified driver matrix and package in #17.
+4. #9 and #12 can proceed after #8. Verify #13 after both land. Finish #16 with the verified driver matrix and prepare the CMake package and release in #17.
+5. Start with Conan 2 (#22) once the CMake consumer interface is ready. Follow with the vcpkg overlay (#23) using a versioned archive.
+
+## Packaging and distribution
+
+Applications with an existing Qt 5.15 or Qt 6 SDK should be able to use `find_package` or `FetchContent` with the same namespaced target. Neither path requires a package manager. Reuse the standalone SQLite example from #16 to verify each installation method.
+
+The Conan 2 recipe must support an explicitly selected Qt SDK without fetching a second copy. Test Conan-managed Qt separately. The vcpkg overlay uses Qt from vcpkg and works independently of Conan.
+
+After a stable release, consider ConanCenter and the public vcpkg registry separately. Each submission requires maintainer approval. Neither submission nor acceptance gates 1.0.
 
 The existing [binary insert report #1](https://github.com/MasterAler/qsqlbuilder/issues/1) must not be closed merely because parameterized insertion works on SQLite or PostgreSQL.
 
