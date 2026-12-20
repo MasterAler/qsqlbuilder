@@ -126,10 +126,20 @@ SqlFragment ReferenceRenderer::expression(const QVariant& value, const LegacyQua
     return SqlFragment::value(value);
 }
 
-SqlFragment ReferenceRenderer::projection(const Projection& projection, const LegacyQualifiers& qualifiers)
+SqlFragment ReferenceRenderer::projection(const Projection& projection, const LegacyQualifiers& qualifiers,
+                                         const QStringList& sourceQualifier)
 {
-    auto sql = std::visit([&](const auto& operand) { return expression(operand, qualifiers); },
-                          projection.m_expression);
+    SqlFragment sql;
+    if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
+    {
+        if (column->m_parts.size() == 1 && !sourceQualifier.isEmpty())
+            sql = identifier(sourceQualifier + column->m_parts);
+        else
+            sql = expression(*column, qualifiers);
+    }
+    else
+        sql = expression(std::get<RawSql>(projection.m_expression));
+
     if (projection.m_alias)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" AS "))).append(identifier({*projection.m_alias}));
     return sql;

@@ -36,7 +36,8 @@ struct ReferenceRenderer
     static SqlFragment expression(const QSqlBuilder::ColumnRef& column, const LegacyQualifiers& qualifiers = {});
     static SqlFragment expression(const QSqlBuilder::RawSql& raw, const LegacyQualifiers& = {});
     static SqlFragment expression(const QVariant& value, const LegacyQualifiers& = {});
-    static SqlFragment projection(const QSqlBuilder::Projection& projection, const LegacyQualifiers& qualifiers);
+    static SqlFragment projection(const QSqlBuilder::Projection& projection, const LegacyQualifiers& qualifiers,
+                                  const QStringList& sourceQualifier);
     static QString outputName(const QSqlBuilder::Projection& projection);
     static QString unqualifiedColumn(const QSqlBuilder::Projection& projection);
     static QStringList qualifier(const QSqlBuilder::TableRef& table);

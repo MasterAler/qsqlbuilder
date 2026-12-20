@@ -67,6 +67,7 @@ private slots:
     void test_where_operations();
     void test_select_functions();
     void test_select_projection_names();
+    void test_missing_projected_column();
     void test_insert_returning();
     void test_insert_wrong_usage();
     void test_insert_in_transaction();
@@ -287,7 +288,7 @@ void sqlbuilder_unit_test::test_compile_references()
     const auto bound = QVariant::fromValue(qlonglong{5000000000});
     const QString name = QStringLiteral(" r.id ");
     const auto filter = (table["select"] == name) || (table["select"] != bound);
-    auto query = Selector(table, {table["col.name"].as("out.name"), RawSql("COUNT(*)").as("total")}).where(filter);
+    auto query = Selector(table, {ColumnRef("col.name").as("out.name"), RawSql("COUNT(*)").as("total")}).where(filter);
     compareStatement(query.build(), QStringLiteral(
         "SELECT \"u\"\"x\".\"col.name\" AS \"out.name\", COUNT(*) AS \"total\" FROM \"main\".\"order\" AS \"u\"\"x\" "
         "WHERE (\"u\"\"x\".\"select\" = ?) OR (\"u\"\"x\".\"select\" != ?);"), {name, bound});
@@ -297,8 +298,11 @@ void sqlbuilder_unit_test::test_compile_references()
 
     compareStatement(Selector("main.users", {"users.id", "select"})
                          .where(OP::EQ("users.id", "r.id")).build(),
-                     QStringLiteral("SELECT \"users\".\"id\", \"select\" FROM \"main\".\"users\" WHERE \"users\".\"id\" = ?;"),
+                     QStringLiteral("SELECT \"users\".\"id\", \"main\".\"users\".\"select\" "
+                                    "FROM \"main\".\"users\" WHERE \"users\".\"id\" = ?;"),
                      {QStringLiteral("r.id")});
+    compareStatement(Selector("main.users", {"*"}).build(),
+                     QStringLiteral("SELECT * FROM \"main\".\"users\";"), {});
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -337,7 +341,8 @@ void sqlbuilder_unit_test::test_compile_crud()
     auto select = Selector("sample", {"id", "label"}).limit(9).offset(7)
         .where(OP::EQ("id", -1)).where(filter());
     const auto selectSql = QStringLiteral(
-        "SELECT \"id\", \"label\" FROM \"sample\" WHERE ((\"label\" = ?) OR (NOT (\"id\" IN (?, ?)))) "
+        "SELECT \"sample\".\"id\", \"sample\".\"label\" FROM \"sample\" "
+        "WHERE ((\"label\" = ?) OR (NOT (\"id\" IN (?, ?)))) "
         "AND (\"note\" IS NULL) LIMIT ? OFFSET ?;");
     compareStatement(select.build(), selectSql, {label, 2, 3, 9, 7});
     compareStatement(select.build(), selectSql, {label, 2, 3, 9, 7});
@@ -373,6 +378,7 @@ void sqlbuilder_unit_test::test_compile_validation()
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}, {}).values({1}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Updater("sample", {}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Updater("sample", {{"a", 1}}).build()));
+    QVERIFY_EXCEPTION_THROWN(Selector(static_cast<const Query*>(nullptr), QStringList{"id"}), std::invalid_argument);
     QVERIFY_EXCEPTION_THROWN(Selector("sample", {"id"}).perform(), std::logic_error);
     QVERIFY_EXCEPTION_THROWN(Updater("sample", {{"a", 1}}).allRows().execute(), std::logic_error);
     QVERIFY_EXCEPTION_THROWN(Deleter("sample", OP::EQ("a", 1)).execute(), std::logic_error);
@@ -418,14 +424,16 @@ void sqlbuilder_unit_test::test_lazy_metadata()
     QVERIFY(std::holds_alternative<QSqlBuilder::CompileError>(insert.build()));
 
     QVERIFY(exec(QStringLiteral("CREATE TABLE late_table (id INTEGER PRIMARY KEY, label TEXT)")));
-    compareStatement(select.build(), QStringLiteral("SELECT \"id\", \"label\" FROM \"late_table\";"), {});
+    compareStatement(select.build(), QStringLiteral(
+        "SELECT \"late_table\".\"id\", \"late_table\".\"label\" FROM \"late_table\";"), {});
     compareStatement(insert.build(), QStringLiteral("INSERT INTO late_table (label) VALUES (?) RETURNING \"id\";"),
                      {QStringLiteral("new")});
     QCOMPARE(query.columnNames(), (QStringList{"id", "label"}));
     QCOMPARE(query.primaryKeyName(), QStringLiteral("id"));
 
     QVERIFY(exec(QStringLiteral("ALTER TABLE late_table ADD COLUMN extra INTEGER")));
-    compareStatement(select.build(), QStringLiteral("SELECT \"id\", \"label\", \"extra\" FROM \"late_table\";"), {});
+    compareStatement(select.build(), QStringLiteral(
+        "SELECT \"late_table\".\"id\", \"late_table\".\"label\", \"late_table\".\"extra\" FROM \"late_table\";"), {});
 }
 
 void sqlbuilder_unit_test::test_implicit_projection_quotes_metadata()
@@ -671,7 +679,7 @@ void sqlbuilder_unit_test::test_select_projection_names()
     Query query;
     const auto table = TableRef::qualified({"main", TARGET_TABLE}).as("select");
     const auto filter = (table["_id"] == QVariant(2)) && (table["name"] == "NAME_2");
-    const auto rows = query.select(table, {table["_id"].as("id"), table["name"].as("display_name")})
+    const auto rows = query.select(table, {table["_id"].as("id"), ColumnRef("name").as("display_name")})
                           .where(filter).perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
@@ -683,6 +691,23 @@ void sqlbuilder_unit_test::test_select_projection_names()
     QVERIFY(std::move(duplicate).perform().isEmpty());
     QCOMPARE(query.lastError().type(), QSqlError::StatementError);
     QVERIFY(query.lastError().databaseText().contains(QStringLiteral("Duplicate SELECT result name: _id")));
+}
+
+void sqlbuilder_unit_test::test_missing_projected_column()
+{
+    using namespace QSqlBuilder;
+    SKIP_WITHOUT_SQLITE();
+
+    Query query(TARGET_TABLE);
+    const auto field = QStringLiteral("naem");
+    QVERIFY(query.select({field}).perform().isEmpty());
+    QCOMPARE(query.lastError().type(), QSqlError::StatementError);
+    QVERIFY2(query.lastError().databaseText().contains(field), qPrintable(query.lastError().text()));
+
+    const auto table = TableRef(TARGET_TABLE).as("u");
+    QVERIFY(query.select(table, {ColumnRef(field)}).perform().isEmpty());
+    QCOMPARE(query.lastError().type(), QSqlError::StatementError);
+    QVERIFY2(query.lastError().databaseText().contains(field), qPrintable(query.lastError().text()));
 }
 
 void sqlbuilder_unit_test::test_insert_returning()

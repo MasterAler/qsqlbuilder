@@ -97,7 +97,7 @@ Construct a builder directly to inspect its SQL before registering a database:
 auto built = Selector("my_table", {"id", "name"})
     .where(OP::EQ("name", QStringLiteral("r.id")))
     .build();
-// SELECT "id", "name" FROM "my_table" WHERE "name" = ?;
+// SELECT "my_table"."id", "my_table"."name" FROM "my_table" WHERE "name" = ?;
 // bindings: one QString containing r.id
 ```
 
@@ -148,8 +148,9 @@ one literal identifier component each, including spaces, dots or double quotes.
 Use `qualified({...})` to supply multiple components. The renderer puts double
 quotes around each component, doubles embedded quotes and rejects missing,
 blank or NUL-containing components at build time. An aliased table qualifies
-its columns with the alias. References and predicates own their inputs and can
-be reused after the original table objects are destroyed.
+its columns with the alias. A single-source SELECT also qualifies bare
+projection columns with the table or its alias. References and predicates
+own their inputs and can be reused after the original table objects are destroyed.
 
 Legacy SELECT table, JOIN table and projection strings accept simple names
 separated by dots. Each component starts with a letter or underscore, followed

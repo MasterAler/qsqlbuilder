@@ -11,19 +11,6 @@
 using namespace QSqlBuilder;
 using namespace QSqlBuilderInternal;
 
-static QList<Projection> legacyProjection(const QStringList& fields)
-{
-    QList<Projection> projection;
-    for (const QString& field : fields)
-    {
-        if (field == QLatin1String("*"))
-            projection.append(RawSql(field));
-        else
-            projection.append(ColumnRef::qualified(parseSimpleName(field)));
-    }
-    return projection;
-}
-
 struct Selector::SelectorPrivate
 {
     struct JoinPart
@@ -45,6 +32,23 @@ struct Selector::SelectorPrivate
     int limit = 0;
     std::optional<int> offset;
     QList<JoinPart> joins;
+
+    static std::unique_ptr<SelectorPrivate> fromLegacy(const QString& table, const QStringList& fields)
+    {
+        QList<Projection> projection;
+        for (const QString& field : fields)
+        {
+            if (field == QLatin1String("*"))
+                projection.append(RawSql(field));
+            else
+                projection.append(ColumnRef::qualified(parseSimpleName(field)));
+        }
+
+        auto parts = parseSimpleName(table);
+        const QString legacyName = parts.isEmpty() ? QString() : table;
+        return std::unique_ptr<SelectorPrivate>(
+            new SelectorPrivate{TableRef::qualified(std::move(parts)), std::move(projection), legacyName});
+    }
 
     bool needsMetadata() const
     {
@@ -74,17 +78,12 @@ struct Selector::SelectorPrivate
 };
 
 Selector::Selector(const Query* q, const QStringList& fields)
-    : Selector(q->m_tableName, fields)
-{
-    m_context = Query::contextOf(q);
-}
+    : m_context(Query::contextOf(q)), impl(SelectorPrivate::fromLegacy(q->m_tableName, fields))
+{ }
 
 Selector::Selector(const QString& table, const QStringList& fields)
-{
-    auto parts = parseSimpleName(table);
-    const QString legacyName = parts.isEmpty() ? QString() : table;
-    impl.reset(new SelectorPrivate{TableRef::qualified(std::move(parts)), legacyProjection(fields), legacyName});
-}
+    : impl(SelectorPrivate::fromLegacy(table, fields))
+{ }
 
 Selector::Selector(TableRef table, QList<Projection> fields)
     : impl(new SelectorPrivate{std::move(table), std::move(fields)})
@@ -174,6 +173,8 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
                                                 const LegacyQualifiers& qualifiers) const
 {
     auto sql = SqlFragment::trustedSyntax(QStringLiteral("SELECT "));
+    // SQLite can interpret an unresolved bare quoted name as a string literal.
+    const auto sourceQualifier = impl->joins.isEmpty() ? ReferenceRenderer::qualifier(impl->table) : QStringList{};
     QSet<QString> outputNames;
     for (auto field = fields.cbegin(); field != fields.cend(); ++field)
     {
@@ -186,7 +187,7 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         }
         if (field != fields.cbegin())
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
-        sql.append(ReferenceRenderer::projection(*field, qualifiers));
+        sql.append(ReferenceRenderer::projection(*field, qualifiers, sourceQualifier));
     }
     sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FROM "))).append(ReferenceRenderer::table(impl->table));
 
