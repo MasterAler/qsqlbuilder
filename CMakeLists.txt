@@ -18,7 +18,10 @@ if(QSQLBUILDER_BUILD_TESTS OR QSQLBUILDER_BUILD_INTEGRATION_TESTS)
     enable_testing()
 endif()
 
-set(CMAKE_CXX_STANDARD 17)
+# C++17 is the minimum; a caller may raise it with -DCMAKE_CXX_STANDARD.
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 17)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_subdirectory(sqlbuilder)

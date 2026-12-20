@@ -34,6 +34,12 @@ jobs:
             qt-version: '5.15.2'
             qt-arch: win64_msvc2019_64
             cmake-args: -A x64
+          # C++17 is the minimum; the same suite once more as C++20 catches what the
+          # newer overload resolution rules do to Column<T>'s operators
+          - name: ubuntu-qt6.7-cxx20
+            os: ubuntu-latest
+            qt-version: '6.7.3'
+            cmake-args: -DCMAKE_CXX_STANDARD=20
     steps:
       - uses: actions/checkout@v4
 

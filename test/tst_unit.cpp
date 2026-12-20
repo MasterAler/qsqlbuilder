@@ -14,6 +14,7 @@
 #include <type_traits>
 
 #include "Config.h"
+#include "Column.h"
 #include "Query.h"
 #include "Selector.h"
 #include "Inserter.h"
@@ -51,6 +52,7 @@ private slots:
 
     void test_compile_predicates();
     void test_compile_references();
+    void test_compile_declared_columns();
     void test_compile_projection_validation();
     void test_compile_joins();
     void test_compile_join_validation();
@@ -89,6 +91,7 @@ private slots:
     void test_cross_join();
     void test_right_join();
     void test_structured_having();
+    void test_declared_columns();
     void test_error_reporting();
     void test_column_getter();
 
@@ -253,6 +256,49 @@ QVariant typedNullString()
     return QVariant(QVariant::String);
 #endif
 }
+
+// Declared the way the README shows: a plain struct per table, one instance per table
+// reference, the alias bound in the constructor, the struct standing in for its table.
+struct Users
+{
+    explicit Users(QString alias = {})
+        : table(QSqlBuilder::aliased(QStringLiteral("users"), alias)) {}
+
+    QSqlBuilder::TableRef table;
+    QSqlBuilder::Column<qlonglong> id     {table, "id"};
+    QSqlBuilder::Column<QString>   name   {table, "name"};
+    QSqlBuilder::Column<qlonglong> roleId {table, "role_id"};
+    QSqlBuilder::Column<bool>      active {table, "active"};
+
+    operator QSqlBuilder::TableRef() const { return table; }
+};
+
+struct Roles
+{
+    explicit Roles(QString alias = {})
+        : table(QSqlBuilder::aliased(QStringLiteral("roles"), alias)) {}
+
+    QSqlBuilder::TableRef table;
+    QSqlBuilder::Column<qlonglong> id    {table, "id"};
+    QSqlBuilder::Column<QString>   title {table, "title"};
+
+    operator QSqlBuilder::TableRef() const { return table; }
+};
+
+// Whether an operator exists for two operands is decided in these trailing return types,
+// where a missing one is a substitution failure, which is_invocable reports; the bodies
+// are never instantiated.
+struct Compares
+{
+    template <typename Left, typename Right>
+    auto operator()(const Left& left, const Right& right) const -> decltype(left == right);
+};
+
+struct Orders
+{
+    template <typename Left, typename Right>
+    auto operator()(const Left& left, const Right& right) const -> decltype(left < right);
+};
 }
 
 void sqlbuilder_unit_test::test_compile_predicates()
@@ -333,6 +379,180 @@ void sqlbuilder_unit_test::test_compile_projection_validation()
         Selector(table, {table["id"], ColumnRef::qualified({"r", "id"})}).build()));
     QVERIFY(std::holds_alternative<CompileError>(
         Selector(table, {table["id"], RawSql("0").as("id")}).build()));
+}
+
+void sqlbuilder_unit_test::test_compile_declared_columns()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+
+    // The rule behind every comparison: an integer column takes the integers it can hold
+    static_assert(QSqlBuilderInternal::acceptsValue<qlonglong, int>);
+    static_assert(QSqlBuilderInternal::acceptsValue<qlonglong, uint>);
+    static_assert(QSqlBuilderInternal::acceptsValue<qlonglong, qlonglong>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, double>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, float>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, bool>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, char>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<int, qlonglong>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<uint, int>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, QString>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, QVariant>);
+    // ...holds for the whole range of the value: nothing signed goes to an unsigned column
+    static_assert(QSqlBuilderInternal::acceptsValue<qulonglong, uint>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qulonglong, int>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<qulonglong, qlonglong>);
+    static_assert(QSqlBuilderInternal::acceptsValue<bool, bool>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<bool, int>);
+    static_assert(QSqlBuilderInternal::acceptsValue<double, double>);
+    static_assert(QSqlBuilderInternal::acceptsValue<double, int>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<double, qlonglong>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<double, bool>);
+    static_assert(QSqlBuilderInternal::acceptsValue<QString, const char*>);
+    static_assert(QSqlBuilderInternal::acceptsValue<QString, QString>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<QString, int>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<QString, std::nullptr_t>);
+    static_assert(QSqlBuilderInternal::acceptsValue<QDateTime, QDateTime>);
+    static_assert(!QSqlBuilderInternal::acceptsValue<QDateTime, QString>);
+    static_assert(QSqlBuilderInternal::comparableColumns<qlonglong, int>);
+    static_assert(QSqlBuilderInternal::comparableColumns<uint, qlonglong>);
+    static_assert(QSqlBuilderInternal::comparableColumns<QString, QString>);
+    static_assert(!QSqlBuilderInternal::comparableColumns<qlonglong, bool>);
+    static_assert(!QSqlBuilderInternal::comparableColumns<double, qlonglong>);
+    static_assert(!QSqlBuilderInternal::comparableColumns<QString, qlonglong>);
+
+    // ...which makes the accepted comparisons clauses...
+    static_assert(std::is_same_v<decltype(Users("u").id == 5), OP::Clause>);
+    static_assert(std::is_same_v<decltype(Users("u").id == Users("x").id), OP::Clause>);
+    static_assert(std::is_same_v<decltype(Users("u").name == "Ann"), OP::Clause>);
+    static_assert(std::is_same_v<decltype(Users("u").active == true), OP::Clause>);
+    // ...and leaves a value of another type without an operator when it stands on the left
+    static_assert(std::is_invocable_v<Compares, int, Column<qlonglong>>);
+    static_assert(!std::is_invocable_v<Compares, QString, Column<qlonglong>>);
+    static_assert(!std::is_invocable_v<Compares, int, Column<bool>>);
+    static_assert(!std::is_invocable_v<Compares, double, Column<qlonglong>>);
+    static_assert(std::is_invocable_v<Orders, int, Column<qlonglong>>);
+    static_assert(!std::is_invocable_v<Orders, const char*, Column<qlonglong>>);
+    // ...while an accepted value is taken from either side, exact or widened
+    static_assert(std::is_invocable_v<Compares, Column<qlonglong>, int>);
+    static_assert(std::is_invocable_v<Compares, int, Column<qlonglong>>);
+    static_assert(std::is_invocable_v<Compares, qlonglong, Column<qlonglong>>);
+    static_assert(std::is_invocable_v<Orders, qlonglong, Column<qlonglong>>);
+
+    const Users u("u");
+    const Users manager("m");
+    const Roles r("r");
+
+    // qualified by the alias, or by the table name without one
+    compareStatement((u.id == 5).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(5)});
+    compareStatement((Users().id == 5).build(), QStringLiteral("\"users\".\"id\" = ?"), {qlonglong(5)});
+
+    // the binding is the column's type, whatever integer or literal the value was
+    compareStatement((u.id > 100).build(), QStringLiteral("\"u\".\"id\" > ?"), {qlonglong(100)});
+    const uint roleId = 7;
+    compareStatement((u.roleId == roleId).build(), QStringLiteral("\"u\".\"role_id\" = ?"), {qlonglong(7)});
+    compareStatement((u.active == true).build(), QStringLiteral("\"u\".\"active\" = ?"), {true});
+    compareStatement((u.name == "O'Brien").build(), QStringLiteral("\"u\".\"name\" = ?"),
+                     {QStringLiteral("O'Brien")});
+
+    // equality reads the same from both sides, with an exact value and with a widened one
+    const qlonglong id = 7;
+    const QString name = QStringLiteral("Ann");
+    compareStatement((u.id == id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(7)});
+    compareStatement((id == u.id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(7)});
+    compareStatement((u.id != id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(7)});
+    compareStatement((id != u.id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(7)});
+    compareStatement((u.id == 5).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(5)});
+    compareStatement((5 == u.id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(5)});
+    compareStatement((u.id != 5).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(5)});
+    compareStatement((5 != u.id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(5)});
+    compareStatement((true == u.active).build(), QStringLiteral("\"u\".\"active\" = ?"), {true});
+    compareStatement((false != u.active).build(), QStringLiteral("\"u\".\"active\" != ?"), {false});
+    compareStatement((name == u.name).build(), QStringLiteral("\"u\".\"name\" = ?"), {name});
+    compareStatement((name != u.name).build(), QStringLiteral("\"u\".\"name\" != ?"), {name});
+
+    // the value on the left mirrors the operator
+    compareStatement((7 == u.id).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(7)});
+    compareStatement((7 != u.id).build(), QStringLiteral("\"u\".\"id\" != ?"), {qlonglong(7)});
+    compareStatement((7 < u.id).build(), QStringLiteral("\"u\".\"id\" > ?"), {qlonglong(7)});
+    compareStatement((7 <= u.id).build(), QStringLiteral("\"u\".\"id\" >= ?"), {qlonglong(7)});
+    compareStatement((7 > u.id).build(), QStringLiteral("\"u\".\"id\" < ?"), {qlonglong(7)});
+    compareStatement((7 >= u.id).build(), QStringLiteral("\"u\".\"id\" <= ?"), {qlonglong(7)});
+
+    compareStatement(u.id.in({1, 2, 3}).build(), QStringLiteral("\"u\".\"id\" IN (?, ?, ?)"),
+                     {qlonglong(1), qlonglong(2), qlonglong(3)});
+    compareStatement(u.id.in(QList<qlonglong>()).build(), QStringLiteral("1 = 0"), {});
+    // an empty braced list is an empty list of any column's values
+    compareStatement(u.id.in({}).build(), QStringLiteral("1 = 0"), {});
+    compareStatement(u.active.in({}).build(), QStringLiteral("1 = 0"), {});
+    compareStatement(u.name.in({}).build(), QStringLiteral("1 = 0"), {});
+    compareStatement(u.name.in({"Ann", "Bob"}).build(), QStringLiteral("\"u\".\"name\" IN (?, ?)"),
+                     {QStringLiteral("Ann"), QStringLiteral("Bob")});
+    compareStatement(u.name.in({QStringLiteral("Ann"), QString("Bob")}).build(),
+                     QStringLiteral("\"u\".\"name\" IN (?, ?)"), {QStringLiteral("Ann"), QStringLiteral("Bob")});
+    compareStatement(u.name.in({}).build(), QStringLiteral("1 = 0"), {});
+    compareStatement(u.name.isNull().build(), QStringLiteral("\"u\".\"name\" IS NULL"), {});
+
+    // a floating-point column binds doubles, from an integer or a float alike
+    struct Priced
+    {
+        explicit Priced(QString alias = {})
+            : table(QSqlBuilder::aliased(QStringLiteral("priced"), alias)) {}
+
+        QSqlBuilder::TableRef table;
+        QSqlBuilder::Column<double> price {table, "price"};
+    };
+    const Priced priced("p");
+    compareStatement((priced.price == 5).build(), QStringLiteral("\"p\".\"price\" = ?"), {double(5)});
+    compareStatement((2.5f <= priced.price).build(), QStringLiteral("\"p\".\"price\" >= ?"), {double(2.5)});
+    compareStatement(priced.price.in({1, 2}).build(), QStringLiteral("\"p\".\"price\" IN (?, ?)"),
+                     {double(1), double(2)});
+
+    // the struct stands in for its table reference, and the result is what the dynamic form builds
+    const auto joined = Selector(u, {u.id, u.name.as("user_name"), r.title})
+                            .join(r, u.roleId == r.id)
+                            .where(u.active == true && u.id > 100)
+                            .build();
+    const auto dynamic = Selector(u.table, {u.id, u.name.as("user_name"), r.title})
+                             .join(r.table, u.roleId == r.id)
+                             .where(u.active == true && OP::GT(u.table["id"], qlonglong(100)))
+                             .build();
+    compareStatement(joined, QStringLiteral(
+        "SELECT \"u\".\"id\", \"u\".\"name\" AS \"user_name\", \"r\".\"title\" FROM \"users\" AS \"u\" "
+        "INNER JOIN \"roles\" AS \"r\" ON \"u\".\"role_id\" = \"r\".\"id\" "
+        "WHERE (\"u\".\"active\" = ?) AND (\"u\".\"id\" > ?);"), {true, qlonglong(100)});
+    const auto* same = std::get_if<CompiledQuery>(&dynamic);
+    QVERIFY(same);
+    QCOMPARE(same->sql(), std::get<CompiledQuery>(joined).sql());
+    QCOMPARE(same->bindings(), std::get<CompiledQuery>(joined).bindings());
+
+    // another alias for the same table is another instance
+    compareStatement(Selector(u, {u.id, manager.name.as("manager_name")})
+                         .join(manager, u.roleId == manager.id, Join::LEFT)
+                         .where(manager.id.isNull() || u.id.in({1, 2}))
+                         .build(),
+                     QStringLiteral("SELECT \"u\".\"id\", \"m\".\"name\" AS \"manager_name\" FROM \"users\" AS \"u\" "
+                                    "LEFT JOIN \"users\" AS \"m\" ON \"u\".\"role_id\" = \"m\".\"id\" "
+                                    "WHERE (\"m\".\"id\" IS NULL) OR (\"u\".\"id\" IN (?, ?));"),
+                     {qlonglong(1), qlonglong(2)});
+
+    // a declared table is a value: its columns keep their qualifier after a copy, a move
+    // and a rebinding of the original
+    Users original("u");
+    auto copy = original;
+    auto moved = std::move(copy);
+    original = Users("x");
+    compareStatement((moved.id == 1).build(), QStringLiteral("\"u\".\"id\" = ?"), {qlonglong(1)});
+    compareStatement((original.id == 1).build(), QStringLiteral("\"x\".\"id\" = ?"), {qlonglong(1)});
+    compareStatement(Selector(moved, {moved.id}).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\";"), {});
+
+    // typed and dynamic references share one expression system; the OP helpers stay the
+    // untyped way for a QVariant
+    compareStatement((u.active == true && OP::IS_NULL(u.table["deleted_at"]) && OP::EQ(u.id, 7)).build(),
+                     QStringLiteral("((\"u\".\"active\" = ?) AND (\"u\".\"deleted_at\" IS NULL)) AND (\"u\".\"id\" = ?)"),
+                     {true, 7});
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
 void sqlbuilder_unit_test::test_compile_joins()
@@ -1292,6 +1512,46 @@ void sqlbuilder_unit_test::test_structured_having()
     QCOMPARE(rows.size(), 1);
     QCOMPARE(rows.first().toMap().value("some_fkey").toInt(), 2);
     QCOMPARE(rows.first().toMap().value("total").toInt(), 1);
+}
+
+void sqlbuilder_unit_test::test_declared_columns()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                                "role_id INTEGER, active INTEGER)")));
+    QVERIFY(exec(QStringLiteral("CREATE TABLE roles (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO roles VALUES (1, 'admin'), (2, 'dev')")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO users VALUES (101, 'Ann', 1, 1), (102, 'Bob', 2, 0), "
+                                "(103, 'Cy', 2, 1)")));
+
+    Query query;
+    const Users u("u");
+    const Roles r("r");
+    const auto rows = query.select(u, {u.id, u.name.as("user_name"), r.title})
+                          .join(r, u.roleId == r.id)
+                          .where(u.active == true && u.id.in({101, 103}))
+                          .orderBy(QStringLiteral("user_name"), Order::ASC)
+                          .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows.first().toMap().value(QStringLiteral("user_name")).toString(), QStringLiteral("Ann"));
+    QCOMPARE(rows.last().toMap().value(QStringLiteral("user_name")).toString(), QStringLiteral("Cy"));
+    QCOMPARE(rows.last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("dev"));
+
+    // the database still validates the names: a column the schema does not have
+    struct Ghost
+    {
+        explicit Ghost(QString alias = {})
+            : table(QSqlBuilder::aliased(QStringLiteral("users"), alias)) {}
+
+        QSqlBuilder::TableRef table;
+        QSqlBuilder::Column<qlonglong> vanished {table, "vanished"};
+    };
+    const Ghost ghost("g");
+    QVERIFY(query.select(ghost.table, {ghost.vanished}).perform().isEmpty());
+    QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("vanished")),
+             qPrintable(query.lastError().text()));
 }
 
 void sqlbuilder_unit_test::test_error_reporting()

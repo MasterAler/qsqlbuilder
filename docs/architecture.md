@@ -114,33 +114,21 @@ name as a string literal, is closed by qualifying the reference, not by
 validating against metadata. Qualifying single-table WHERE columns the same
 way is a separate follow-up.
 
-## 5. Optional declared columns (open decision #11)
+## 5. Declared columns (decided in #11)
 
-Declaration must remain optional. Compare three levels of ergonomics:
-1. Dynamic, no declared schema: `u["name"]`.
-2. Explicit declaration once, with named C++ members and optional value types, no macros. One possible prototype:
-
-```cpp
-// Conceptual typed table wrapper around TableRef and ColumnRef.
-struct Users {
-    TableRef table;
-    ColumnRef id;
-    ColumnRef name;
-    ColumnRef roleId;
-
-    explicit Users(QString alias)
-        : table(TableRef("users").as(alias)),
-          id(table["id"]),
-          name(table["name"]),
-          roleId(table["role_id"]) {}
-};
-```
-
-Then use `Users u("u");`, `u.name` and `u.roleId` for repeated queries; each alias gets its own correctly scoped references. Column references must have safe ownership/value semantics, including after copy/move.
-
-3. A compact optional declaration helper, possibly X-macro or Boost.Preprocessor, only if a small spike demonstrates a worthwhile reduction in boilerplate, sound error messages and no mandatory heavy dependencies. Compile-time descriptors can check names/members/types declared in C++ but cannot guarantee the live database schema matches. Consider C++17 techniques before introducing macro machinery. No ORM or migrations.
-
-Both dynamic and declared references must compile via the same expressions/bindings pipeline. Do not freeze any public macro syntax until the design spike is reviewed.
+Declaration is optional and lives in user code: a plain struct with a `TableRef`
+and `Column<T>` members, one instance per table reference. `Column<T>`
+(`sqlbuilder/Column.h`) derives from `ColumnRef` and adds typed comparisons,
+`in()` and `isNull()`; it compiles through the same references, predicates and
+bindings as `u["name"]`, and the library knows nothing about a declared table.
+The compiler checks member names and value types: an integer column takes the
+integers it can hold, `bool` takes `bool`, a text column strings, and two
+columns compare when their types match or both are integers. Whether the
+database has the column and agrees with the type stays with the database. No
+macros, ORM mapping, migrations or code generation; typed writes,
+`orderBy`/`groupBy` overloads and result mapping are deliberately not part of
+it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
+measurements, is in the [ADR on the issue](https://github.com/MasterAler/qsqlbuilder/issues/11#issuecomment-7896124718).
 
 ## 6. Target SQL dialects
 

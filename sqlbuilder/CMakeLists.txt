@@ -23,6 +23,7 @@ add_library(QSqlBuilder STATIC
     SqlReferences.h
     Selector.h
     Where.h
+    Column.h
     Inserter.h
     Deleter.h
     Updater.h)
