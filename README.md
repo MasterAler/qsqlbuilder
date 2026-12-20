@@ -114,7 +114,7 @@ throws `std::logic_error`.
   or `!OP::IS_NULL` to match NULL or non-NULL rows. Empty IN compiles to
   `1 = 0`. Repeated `where()` calls replace the predicate and its bindings.
 - Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists,
-  ORDER BY, GROUP BY, HAVING and explicit RETURNING strings accept trusted
+  ORDER BY, GROUP BY, string HAVING and explicit RETURNING strings accept trusted
   SQL. UPDATE keys are quoted as single identifiers. Use
   `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
   SQL to these entry points and to `RawSql`. Use a caller-managed `QSqlQuery`
@@ -340,36 +340,53 @@ if (!result)
 ### Select with JOINs
 
 ```cpp
-auto res = query
-            .select({"id", "some_text", "name", "guid"})
-            .join("other_table_name", {"some_fkey", "id"}, Join::INNER)
-            .orderBy("id", Order::ASC)
-            .perform();
+using namespace QSqlBuilder;
 
-auto res = query
-            .select()
-            .join("other_table_name", {"some_fkey", "id"}, Join::INNER, true) // overriding disambiguation resolution
-            .orderBy("id", Order::DESC)
-            .perform();
+const auto u = TableRef("users").as("u");
+const auto r = TableRef("roles").as("r");
+const auto t = TableRef("teams").as("t");
+
+auto rows = Query(db).select(u, {u["id"].as("user_id"), r["id"].as("role_id"), t["name"]})
+    .join(r, u["role_id"] == r["id"])
+    .join(t, (r["team_id"] == t["id"]) && (t["active"] == true), Join::LEFT)
+    .where(u["active"] == true)
+    .perform();
 ```
 
-Well, that is where the tricky part is. While you are having only two joined tables everything is pretty simple -- you specify the parameters and still don't nave to care about methods' call order.
-For each projected name shared by the base table and a joined table, the first
-join with that name determines its qualification. By default the base table
-wins. Set the last argument of that join to `true` to prefer the joined table.
-The same qualification applies to WHERE columns with that exact name.
-`join()` accumulates joins in call order.
+`join(table, on, type)` defaults to INNER. Each ON predicate can reference the
+new table and any table introduced earlier. For a self-join, give each reference
+to the same table a distinct alias. The database resolves unqualified names
+in structured joins and reports ambiguous ones. Give projections distinct
+output names with `.as()` when they share a column name.
+
+`crossJoin(table)` adds a Cartesian product without an ON clause. Passing
+`Join::CROSS` to an overload that takes an ON predicate or a column pair fails
+at build time. Migrate to `crossJoin(TableRef(...))` for a Cartesian product
+or to INNER JOIN to keep a condition from a former CROSS JOIN.
+
+Joins render in call order. Bindings follow SQL order even if the fluent
+calls are arranged differently: JOIN … ON, WHERE, HAVING, then pagination.
+`having(OP::Clause)` accepts the same predicates as WHERE and ON. Repeated
+`having()` calls replace the predicate, including its bindings.
+
+`Join::RIGHT` emits RIGHT JOIN and lets the driver report unsupported syntax.
+SQLite supports RIGHT JOIN starting with [3.39.0](https://sqlite.org/releaselog/3_39_0.html).
+For FULL JOIN, use `performSQL()` or `QSqlQuery` with a database that supports it.
+
+The legacy column-pair overload still joins the base table to the other table
+using an equality predicate:
 
 ```cpp
-auto res = complex_query
-            .select({"_id", "some_text", "name", "guid", "some_date"})
-            .join("second_table", {"some_fkey", "_id"}, Join::INNER, true)
-            .join("third_table", {"date_fkey", "_id"}, Join::INNER, true)
-            .where(OP::IN("_id", joinIds))
-            .orderBy("_id", Order::ASC)
-            .perform();
+auto rows = query.select({"id", "some_text", "name", "guid"})
+    .join("other_table_name", {"some_fkey", "id"}, Join::INNER, true)
+    .orderBy("some_text", Order::ASC)
+    .perform();
 ```
-Honestly you should not write queries like that even manually.
+
+When this overload is used with a connected legacy SELECT, the first legacy
+join sharing each projected name with the base table determines its
+qualification. The base table wins by default. Pass `true` as shown to prefer
+the joined table. The choice also applies to matching unqualified WHERE columns.
 
 ### Extras 
 

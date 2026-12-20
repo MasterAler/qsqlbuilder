@@ -3,8 +3,10 @@
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
+#include <QMetaEnum>
 #include <QSet>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -16,10 +18,10 @@ struct Selector::SelectorPrivate
     struct JoinPart
     {
         TableRef table;
-        QString legacyName;
-        std::pair<QString, QString> columns;
         Join::JoinType type;
-        bool preferJoinedTable;
+        std::optional<OP::Clause> on;
+        QString legacyName;
+        bool preferJoinedTable = false;
     };
 
     TableRef table;
@@ -27,7 +29,7 @@ struct Selector::SelectorPrivate
     QString legacyName;
     std::optional<OP::Clause> where;
     QString order;
-    QString having;
+    std::optional<OP::Clause> having;
     QString groupBy;
     int limit = 0;
     std::optional<int> offset;
@@ -52,7 +54,10 @@ struct Selector::SelectorPrivate
 
     bool needsMetadata() const
     {
-        return !legacyName.isEmpty() && (fields.isEmpty() || !joins.isEmpty());
+        return !legacyName.isEmpty() &&
+            (fields.isEmpty() || std::any_of(joins.cbegin(), joins.cend(), [](const JoinPart& join) {
+                return !join.legacyName.isEmpty();
+            }));
     }
 
     LegacyQualifiers resolveLegacyColumns(const QueryContext& context,
@@ -104,8 +109,22 @@ Selector Selector::join(const QString& otherTable, const std::pair<QString, QStr
 {
     auto parts = parseSimpleName(otherTable);
     const QString legacyName = parts.isEmpty() ? QString() : otherTable;
-    impl->joins.append(SelectorPrivate::JoinPart{TableRef::qualified(std::move(parts)),
-                                                 legacyName, joinColumns, joinType, resolveDisambigToOther});
+    auto table = TableRef::qualified(std::move(parts));
+    auto on = impl->table[joinColumns.first] == table[joinColumns.second];
+    impl->joins.append(SelectorPrivate::JoinPart{std::move(table), joinType, std::move(on),
+                                                legacyName, resolveDisambigToOther});
+    return std::move(*this);
+}
+
+Selector Selector::join(TableRef otherTable, OP::Clause on, Join::JoinType joinType)
+{
+    impl->joins.append(SelectorPrivate::JoinPart{std::move(otherTable), joinType, std::move(on)});
+    return std::move(*this);
+}
+
+Selector Selector::crossJoin(TableRef otherTable)
+{
+    impl->joins.append(SelectorPrivate::JoinPart{std::move(otherTable), Join::CROSS, std::nullopt});
     return std::move(*this);
 }
 
@@ -135,7 +154,12 @@ Selector Selector::groupBy(const QString& field) &&
 
 Selector Selector::having(const QString& havingClause) &&
 {
-    impl->having = QStringLiteral(" HAVING %1").arg(havingClause);
+    return std::move(*this).having(OP::Clause::trustedSql(havingClause));
+}
+
+Selector Selector::having(OP::Clause clause) &&
+{
+    impl->having = std::move(clause);
     return std::move(*this);
 }
 
@@ -193,17 +217,25 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
 
     for (const auto& join : impl->joins)
     {
-        const auto on = impl->table[join.columns.first] == join.table[join.columns.second];
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN ").arg(QVariant::fromValue(join.type).toString())))
-            .append(ReferenceRenderer::table(join.table))
-            .append(SqlFragment::trustedSyntax(QStringLiteral(" ON ")))
-            .append(on.render());
+        const char* keyword = QMetaEnum::fromType<Join::JoinType>().valueToKey(join.type);
+        if (!keyword)
+            return CompileError{QStringLiteral("Unsupported JOIN type")};
+        if (join.type == Join::CROSS && join.on)
+            return CompileError{QStringLiteral("CROSS JOIN cannot have an ON predicate; use crossJoin()")};
+
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN ").arg(QLatin1String(keyword))))
+            .append(ReferenceRenderer::table(join.table));
+        if (join.on)
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" ON "))).append(join.on->render());
     }
 
     if (impl->where)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(qualifiers));
 
-    sql.append(SqlFragment::trustedSyntax(impl->groupBy + impl->having + impl->order));
+    sql.append(SqlFragment::trustedSyntax(impl->groupBy));
+    if (impl->having)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render());
+    sql.append(SqlFragment::trustedSyntax(impl->order));
     if (impl->limit > 0)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT "))).append(SqlFragment::value(impl->limit));
     if (impl->offset)

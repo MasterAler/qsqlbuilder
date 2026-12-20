@@ -87,7 +87,7 @@ public:
      * \param otherTable                -- another table name name to be joined with
      * \param joinColumns               -- column names to join by. TARGET table column name goes FIRST,
      * OTHER table column name goes SECOND. That's how it is designed to work.
-     * \param joinType                  -- INNER/LEFT/RIGHT/CROSS join type
+     * \param joinType                  -- INNER/LEFT/RIGHT join type. Use crossJoin() for CROSS.
      * \param resolveDisambigToOther    -- prefer the joined table for names shared with the base
      * table in a connected SELECT. The first join that shares each projected name wins.
      * Its qualification also applies to matching WHERE columns.
@@ -95,6 +95,9 @@ public:
      */
     Selector join(const QString& otherTable, const std::pair<QString, QString>& joinColumns
                   , Join::JoinType joinType, bool resolveDisambigToOther = false);
+
+    Selector join(QSqlBuilder::TableRef otherTable, OP::Clause on, Join::JoinType joinType = Join::INNER);
+    Selector crossJoin(QSqlBuilder::TableRef otherTable);
 
     /*!
      * \brief where     -- "WHERE ..." clause (see OP namespace for details)
@@ -131,6 +134,7 @@ public:
      * \return              -- this generator as rvalue to be reused
      */
     Selector having(const QString& havingClause) &&;
+    Selector having(OP::Clause clause) &&;
 
     /*!
      * \brief offset    -- "... OFFSET x" part
