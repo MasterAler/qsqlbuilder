@@ -1,0 +1,36 @@
+#pragma once
+
+#include <QSqlError>
+
+namespace QSqlBuilder {
+
+/*! \brief How a Query::withTransaction() ended */
+enum class TransactionStatus
+{
+    Committed,      // COMMIT succeeded
+    RolledBack,     // an operation failed and ROLLBACK succeeded; error() says which operation
+    BeginFailed,    // nothing ran: unusable connection, failed BEGIN, or a nested call, which is refused
+    CommitFailed,   // COMMIT failed (error()); ROLLBACK was attempted, rollbackError() is set if it failed too
+    RollbackFailed  // an operation failed (error()) and ROLLBACK failed as well: the connection may still be in a transaction
+};
+
+/*!
+ * \brief The TransactionResult struct
+ * is the outcome of Query::withTransaction(). error() is the first operation
+ * that failed on the connection, not the last error recorded there.
+ */
+struct TransactionResult
+{
+    TransactionResult(TransactionStatus outcome, const QSqlError& failure, const QSqlError& rollbackFailure)
+        : status(outcome), error(failure), rollbackError(rollbackFailure)
+    { }
+
+    TransactionStatus status;
+    QSqlError error;         // valid unless Committed
+    QSqlError rollbackError; // valid when a ROLLBACK was attempted and could not be done
+
+    bool committed() const { return status == TransactionStatus::Committed; }
+    explicit operator bool() const { return committed(); }
+};
+
+}

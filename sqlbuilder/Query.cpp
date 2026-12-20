@@ -7,6 +7,7 @@
 #include "Deleter.h"
 #include "Updater.h"
 
+#include <QHash>
 #include <QSqlRecord>
 #include <QSqlQuery>
 #include <QSqlError>
@@ -17,6 +18,7 @@
 
 #include <QDebug>
 
+#include <exception>
 #include <stdexcept>
 #include <utility>
 
@@ -45,9 +47,39 @@ static QSqlQuery detachedQuery()
     return QSqlQuery(static_cast<QSqlResult*>(nullptr));
 }
 
+namespace {
+
+// The transactions this thread runs, by connection name: Query objects on one
+// connection have separate contexts but a single database transaction, and a
+// connection is used from one thread only, as Qt requires, so nothing is
+// shared between connections or threads and nothing needs locking.
+thread_local QHash<QString, TransactionScope*> transactions;
+
+// The driver's reason for a failed BEGIN, COMMIT or ROLLBACK; QSqlDatabase
+// returns false without recording one when it refuses the call itself.
+QSqlError transactionError(const QSqlDatabase& db, const QString& fallback)
+{
+    const QSqlError error = db.lastError();
+    return error.isValid() ? error
+                           : QSqlError(QStringLiteral("QSqlBuilder::Query"), fallback, QSqlError::TransactionError);
+}
+
+}
+
 /**********************************************************************************/
 
 std::atomic<bool> QueryContext::LOG_QUERIES { false };
+
+TransactionScope::TransactionScope(const QSqlDatabase& db)
+    : m_connectionName(db.connectionName())
+{
+    transactions.insert(m_connectionName, this);
+}
+
+TransactionScope::~TransactionScope()
+{
+    transactions.remove(m_connectionName);
+}
 
 QueryContext::~QueryContext()
 {
@@ -107,6 +139,24 @@ QueryContext& QueryContext::forExecution(QueryContext* context)
     return *context;
 }
 
+bool QueryContext::transactionActive() const
+{
+    return transactions.contains(m_DB.connectionName());
+}
+
+QSqlError QueryContext::recordFailure(const QSqlError& error)
+{
+    m_lastError = error;
+    if (!m_lastError.isValid())
+        return m_lastError;
+
+    if (TransactionScope* const transaction = transactions.value(m_DB.connectionName()))
+        if (!transaction->error.isValid())
+            transaction->error = m_lastError;
+
+    return m_lastError;
+}
+
 QString QueryContext::connectionProblem() const
 {
     if (!m_DB.isValid())
@@ -140,7 +190,10 @@ bool QueryContext::checkConnection()
 QSqlQuery QueryContext::performSQL(const QString& sql)
 {
     if (!checkConnection())
+    {
+        recordFailure(m_lastError);
         return detachedQuery();
+    }
 
     QSqlQuery sqlQuery(m_DB);
     sqlQuery.exec(sql);
@@ -148,7 +201,7 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
     if (QueryContext::LOG_QUERIES.load(std::memory_order_relaxed))
         qDebug() << sqlQuery.lastQuery();
 
-    m_lastError = sqlQuery.lastError();
+    recordFailure(sqlQuery.lastError());
     return sqlQuery;
 }
 
@@ -160,13 +213,11 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
     using Status = PreparedResult::Status;
 
     if (const auto* error = std::get_if<CompileError>(&compilation))
-    {
-        m_lastError = QSqlError(QStringLiteral("QSqlBuilder::Query"), error->message, QSqlError::StatementError);
-        return {Status::CompileError, m_lastError};
-    }
+        return {Status::CompileError, recordFailure(
+            QSqlError(QStringLiteral("QSqlBuilder::Query"), error->message, QSqlError::StatementError))};
 
     if (!checkConnection())
-        return {Status::ConnectionError, m_lastError};
+        return {Status::ConnectionError, recordFailure(m_lastError)};
 
     const auto& statement = std::get<CompiledQuery>(compilation);
     QSqlQuery query(m_DB);
@@ -174,19 +225,13 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
         qDebug() << statement.sql();
 
     if (!query.prepare(statement.sql()))
-    {
-        m_lastError = query.lastError();
-        return {Status::PrepareError, m_lastError};
-    }
+        return {Status::PrepareError, recordFailure(query.lastError())};
 
     for (const QVariant& value : statement.bindings())
         query.addBindValue(value);
 
     if (!query.exec())
-    {
-        m_lastError = query.lastError();
-        return {Status::ExecError, m_lastError};
-    }
+        return {Status::ExecError, recordFailure(query.lastError())};
 
     PreparedResult result{Status::Success, QSqlError()};
     if (query.isSelect())
@@ -204,7 +249,7 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
             result.rows.append(std::move(row));
         }
 
-        m_lastError = query.lastError();
+        recordFailure(query.lastError());
         if (m_lastError.isValid())
             return {Status::ExecError, m_lastError};
     }
@@ -324,40 +369,92 @@ Updater Query::update(const QVariantMap& updateValues) const
     return Updater(this, updateValues);
 }
 
-bool Query::transact(std::function<void()>&& operations)
+QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& operations)
 {
+    using QSqlBuilder::TransactionResult;
+    using Status = QSqlBuilder::TransactionStatus;
+
     // Kept alive across the callback: on this very thread it may move or
     // reassign this Query, dropping the last reference to the context whose
-    // transaction still has to be finalized here.
+    // transaction still has to be finalized here, on the connection it
+    // started on.
     const std::shared_ptr<QueryContext> context = contextOf(this);
+    QSqlDatabase db = context->m_DB;
 
-    // only the connection check is added here; error tracking inside the
-    // transaction keeps its legacy behavior
-    const QSqlError connectionError = context->connectionError();
-    if (connectionError.isValid())
-    {
-        context->m_lastError = connectionError;
-        return false;
-    }
+    const auto notBegun = [context](const QSqlError& error) {
+        context->m_lastError = error;
+        return TransactionResult{Status::BeginFailed, error, QSqlError()};
+    };
 
-    bool result;
+    if (const QSqlError connectionError = context->connectionError(); connectionError.isValid())
+        return notBegun(connectionError);
 
-    if (context->m_DB.transaction())
+    // Refused here rather than left to the engine: SQLite fails the inner BEGIN,
+    // PostgreSQL lets the inner COMMIT commit the outer transaction as well.
+    // The refusal is reported to the inner caller; it is no operation failure
+    // of the enclosing transaction.
+    if (context->transactionActive())
+        return notBegun(QSqlError(QStringLiteral("QSqlBuilder::Query"),
+                                  QStringLiteral("the connection is already in a transaction started on this thread"),
+                                  QSqlError::TransactionError));
+
+    if (!db.transaction())
+        return notBegun(transactionError(db, QStringLiteral("Could not begin transaction")));
+
+    TransactionScope transaction(db);
+
+    std::exception_ptr thrown;
+    try
     {
         std::move(operations)();
-
-        // the error is read from the context the transaction started on, not
-        // through this Query, which may no longer refer to it
-        if (context->m_lastError.isValid())
-        {
-            context->m_DB.rollback();
-            result = false;
-        }
-        else
-            result = context->m_DB.commit();
     }
-    else
-        return false;
+    catch (...)
+    {
+        thrown = std::current_exception();
+    }
 
-    return result;
+    // COMMIT or ROLLBACK, or why it could not be done: the connection may have
+    // been closed, removed or handed to another thread inside the callback
+    const auto finish = [context, &db](bool commit) -> QSqlError {
+        if (const QSqlError connectionError = context->connectionError(); connectionError.isValid())
+            return connectionError;
+
+        const bool done = commit ? db.commit() : db.rollback();
+        return done ? QSqlError() : transactionError(db, commit ? QStringLiteral("Could not commit transaction")
+                                                                : QStringLiteral("Could not roll back transaction"));
+    };
+
+    if (thrown)
+    {
+        const QSqlError rollbackError = finish(false);
+        if (rollbackError.isValid())
+        {
+            // no result to carry it: the callback's own exception is what propagates
+            context->m_lastError = rollbackError;
+            qWarning("ROLLBACK failed after an exception: %s", qPrintable(rollbackError.text()));
+        }
+        std::rethrow_exception(thrown);
+    }
+
+    if (transaction.error.isValid())
+    {
+        const QSqlError rollbackError = finish(false);
+        context->m_lastError = transaction.error;
+        return TransactionResult{rollbackError.isValid() ? Status::RollbackFailed : Status::RolledBack,
+                                 transaction.error, rollbackError};
+    }
+
+    const QSqlError commitError = finish(true);
+    if (!commitError.isValid())
+        return TransactionResult{Status::Committed, QSqlError(), QSqlError()};
+
+    // SQLite keeps the transaction open after a failed COMMIT
+    const QSqlError rollbackError = finish(false);
+    context->m_lastError = commitError;
+    return TransactionResult{Status::CommitFailed, commitError, rollbackError};
+}
+
+bool Query::transact(std::function<void()>&& operations)
+{
+    return withTransaction(std::move(operations)).committed();
 }

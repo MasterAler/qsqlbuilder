@@ -14,6 +14,7 @@ struct Updater::UpdaterPrivate
     QString table;
     QVariantMap values;
     std::optional<OP::Clause> where;
+    bool allRows = false;
 };
 
 Updater::Updater(const Query* q, const QVariantMap& updateValues)
@@ -35,12 +36,20 @@ Updater Updater::where(OP::Clause&& clause) &&
     return std::move(*this);
 }
 
+Updater Updater::allRows() &&
+{
+    impl->allRows = true;
+    return std::move(*this);
+}
+
 QSqlBuilder::CompilationResult Updater::build() const
 {
     if (impl->table.trimmed().isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("UPDATE requires a target table")};
     if (impl->values.isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("UPDATE requires at least one SET value")};
+    if (!impl->where && !impl->allRows)
+        return QSqlBuilder::CompileError{QStringLiteral("UPDATE without where() targets every row; allRows() allows that")};
 
     auto sql = SqlFragment::trustedSyntax(QStringLiteral("UPDATE %1 SET ").arg(impl->table));
     for (auto value = impl->values.cbegin(); value != impl->values.cend(); ++value)
@@ -59,6 +68,12 @@ QSqlBuilder::CompilationResult Updater::build() const
 
 bool Updater::perform() &&
 {
+    return std::move(*this).execute().rowsAffected > 0;
+}
+
+QSqlBuilder::ExecutionResult Updater::execute() &&
+{
     auto& context = QueryContext::forExecution(m_context.get());
-    return context.performCompiled(build()).rowsAffected > 0;
+    const auto executed = context.performCompiled(build());
+    return {executed.status, executed.error, executed.rowsAffected};
 }

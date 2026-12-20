@@ -3,6 +3,7 @@
 #include <memory>
 #include <QString>
 
+#include "ExecutionResult.h"
 #include "Where.h"
 QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
@@ -11,9 +12,8 @@ struct QueryContext;
  * \brief The Updater class
  * is an UPDATE query generator. Works as all the
  * other generators, supports clauses.
- * IMPORTANT: if you forget to call "where()" and specify some correct update
- * values, you'll get ALL OF YOU TABLE updated. That's how SQL works, but
- * here it is a bit less obvious way to shoot your foot badly.
+ * Without where() the statement would rewrite every row of the table, so it is
+ * refused until allRows() allows exactly that.
  */
 class Updater
 {
@@ -41,6 +41,13 @@ public:
      */
     Updater where(OP::Clause&& clause) &&;
 
+    /*!
+     * \brief allRows    -- allows the UPDATE to target every row of the table
+     * \return           -- this generator as rvalue to be reused
+     * Without it, an UPDATE that has no where() fails to compile.
+     */
+    Updater allRows() &&;
+
     QSqlBuilder::CompilationResult build() const;
 
     /*!
@@ -48,6 +55,12 @@ public:
      * \return          -- success/failure of the query (affected rows > 0)
      */
     bool perform() &&;
+
+    /*!
+     * \brief execute   -- executes the generated query
+     * \return          -- the affected-row count, zero included, or the error
+     */
+    QSqlBuilder::ExecutionResult execute() &&;
 
 private:
     struct UpdaterPrivate;

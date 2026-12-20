@@ -9,6 +9,7 @@
 #include <QUuid>
 
 #include <utility>
+#include <optional>
 
 #include "Config.h"
 #include "Query.h"
@@ -590,9 +591,12 @@ void builder_test::test_error_reporting()
     query.insert({"olol"}).values({"FUUUU"}).perform();
     Q_ASSERT(query.lastError().isValid());
 
+    // no where(): refused by the library before the server is asked
     query.update({{"sdsdg", 33} , {"hdfdfh", "asfasf"}}).perform();
     Q_ASSERT(query.lastError().isValid());
+    Q_ASSERT(query.lastError().type() == QSqlError::StatementError);
 
+    // the same unknown SET column with a WHERE: refused by the server
     query.update({{"sdsdg", 33} , {"hdfdfh", "asfasf"}}).where(OP::GT("_id", 100)).perform();
     Q_ASSERT(query.lastError().isValid());
 }
@@ -712,6 +716,29 @@ void builder_test::test_transcations()
     auto check2 = query.select().where(OP::EQ("name", BAD_NAME)).perform();
     Q_ASSERT(!query.hasError());
     Q_ASSERT(check2.isEmpty());
+
+    // A failed statement followed by another one: PostgreSQL aborts the
+    // transaction, so the later statement fails as well; the error reported is
+    // the original one, not the "transaction is aborted" one of the later
+    QSqlError original;
+    const QString HIDDEN_NAME {"HIDDEN_FAILURE"};
+    const auto outcome = query.withTransaction([&]{
+        query.performSQL(QString("SELECT no_such_column FROM %1;").arg(TARGET_TABLE));
+        Q_ASSERT(query.hasError());
+        original = query.lastError();
+
+        query.performSQL(QString("INSERT INTO %1 (_otype, guid, name) VALUES (34, 'GUID_TRX', '%2')")
+                             .arg(TARGET_TABLE, HIDDEN_NAME));
+        Q_ASSERT(query.hasError());
+    });
+    Q_ASSERT(outcome.status == QSqlBuilder::TransactionStatus::RolledBack);
+    Q_ASSERT(outcome.error.databaseText() == original.databaseText());
+    Q_ASSERT(!outcome.rollbackError.isValid());
+    Q_ASSERT(query.lastError().databaseText() == original.databaseText());
+
+    auto check3 = query.select().where(OP::EQ("name", HIDDEN_NAME)).perform();
+    Q_ASSERT(!query.hasError());
+    Q_ASSERT(check3.isEmpty());
 }
 
 void builder_test::test_nested_transactions()
@@ -719,10 +746,15 @@ void builder_test::test_nested_transactions()
     auto query = Query(TARGET_TABLE);
 
     const QString GOOD_NAME {"GOOD_TRANSACTION"};
-    const QString BAD_NAME {"BAD_TRANSACTION"};
 
+    // Nested transactions are refused on every engine: PostgreSQL would take
+    // the inner BEGIN with a warning and let the inner COMMIT commit the outer
+    // transaction as well. The inner call reports the refusal, its body never
+    // runs and the outer transaction commits on its own.
     query.delete_(OP::EQ("name", GOOD_NAME)).perform();
 
+    std::optional<QSqlBuilder::TransactionResult> nested;
+    bool ran = false;
     bool errorCode = query.transact([&]{
         auto ids = query
                 .insert({"_otype", "guid", "name"})
@@ -737,34 +769,23 @@ void builder_test::test_nested_transactions()
         Q_ASSERT(d_ok);
         Q_ASSERT(!query.hasError());
 
-        auto check1 = query.select().where(OP::EQ("name", GOOD_NAME)).perform();
-        Q_ASSERT(!query.hasError());
-        Q_ASSERT(check1.count() == 1);
-
-        bool nestedErrorCode = query.transact([&]{
-            auto ids = query
-                    .insert({"_otype", "guid", "name"})
-                    .values({33, QUuid::createUuid().toString(), GOOD_NAME})
-                    .values({33, QUuid::createUuid().toString(), GOOD_NAME})
-                    .perform();
-            Q_ASSERT(ids.count() == 2);
-            Q_ASSERT(!query.hasError());
-
-            bool d_ok = query.delete_(OP::EQ("_id", ids.first())).perform();
-            Q_ASSERT(d_ok);
-            Q_ASSERT(!query.hasError());
-
-            auto check2 = query.select().where(OP::EQ("name", BAD_NAME)).perform();
-            Q_ASSERT(!query.hasError());
-            Q_ASSERT(check2.isEmpty());
+        nested = query.withTransaction([&]{
+            ran = true;
+            query
+                .insert({"_otype", "guid", "name"})
+                .values({33, QUuid::createUuid().toString(), GOOD_NAME})
+                .perform();
         });
-        Q_ASSERT(nestedErrorCode);
+        Q_ASSERT(!ran);
     });
     Q_ASSERT(errorCode);
+    Q_ASSERT(nested.has_value());
+    Q_ASSERT(nested->status == QSqlBuilder::TransactionStatus::BeginFailed);
+    Q_ASSERT(nested->error.isValid());
 
     auto check1 = query.select().where(OP::EQ("name", GOOD_NAME)).perform();
     Q_ASSERT(!query.hasError());
-    Q_ASSERT(check1.count() == 2);
+    Q_ASSERT(check1.count() == 1);
 }
 
 void builder_test::test_column_getter()

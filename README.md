@@ -85,8 +85,9 @@ Logging is essentially useful to check the generated SQL for better understandin
 `CompiledQuery` with `sql()` and ordered `bindings()`, or a `CompileError`
 with a message. The same compiler supplies the statement that `perform()`
 prepares and executes. Execution keeps the legacy return types and reports
-compilation and driver errors through `Query::lastError()`. With logging
-enabled, generated CRUD logs the SQL template with placeholders.
+compilation and driver errors through `Query::lastError()`; UPDATE and DELETE
+additionally return the affected-row count or the error from `execute()`.
+With logging enabled, generated CRUD logs the SQL template with placeholders.
 
 Construct a builder directly to inspect its SQL before registering a database:
 
@@ -163,7 +164,20 @@ NOTE: the WHERE part is implemented cpp-style, it generates lots of braces, but 
 const auto query = Query("my_table"); // yeah, you can have a variable
 bool ok = query.delete_(OP::IN("id", {11, 22, 33})).perform();
 ```
-Pretty simple, result means "affected rows > 0";
+Pretty simple, result means "affected rows > 0". The clause is mandatory:
+deleting every row takes an explicit one, for example
+`query.delete_(OP::Clause::trustedSql("1 = 1"))`.
+
+`execute()` returns the outcome instead of the `bool`: the affected-row
+count, zero included, or the error.
+
+```cpp
+const auto result = query.delete_(OP::EQ("id", 11)).execute();
+if (!result)
+    qWarning() << result.error.text();   // compile, connection, prepare or execution failure
+else if (result.rowsAffected == 0)
+    qInfo() << "no such row";            // executed fine, nothing matched
+```
  
 ### Update
 
@@ -173,9 +187,18 @@ bool ok = query
             .where(OP::LE("id", 100500))
             .perform();
 ```
-Same as DELETE, result means "affected rows > 0";
-An empty UPDATE value map fails compilation. An UPDATE with values and no
-`where()` still targets all rows.
+Same as DELETE, result means "affected rows > 0", and `execute()` reports
+zero rows apart from errors. An empty UPDATE value map fails compilation.
+An UPDATE without `where()` rewrites the whole table, so it fails compilation
+too until `allRows()` allows exactly that:
+
+```cpp
+bool ok = query.update({{"descr", "OLOLOLO"}}).allRows().perform();
+```
+
+Migration: an `update()` call without `where()` that used to rewrite every
+row now fails with a statement error; add `allRows()` where the whole table
+is the target and `where()` everywhere else.
 
 ### Insert
 
@@ -254,10 +277,23 @@ Q_ASSERT(!query.hasError());
 Q_ASSERT(check2.isEmpty()); 
 ```
 
-You can even write a *nested* transaction, but the behaviour would much depend on the database engine. Once again, it would be similar to the one of QSqlDatabase.
-On PostgreSQL, for example, you'll get a warning, but the code would not fail.
+`transact()` reports plain success/failure; it is the compatibility form of
+`withTransaction()`, which says how the transaction ended:
 
-Note that the returned success/failure indicated transaction's success/failure. Qt's logic differs a bit, but I cannot imagine how would anyone handle the failure of rollback operation.
+```cpp
+const auto result = query.withTransaction([&]{ /* the same body as above */ });
+
+if (!result)
+    qWarning() << result.error.text();          // the first operation that failed
+// result.status: Committed, RolledBack, BeginFailed, CommitFailed or RollbackFailed
+```
+
+- Every operation that fails on the connection during the call decides the outcome, whether or not later operations succeed: the first failure is `error()`, rolls the transaction back and is recorded as `lastError()` as well. Compilation, connection, prepare and execution failures all count, also before any SQL reaches the driver.
+- Every `Query` on the connection takes part, and so does a builder retained from a temporary `Query`: they share the database transaction although their `lastError()`s are separate. Operations on other connections, a `QSqlQuery` driven by the caller and a transaction begun outside the library with `QSqlDatabase::transaction()` are not seen.
+- `BeginFailed`: nothing ran, because the connection cannot be used, `BEGIN` failed or the call is nested. Nested transactions are refused on every database: the inner body never runs and the outer transaction goes on, whereas PostgreSQL alone would let the inner commit commit the outer transaction as well. A transaction on another connection inside the body is separate.
+- `CommitFailed`: `error()` is the `COMMIT` failure, a `ROLLBACK` is attempted and `rollbackError()` is set when that failed too. `RollbackFailed`: `error()` is the failed operation, `rollbackError()` the failed `ROLLBACK`; the connection may still be in a transaction.
+- An exception thrown by the body is rethrown after the rollback. A `ROLLBACK` that fails on the way is recorded as `lastError()` and warned about.
+- An error recorded before the transaction does not affect it.
 
 ### Select with JOINs
 

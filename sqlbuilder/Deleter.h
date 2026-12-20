@@ -3,6 +3,7 @@
 #include <memory>
 #include <QString>
 
+#include "ExecutionResult.h"
 #include "Where.h"
 QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
@@ -11,7 +12,8 @@ struct QueryContext;
  * \brief The Deleter class
  * is a DELETE SQL query generator. Supports WHERE clauses,
  * should *never* be used as lvalue or constructed manually.
- * Don't clean tables with it, it is possible, but not efficient.
+ * The clause is mandatory: deleting every row takes an explicit
+ * one, such as OP::Clause::trustedSql("1 = 1").
  */
 class Deleter
 {
@@ -38,6 +40,12 @@ public:
      * \return          -- success/failure of the query (affected rows > 0)
      */
     bool perform() &&;
+
+    /*!
+     * \brief execute   -- executes the generated query
+     * \return          -- the affected-row count, zero included, or the error
+     */
+    QSqlBuilder::ExecutionResult execute() &&;
 
 private:
     struct DeleterPrivate;
