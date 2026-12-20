@@ -96,6 +96,7 @@ private slots:
     void test_connection_thread_affinity();
     void test_foreign_thread_execution_rejected();
     void test_connection_without_owning_thread_rejected();
+    void test_transaction_survives_query_reassignment();
 
 private:
     bool exec(const QString& sql);
@@ -1410,6 +1411,80 @@ void sqlbuilder_unit_test::test_connection_without_owning_thread_rejected()
     orphan = QSqlDatabase();
     QSqlDatabase::removeDatabase(name);
     QVERIFY(!QSqlDatabase::contains(name));
+}
+
+void sqlbuilder_unit_test::test_transaction_survives_query_reassignment()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    // two independent connections to the same file: the second one must not
+    // see the first one's uncommitted rows
+    QVERIFY(!addConnection(QStringLiteral("trx_db_a"), databaseFile()).isEmpty());
+    QVERIFY(!addConnection(QStringLiteral("trx_db_b"), databaseFile()).isEmpty());
+
+    const auto committedRows = [](const QString& connection, const QString& name)
+    {
+        const Query counter(QSqlDatabase::database(connection, false), TARGET_TABLE);
+        return counter.select({QStringLiteral("_id")}).where(OP::EQ(QStringLiteral("name"), name)).perform().count();
+    };
+
+    {
+        const QSqlDatabase dbA = QSqlDatabase::database(QStringLiteral("trx_db_a"), false);
+        const QSqlDatabase dbB = QSqlDatabase::database(QStringLiteral("trx_db_b"), false);
+
+        // commit: inside the callback the Query is re-pointed at another
+        // connection, so nothing but the transaction itself holds the first
+        // context any more
+        Query query(dbA, TARGET_TABLE);
+        const bool committed = query.transact([&]{
+            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                            "(62, 'GUID_REASSIGNED', 'TRX_REASSIGNED_COMMIT')"));
+            QVERIFY(!query.hasError());
+
+            query = Query(dbB, SECOND_TABLE);
+        });
+        QVERIFY(committed);
+        QCOMPARE(query.tableName(), SECOND_TABLE);
+        QCOMPARE(committedRows(QStringLiteral("trx_db_a"), QStringLiteral("TRX_REASSIGNED_COMMIT")), 1);
+        QCOMPARE(committedRows(QStringLiteral("trx_db_b"), QStringLiteral("TRX_REASSIGNED_COMMIT")), 1);
+
+        // rollback: a failure recorded on the first connection must still count
+        // after the Query has moved on to the second one
+        query = Query(dbA, TARGET_TABLE);
+        const bool rolledBack = query.transact([&]{
+            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                            "(63, 'GUID_REASSIGNED', 'TRX_REASSIGNED_ROLLBACK')"));
+            QVERIFY(!query.hasError());
+
+            // NOT NULL violation on the same connection
+            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                            "(64, NULL, 'TRX_REASSIGNED_ROLLBACK')"));
+            QVERIFY(query.hasError());
+
+            query = Query(dbB, SECOND_TABLE);
+        });
+        QVERIFY(!rolledBack);
+        QCOMPARE(committedRows(QStringLiteral("trx_db_a"), QStringLiteral("TRX_REASSIGNED_ROLLBACK")), 0);
+
+        // moved-from: the Query is emptied inside the callback and the context
+        // is released right there; nothing may throw and the transaction must
+        // still be finalized on the original connection
+        query = Query(dbA, TARGET_TABLE);
+        const bool finalized = query.transact([&]{
+            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+                                            "(65, 'GUID_REASSIGNED', 'TRX_REASSIGNED_MOVED')"));
+            QVERIFY(!query.hasError());
+
+            Query sink(std::move(query));
+            Q_UNUSED(sink)
+        });
+        QVERIFY(finalized);
+        QVERIFY_EXCEPTION_THROWN(query.tableName(), std::logic_error);
+        QCOMPARE(committedRows(QStringLiteral("trx_db_a"), QStringLiteral("TRX_REASSIGNED_MOVED")), 1);
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("trx_db_a"));
+    QSqlDatabase::removeDatabase(QStringLiteral("trx_db_b"));
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)

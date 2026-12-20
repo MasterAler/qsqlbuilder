@@ -260,30 +260,35 @@ Updater Query::update(const QVariantMap& updateValues) const
 
 bool Query::transact(std::function<void()>&& operations)
 {
-    QueryContext& context = *contextOf(this);
+    // Kept alive across the callback: on this very thread it may move or
+    // reassign this Query, dropping the last reference to the context whose
+    // transaction still has to be finalized here.
+    const std::shared_ptr<QueryContext> context = contextOf(this);
 
     // only the connection check is added here; error tracking inside the
     // transaction keeps its legacy behavior
-    const QSqlError connectionError = context.connectionError();
+    const QSqlError connectionError = context->connectionError();
     if (connectionError.isValid())
     {
-        context.m_lastError = connectionError;
+        context->m_lastError = connectionError;
         return false;
     }
 
     bool result;
 
-    if (context.m_DB.transaction())
+    if (context->m_DB.transaction())
     {
         std::move(operations)();
 
-        if (hasError())
+        // the error is read from the context the transaction started on, not
+        // through this Query, which may no longer refer to it
+        if (context->m_lastError.isValid())
         {
-            context.m_DB.rollback();
+            context->m_DB.rollback();
             result = false;
         }
         else
-            result = context.m_DB.commit();
+            result = context->m_DB.commit();
     }
     else
         return false;

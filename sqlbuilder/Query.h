@@ -118,7 +118,10 @@ public:
 
     /*!
      * \brief transact      -- executes the given commands in a trancation
-     * \param operations    -- some callable, containing queries' execution
+     * \param operations    -- some callable, containing queries' execution. It may move or
+     *                         reassign this very Query on the same thread: the transaction is
+     *                         committed or rolled back on the connection it started on, and the
+     *                         errors that decide it are read from that context
      * \return              -- success/failure of the transaction, false with a recorded
      *                         connection error if the connection cannot be used
      */
