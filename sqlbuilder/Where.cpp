@@ -39,40 +39,55 @@ QString Clause::escapeValue(const QVariant& value)
 
     QString result;
 
-    switch(value.type())
+    // QVariant::isNull() used to delegate to the wrapped type's isNull()
+    // (null QString, invalid QDate, ...) until Qt 6; the explicit checks
+    // below keep identical SQL on Qt 5 and Qt 6.
+
+    // userType() + QMetaType:: labels instead of the removed-in-Qt6
+    // QVariant::type() / QVariant::Type: same numeric values on Qt 5 and 6.
+    switch(value.userType())
     {
-    case QVariant::Int:
-    case QVariant::UInt:
+    case QMetaType::Int:
+    case QMetaType::UInt:
         result = value.toString();
         break;
 
-    case QVariant::Date:
-        result = value.toDate().isValid()
-                        ? value.toDate().toString(Qt::ISODate)
-                        : NULL_STR;
+    case QMetaType::QDate:
+        if (!value.toDate().isValid())
+            return NULL_STR;
+        result = value.toDate().toString(Qt::ISODate);
         break;
-    case QVariant::Time:
-        result = value.toTime().isValid()
-                        ? value.toTime().toString(Qt::ISODate)
-                        : NULL_STR;
+    case QMetaType::QTime:
+        if (!value.toTime().isValid())
+            return NULL_STR;
+        result = value.toTime().toString(Qt::ISODate);
         break;
-    case QVariant::DateTime:
-        result = value.toDateTime().isValid()
-                        ? value.toDateTime().toString(Qt::ISODate)
-                        : NULL_STR;
+    case QMetaType::QDateTime:
+        if (!value.toDateTime().isValid())
+            return NULL_STR;
+        result = value.toDateTime().toString(Qt::ISODate);
         break;
 
-    case QVariant::String:
-    case QVariant::Char:
+    case QMetaType::QChar:
+        if (value.toChar().isNull())
+            return NULL_STR;
+        result = value.toString().trimmed().replace('\'', "''");
+        break;
+    case QMetaType::QString:
+        if (value.toString().isNull())
+            return NULL_STR;
         result = value.toString().trimmed().replace('\'', "''");
         break;
 
-    case QVariant::Bool:
+    case QMetaType::Bool:
         result = QString::number(value.toBool());
         break;
 
-    case QVariant::ByteArray:
+    case QMetaType::QByteArray:
     {
+        if (value.toByteArray().isNull())
+            return NULL_STR;
+
         static const char hexchars[] = "0123456789abcdef";
         QString res;
         QByteArray ba = value.toByteArray();

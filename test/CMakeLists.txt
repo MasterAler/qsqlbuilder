@@ -1,0 +1,38 @@
+if(QSQLBUILDER_BUILD_TESTS)
+    # Unit tests: no external database and no network access required.
+    # Pure SQL composition tests plus builder flows against a disposable
+    # SQLite database file created in a temporary directory at runtime.
+    add_executable(tst_sqlbuilder_unit tst_unit.cpp)
+
+    target_link_libraries(tst_sqlbuilder_unit PRIVATE
+        QSqlBuilder::QSqlBuilder
+        Qt${QT_VERSION_MAJOR}::Test)
+
+    set_target_properties(tst_sqlbuilder_unit PROPERTIES
+        AUTOMOC ON)
+
+    add_test(NAME unit COMMAND tst_sqlbuilder_unit)
+endif()
+
+if(QSQLBUILDER_BUILD_INTEGRATION_TESTS)
+    # Opt-in integration tests: the legacy QtTest suite against a real
+    # PostgreSQL database. Never built by default. At runtime the suite is
+    # fail-closed: it requires QSQLBUILDER_TEST_PG* environment variables
+    # pointing at a dedicated, fresh disposable database (named qsqlbuilder*),
+    # verifies both its setup connection and the library's connection reach
+    # the same server and database, refuses to reuse pre-existing tables,
+    # creates and drops its own tables, and fails on any setup problem.
+    # See README.md.
+    add_executable(tst_sqlbuilder_integration tst_builder_test.cpp)
+
+    target_link_libraries(tst_sqlbuilder_integration PRIVATE
+        QSqlBuilder::QSqlBuilder
+        Qt${QT_VERSION_MAJOR}::Test)
+
+    set_target_properties(tst_sqlbuilder_integration PROPERTIES
+        AUTOMOC ON)
+
+    target_compile_definitions(tst_sqlbuilder_integration PRIVATE QT_FORCE_ASSERTS)
+
+    add_test(NAME integration COMMAND tst_sqlbuilder_integration)
+endif()

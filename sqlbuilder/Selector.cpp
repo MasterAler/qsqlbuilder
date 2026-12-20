@@ -39,12 +39,18 @@ struct Selector::SelectorPrivate
     QList<JoinPart>     m_joinParts;
 
     // This should resolve disambiduation in column names
+    // (QSet::fromList is gone since Qt 6)
     void resolveColumnDisambiguation()
     {
-        QSet<QString> thisColumnSet  = QSet<QString>::fromList(m_query->columnNames());
+        QSet<QString> thisColumnSet;
+        for (const QString& name : m_query->columnNames())
+            thisColumnSet.insert(name);
+
         for (const auto& part: m_joinParts)
         {
-            QSet<QString> otherColumnSet = QSet<QString>::fromList(m_query->tableColumnNames(part.m_joinTable));
+            QSet<QString> otherColumnSet;
+            for (const QString& name : m_query->tableColumnNames(part.m_joinTable))
+                otherColumnSet.insert(name);
             otherColumnSet.intersect(thisColumnSet);
 
             for(int i = 0; i < m_fields.count(); ++i)

@@ -8,7 +8,7 @@
 
 ## Project rules
 - Preserve the small fluent Qt/C++ query builder. No ORM, mandatory table/entity registration, code generation, full SQL parser, new large dependencies, or unrequested rewrite.
-- Prefer C++17 and compatibility with Qt 5.15 and Qt 6. Keep existing qmake project until a reviewed migration decision. Use Qt Core/Sql and idiomatic C++.
+- Prefer C++17 and compatibility with Qt 5.15 and Qt 6; CMake is the only supported build system. Use Qt Core/Sql and idiomatic C++.
 - Intended database targets: PostgreSQL, SQLite, Microsoft SQL Server/QODBC. MySQL is outside mandatory scope. Do not claim compatibility that has not been tested.
 - Separate values (QVariant bindings), identifiers (structured, dialect-appropriate quoting) and explicitly trusted raw SQL. Never interpolate ordinary data values into SQL or repair final SQL using global string replacement. Do not log bound data or credentials by default.
 - Respect QSqlDatabase connection ownership and thread affinity; never close/remove a borrowed connection. Avoid global state and accidental cross-thread connections.

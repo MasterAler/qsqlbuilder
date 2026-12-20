@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  unit:
+    name: unit-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Qt 6.7.2 has a GCC>=12 ODR bug (multiple definition of
+          # QtPrivate::IsFloatType_v<_Float16>, fixed in 6.7.3), so Linux
+          # uses 6.7.3; local Windows verification is on 6.7.2 (MSVC is
+          # unaffected)
+          - name: ubuntu-qt6.7
+            os: ubuntu-latest
+            qt-version: '6.7.3'
+          - name: ubuntu-qt5.15
+            os: ubuntu-latest
+            qt-version: '5.15.2'
+          - name: windows-qt6.7
+            os: windows-latest
+            qt-version: '6.7.2'
+            qt-arch: win64_msvc2019_64
+            cmake-args: -A x64
+          - name: windows-qt5.15
+            os: windows-latest
+            qt-version: '5.15.2'
+            qt-arch: win64_msvc2019_64
+            cmake-args: -A x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt-version }}
+          arch: ${{ matrix.qt-arch }}
+          cache: true
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake-args }}
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  # Opt-in integration suite: the legacy QtTest suite against a dedicated,
+  # disposable PostgreSQL database in a service container. The suite creates
+  # and drops its own tables there.
+  integration:
+    name: integration-ubuntu-qt6.7-postgresql
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      QSQLBUILDER_TEST_PGHOST: 127.0.0.1
+      QSQLBUILDER_TEST_PGPORT: 5433
+      QSQLBUILDER_TEST_PGDB: qsqlbuilder_it
+      QSQLBUILDER_TEST_PGUSER: postgres
+      QSQLBUILDER_TEST_PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.3'
+          cache: true
+
+      - name: Create dedicated disposable test database
+        run: |
+          PGPASSWORD=postgres psql -h 127.0.0.1 -p 5433 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE qsqlbuilder_it;"
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQSQLBUILDER_BUILD_INTEGRATION_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure --verbose
