@@ -22,11 +22,9 @@
 4. Unit tests should validate compiled SQL plus ordered typed bindings without a live external DB. Integration tests use only disposable or explicitly dedicated test databases; do not run the legacy hard-coded DB tests against real databases, use production credentials, modify unrelated DBs, or silently start destructive setup.
 5. Explain public API changes, error paths, dialect limitations and decisions in PR. Link the issue; keep ROADMAP/architecture consistent if a decision changes. Do not close external issue #1 before genuine SQL Server verification.
 
-## Agent tiers (recommendations)
-- Codex: lifetime/ownership, prepared-query core, transactions, API design, tricky JOIN/expression changes and review.
-- GLM: build/CI, bounded feature work, design spikes, dialect implementation with review; request Codex review for correctness-sensitive changes.
-- Qwen + review: small mechanical fixes after decisions, data-driven tests such as #15, isolated documentation and examples #16, individual simple operators after #14 is split. Supply precise scope, existing patterns and acceptance tests. Do not let a small task expand into an architectural rewrite.
-- A stronger model can review low-cost agent output; model choice never replaces tests. If unsure, report blockers rather than inventing API or behavior.
+## Review priorities
+- Independently review correctness-sensitive changes to ownership, prepared queries, transactions, expression semantics and dialect behavior.
+- Keep small fixes, focused tests and documentation changes narrowly scoped. Report blockers rather than inventing API or behavior.
 
 ## Before marking work complete
 - Acceptance criteria evaluated; tests and limitations reported.

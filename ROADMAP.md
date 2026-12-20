@@ -28,10 +28,10 @@ Candidate releases: 0.2 (safe core), 0.3 (modern DSL/build), 0.4 (dialect covera
 
 ## How to start
 
-1. #3 first (GLM/Codex); narrowly fix the build and make tests safe.
-2. #4 and #5 next (Codex). Coordinate or sequence them because both touch Query; do not make competing changes to the same files.
-3. #6, then #7 and #8 (Codex). #15 is a good test-only task for Qwen after #6 lands.
-4. #9, #12 and #13 after their dependencies. #10/#11 are design spikes, not implementation mandates. #16 is suitable for Qwen with review once the API is stable.
+1. #3 first; narrowly fix the build and make tests safe.
+2. #4 and #5 next. Coordinate or sequence them because both touch Query; do not make competing changes to the same files.
+3. #6, then #7 and #8. #15 adds focused regression tests after #6 lands.
+4. #9, #12 and #13 after their dependencies. #10/#11 are design spikes, not implementation mandates. #16 updates documentation and examples once the API is stable.
 
 The existing [binary insert report #1](https://github.com/MasterAler/qsqlbuilder/issues/1) must not be closed merely because parameterized insertion works on SQLite or PostgreSQL.
 
