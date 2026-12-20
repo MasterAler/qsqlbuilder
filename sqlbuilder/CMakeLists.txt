@@ -1,7 +1,7 @@
 # QSqlBuilder library.
 #
-# Exposes the namespaced CMake target QSqlBuilder::QSqlBuilder.
-# Mirrors sqlbuilder.pro: a static library linked against Qt Core and Qt Sql.
+# Exposes the namespaced CMake target QSqlBuilder::QSqlBuilder:
+# a static library linked against Qt Core and Qt Sql.
 
 add_library(QSqlBuilder STATIC
     Config.cpp
@@ -34,5 +34,5 @@ target_compile_features(QSqlBuilder PUBLIC cxx_std_17)
 set_target_properties(QSqlBuilder PROPERTIES
     AUTOMOC ON)
 
-# Matches DEFINES in sqlbuilder.pro (private to the library build there as well).
+# Compile-time behavior flag, kept private to the library build.
 target_compile_definitions(QSqlBuilder PRIVATE QT_USE_QSTRINGBUILDER)

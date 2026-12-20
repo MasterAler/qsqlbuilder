@@ -12,7 +12,7 @@ Initial supported targets after verification: Qt 5.15 / Qt 6, C++17, PostgreSQL,
 
 | Stage | Issues | Exit criteria |
 |---|---|---|
-| Baseline | #3 | Reproducible CMake/CTest build; isolated tests and CI; legacy qmake retained initially. |
+| Baseline | #3 | Reproducible CMake/CTest build; isolated tests and CI. |
 | Safe query core | #4, #5, #6, #7 | Explicit database ownership; compiled SQL + typed bindings; prepared CRUD; safe transaction outcomes and explicit full-table writes. |
 | Modern DSL | #8, #9 | Structured identifiers, aliases, reusable expressions and arbitrary ON clauses without editing already-generated SQL. |
 | Dialect support | #12, #13 | Verified PostgreSQL, SQLite, SQL Server/QODBC CRUD/transactions and capability matrix; no silent integer-only insert results. SQL Server binary report #1 verified on actual driver. |

@@ -213,9 +213,7 @@ There possible exist some other hacky ways to use the builder, I just did my bes
 
 ## Building
 
-Two build systems are available.
-
-### CMake (primary)
+CMake is the only supported build system.
 
 Requires CMake >= 3.16, a C++17 compiler and Qt 5.15 or Qt 6 with the Core, Sql and Test modules.
 
@@ -225,23 +223,12 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The CMake build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static library, like the qmake project). Configuration options:
+The build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static library). Configuration options:
 
 - `QSQLBUILDER_BUILD_TESTS` (default `ON`) — build the unit test target.
 - `QSQLBUILDER_BUILD_INTEGRATION_TESTS` (default `OFF`) — additionally build the opt-in integration test target.
 
 Verified locally with Qt 5.15.2 and Qt 6.7.2 (MSVC 2019/2022, x64); CI covers the same versions on Linux and Windows (Linux uses Qt 6.7.3: Qt 6.7.2 headers have a GCC >= 12 link bug, see [QTBUG](https://github.com/qt/qtbase/commit/87d8e55dbac41894a12b2cd71ffd796246cae16b), MSVC builds are unaffected).
-
-### qmake (legacy)
-
-The original project files are kept as they were:
-
-```sh
-qmake qsqlbuilder.pro
-make            # or jom/nmake on Windows
-```
-
-The qmake project still compiles the library and the legacy test executable unchanged.
 
 ## Tests
 
@@ -265,7 +252,7 @@ Without the required variables the suite skips itself. Before running anything i
 
 ## Requirements
 
-- C++17 (CMake build); the library sources themselves stay C++11-compatible for the legacy qmake project.
+- C++17.
 - Qt 5.15 or Qt 6 (Core, Sql; Test for the tests). Verified with Qt 5.15.2 and Qt 6.7.2.
 - The library has been functionally tested on PostgreSQL (integration suite) and SQLite (unit suite); other Qt SQL drivers are not covered by tests yet.
 
