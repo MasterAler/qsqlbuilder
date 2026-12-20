@@ -39,7 +39,10 @@ QT_FORWARD_DECLARE_CLASS(Updater)
  * Generators keep the execution context alive, not the Query object: a builder stored
  * from a temporary Query stays valid. A Query is move-only; a moved-from Query may
  * only be destroyed or assigned to, anything else throws std::logic_error.
- * A Query, like its connection, belongs to the thread it was created in.
+ * A Query, like its connection, belongs to the thread it was created in, and every
+ * operation from another thread fails with a connection error. Use it there and, for
+ * the Config form, destroy it (and the builders created from it) there as well: the
+ * owned connection is closed and removed by the thread that releases the last reference.
  */
 class Query
 {
@@ -52,7 +55,8 @@ public:
      * \param tableName -- name of the table to be used in the current set of queries
      * \param pkey      -- primary key name, in case Qt will not be able to determine it
      * \throws std::invalid_argument if db is invalid or not open
-     * \throws std::runtime_error if db belongs to another thread
+     * \throws std::runtime_error if the driver of db belongs to another thread
+     *                     or its thread is already gone
      */
     Query(const QSqlDatabase& db, const QString& tableName = QString(), const QString& pkey = QString());
 
@@ -124,12 +128,18 @@ public:
     /*!
      * \brief performSQL -- performs *raw* SQL, because not all use-cases can be covered
      *  in the current library implementation in principle. Also used internally by the generators.
-     *  Returns an inactive query and records a connection error when the connection
-     *  is invalid, closed or belongs to another thread.
+     *  Only a named Query performs raw SQL: the returned QSqlQuery is bound to the
+     *  connection and keeps neither this Query nor a Config-owned connection alive,
+     *  so it must not outlive them. A temporary Query is refused at compile time
+     *  (MSVC does not enforce the lvalue qualifier on its own, hence the deleted overload).
+     *  When the connection is invalid, closed or belongs to another thread, returns
+     *  a query detached from every connection (a later exec() on it is refused)
+     *  and records a connection error.
      * \param sql        -- string with SQL query to be executed
      * \return           -- Qt's query object with the state of the query
      */
-    QSqlQuery performSQL(const QString& sql) const;
+    QSqlQuery performSQL(const QString& sql) const &;
+    QSqlQuery performSQL(const QString& sql) const && = delete;
 
     /*!
      * \brief lastError -- wrapper method for obtaining last error of the last query

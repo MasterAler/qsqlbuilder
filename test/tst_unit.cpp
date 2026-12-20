@@ -94,6 +94,8 @@ private slots:
     void test_removed_connection_never_falls_back();
     void test_config_query_owns_its_connection();
     void test_connection_thread_affinity();
+    void test_foreign_thread_execution_rejected();
+    void test_connection_without_owning_thread_rejected();
 
 private:
     bool exec(const QString& sql);
@@ -1085,7 +1087,10 @@ void sqlbuilder_unit_test::test_connection_closed_under_query()
         // predictably. QSqlQuery::exec() alone would only warn here and set no lastError()
         db.close();
 
-        QVERIFY(!query.performSQL(QStringLiteral("SELECT 1")).isActive());
+        const QSqlQuery raw = query.performSQL(QStringLiteral("SELECT 1"));
+        QVERIFY(!raw.isActive());
+        // detached from the closed connection as well, not merely inactive
+        QVERIFY(raw.driver() != db.driver());
         QVERIFY(query.hasError());
         QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
 
@@ -1143,9 +1148,21 @@ void sqlbuilder_unit_test::test_removed_connection_never_falls_back()
         // invalidates every handle to the connection
         QSqlDatabase::removeDatabase(QStringLiteral("removed_db"));
 
-        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO witness VALUES (1)")).isActive());
+        // the original statement is not executed anywhere...
+        QSqlQuery failed = query.performSQL(QStringLiteral("INSERT INTO witness VALUES (1)"));
+        QVERIFY(!failed.isActive());
         QVERIFY(query.hasError());
         QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
+
+        // ...and the returned object is kept around to prove it is detached
+        // rather than attached to some other connection: Qt's default
+        // construction would attach it to the default one, and a later
+        // statement through it would run there
+        QVERIFY(failed.driver() != QSqlDatabase::database().driver());
+        QVERIFY(!failed.exec(QStringLiteral("INSERT INTO witness VALUES (2)"))); // Qt warns "database not open"
+        QVERIFY(!failed.prepare(QStringLiteral("INSERT INTO witness VALUES (3)")));
+        QVERIFY(!failed.exec());
+
         QVERIFY(!query.transact([]{}));
         QVERIFY(query.hasError());
 
@@ -1292,6 +1309,107 @@ void sqlbuilder_unit_test::test_connection_thread_affinity()
     QVERIFY2(results[1], "second worker thread failed");
     QVERIFY(!QSqlDatabase::contains(QStringLiteral("worker_db_0")));
     QVERIFY(!QSqlDatabase::contains(QStringLiteral("worker_db_1")));
+}
+
+void sqlbuilder_unit_test::test_foreign_thread_execution_rejected()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(!addConnection(QStringLiteral("foreign_db"), databaseFile()).isEmpty());
+
+    {
+        const QSqlDatabase db = QSqlDatabase::database(QStringLiteral("foreign_db"), false);
+        Query borrowed(db, TARGET_TABLE);
+        Query owned(TARGET_TABLE);
+
+        // the thread is checked at execution time as well: a Query that ended
+        // up in another thread reports a connection error for every operation,
+        // whichever way its connection is owned, instead of touching the driver
+        int refused = 0;
+        std::thread other([&]{
+            const auto countRefusal = [&refused](const Query& query)
+            {
+                refused += query.hasError() && query.lastError().type() == QSqlError::ConnectionError;
+            };
+
+            borrowed.performSQL(QStringLiteral("SELECT 1"));
+            countRefusal(borrowed);
+
+            borrowed.select({QStringLiteral("_id")}).limit(1).perform();
+            countRefusal(borrowed);
+
+            borrowed.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+                .values({1, QStringLiteral("FOREIGN"), QStringLiteral("FOREIGN")})
+                .perform();
+            countRefusal(borrowed);
+
+            borrowed.update({{QStringLiteral("descr"), QStringLiteral("FOREIGN")}})
+                .where(OP::EQ(QStringLiteral("_id"), 1))
+                .perform();
+            countRefusal(borrowed);
+
+            borrowed.delete_(OP::EQ(QStringLiteral("_id"), 1)).perform();
+            countRefusal(borrowed);
+
+            borrowed.transact([]{});
+            countRefusal(borrowed);
+
+            owned.performSQL(QStringLiteral("SELECT 1"));
+            countRefusal(owned);
+
+            owned.transact([]{});
+            countRefusal(owned);
+        });
+        other.join();
+
+        QCOMPARE(refused, 8);
+
+        // nothing was executed through either connection...
+        const auto rows = borrowed.select({QStringLiteral("descr")})
+                              .where(OP::EQ(QStringLiteral("_id"), 1))
+                              .perform();
+        QVERIFY2(!borrowed.hasError(), qPrintable(borrowed.lastError().text()));
+        QCOMPARE(rows.count(), 1);
+        QVERIFY(rows.first().toMap()[QStringLiteral("descr")].toString().isEmpty());
+
+        // ...and in their own thread both keep working
+        QVERIFY(borrowed.performSQL(QStringLiteral("SELECT 1")).isActive());
+        QVERIFY(owned.performSQL(QStringLiteral("SELECT 1")).isActive());
+        QVERIFY(!owned.hasError());
+    }
+
+    QSqlDatabase::removeDatabase(QStringLiteral("foreign_db"));
+}
+
+void sqlbuilder_unit_test::test_connection_without_owning_thread_rejected()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    // a connection whose owning thread has finished: the driver object is
+    // still alive, but it has no thread left and must not be used from any
+    const QString name = QStringLiteral("orphan_db");
+    QSqlDatabase orphan;
+    bool opened = false;
+    {
+        std::thread creator([&]{
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+            db.setDatabaseName(QStringLiteral(":memory:"));
+            opened = db.open();
+            orphan = db;
+        });
+        creator.join();
+    }
+    QVERIFY(opened);
+    QVERIFY(orphan.isValid());
+
+    // refused before the driver is asked anything, as "no owning thread" is
+    // not the same as "any thread"
+    QVERIFY_EXCEPTION_THROWN(Query(orphan, TARGET_TABLE), std::runtime_error);
+
+    // the owner thread is gone; the test disposes of the connection itself
+    orphan = QSqlDatabase();
+    QSqlDatabase::removeDatabase(name);
+    QVERIFY(!QSqlDatabase::contains(name));
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)

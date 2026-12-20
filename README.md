@@ -48,7 +48,7 @@ QSqlDatabase::removeDatabase("my_connection");   // the owner disposes of the co
 ```
 
 - The connection must be valid, open and belong to the calling thread when `Query` is constructed, otherwise `std::invalid_argument` or `std::runtime_error` is thrown.
-- If the owner closes or removes the connection later, every operation fails predictably: an inactive `QSqlQuery`, an empty result or `false`, plus a `QSqlError::ConnectionError` in `lastError()`. Nothing is ever executed on another connection (left to itself, `QSqlQuery` falls back to the application's default connection when given an invalid handle). There is no automatic reconnect: reopen the connection and the same `Query` keeps working.
+- If the owner closes or removes the connection later, every operation fails predictably: a `QSqlQuery` detached from every connection, an empty result or `false`, plus a `QSqlError::ConnectionError` in `lastError()`. Nothing is ever executed on another connection: left to itself, `QSqlQuery` falls back to the application's default connection when given an invalid handle, and a statement attempted later through such a returned object is refused as well. There is no automatic reconnect: reopen the connection and the same `Query` keeps working.
 - Builders keep a shared reference to the `Query`'s execution context, not to the `Query` object, so a builder stored from a temporary `Query` stays valid:
 
 ```cpp
@@ -58,6 +58,7 @@ auto rows = std::move(pending).perform();   // fine, the temporary Query is long
 
 Errors are recorded in that context and read through `lastError()` of a living `Query`, so keep the `Query` in a variable when you need the details.
 - `Query` is move-only. A moved-from `Query` may only be destroyed or assigned to; any other call throws `std::logic_error`.
+- Threads: a `Query` belongs to the thread it was created in; used from another thread, every operation fails with a connection error. A `Query` created from `Config` must also be destroyed in that thread, and so must the builders created from it: its connection is closed and removed by the thread that releases the last reference. A `Query` over a borrowed connection can be destroyed anywhere.
 
 ### Legacy: `Config`
 
@@ -73,7 +74,7 @@ This deliberately differs from the behavior before issue #4, when all `Query` ob
 
 - a `transact()` covers only the `Query` it is called on; two `Query` objects no longer share a connection or a transaction;
 - each `Query` costs one connection open, so prefer the borrowed form above;
-- `QSqlQuery` objects returned by `performSQL()` must be consumed before the owning `Query` is destroyed (Qt's own rule for `removeDatabase()`); a borrowed connection has no such restriction;
+- `QSqlQuery` objects returned by `performSQL()` must be consumed before the owning `Query` is destroyed (Qt's own rule for `removeDatabase()`): the result is bound to the connection and keeps neither the `Query` nor its connection alive, which is why `performSQL()` is refused on a temporary `Query` at compile time. A borrowed connection has no such restriction;
 - `Config` is global unsynchronized state: configure it once, before creating queries from several threads.
 
 Logging is essentially useful to check the generated SQL for better understanding the concept, it's likely that examples do not cover all the caveats. The examples below use the short `Query("my_table")` form for brevity.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <QString>
 #include <QStringList>
@@ -21,7 +22,10 @@ QT_FORWARD_DECLARE_CLASS(QSqlQuery)
  *               when the last reference to the context goes away;
  * - borrowed(): the caller's connection, which is never opened, closed or
  *               removed here.
- * Like a QSqlDatabase connection, a context is used from one thread only.
+ * Like a QSqlDatabase connection, a context is used from one thread only, the
+ * one that created it. A context owning a connection must also be destroyed
+ * there (the connection is closed and removed by its destructor); a borrowed
+ * one is inert and may be destroyed in any thread.
  */
 struct QueryContext
 {
@@ -37,18 +41,22 @@ struct QueryContext
     static std::shared_ptr<QueryContext> owned(const QString& tableName, const QString& pkey);
 
     /*!
-     * \brief borrowed  -- uses the caller's open connection without taking ownership
+     * \brief borrowed  -- uses the caller's open connection without taking ownership.
+     *                     Checks validity, then the driver's thread, then the open state:
+     *                     driver methods are virtual and only called on a driver that
+     *                     lives in the calling thread
      * \throws std::invalid_argument if db is invalid or not open
-     * \throws std::runtime_error if db belongs to another thread
+     * \throws std::runtime_error if the driver belongs to another thread or has no thread left
      */
     static std::shared_ptr<QueryContext> borrowed(const QSqlDatabase& db, const QString& tableName, const QString& pkey);
 
     /*!
      * \brief performSQL -- executes raw SQL on the connection and records the error.
      * A connection that is invalid, closed or bound to another thread fails here
-     * before any driver is touched, returning an inactive query: a QSqlQuery built
-     * from an invalid handle silently falls back to Qt's default connection, and
-     * exec() on a closed one fails without setting lastError().
+     * before any driver is touched and returns a query detached from every
+     * connection (a later exec() on it is refused): a QSqlQuery built from an
+     * invalid handle silently falls back to Qt's default connection, and exec()
+     * on a closed one fails without setting lastError().
      */
     QSqlQuery performSQL(const QString& sql);
 
@@ -70,7 +78,8 @@ struct QueryContext
     QStringList         m_columnNames;
     QSqlError           m_lastError;
 
-    static bool LOG_QUERIES;
+    // atomic: workers may log while the flag is reconfigured
+    static std::atomic<bool> LOG_QUERIES;
 
 private:
     QueryContext() = default;

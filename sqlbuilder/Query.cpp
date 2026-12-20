@@ -20,17 +20,34 @@
 #include <stdexcept>
 #include <utility>
 
-// Qt itself relies on the driver's thread (the one addDatabase() was called in)
-// to reject QSqlDatabase::database() lookups from other threads.
-static bool belongsToOtherThread(const QSqlDatabase& db)
+// Why the driver must not be used from the calling thread, or a null QString.
+// Driver methods are virtual, so the thread is verified before anything is
+// asked of the driver; Qt itself refuses QSqlDatabase::database() from other
+// threads on the same basis. currentThread() comes first: a thread without a
+// QThread object yet is adopted there, so its own driver's thread reads back.
+static QString threadProblem(const QSqlDatabase& db)
 {
-    const QThread* owner = db.driver()->thread();
-    return owner && owner != QThread::currentThread();
+    const QThread* const self = QThread::currentThread();
+    const QThread* const owner = db.driver()->thread();
+
+    if (!owner)
+        return QStringLiteral("database connection has no owning thread");
+    if (owner != self)
+        return QStringLiteral("database connection belongs to another thread");
+
+    return QString();
+}
+
+// QSqlQuery() itself goes through Qt's qInit() and, when the application has a
+// default connection, attaches the query to that unrelated database.
+static QSqlQuery detachedQuery()
+{
+    return QSqlQuery(static_cast<QSqlResult*>(nullptr));
 }
 
 /**********************************************************************************/
 
-bool QueryContext::LOG_QUERIES { false };
+std::atomic<bool> QueryContext::LOG_QUERIES { false };
 
 QueryContext::~QueryContext()
 {
@@ -69,11 +86,15 @@ std::shared_ptr<QueryContext> QueryContext::owned(const QString& tableName, cons
 
 std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db, const QString& tableName, const QString& pkey)
 {
-    if (!db.isValid() || !db.isOpen())
-        throw std::invalid_argument("Query: a valid and open database connection is required");
+    if (!db.isValid())
+        throw std::invalid_argument("Query: a valid database connection is required");
 
-    if (belongsToOtherThread(db))
-        throw std::runtime_error("Query: the database connection belongs to another thread");
+    const QString affinity = threadProblem(db);
+    if (!affinity.isNull())
+        throw std::runtime_error(QStringLiteral("Query: the %1").arg(affinity).toStdString());
+
+    if (!db.isOpen())
+        throw std::invalid_argument("Query: an open database connection is required");
 
     std::shared_ptr<QueryContext> context(new QueryContext);
     context->m_DB = db;
@@ -85,10 +106,13 @@ QString QueryContext::connectionProblem() const
 {
     if (!m_DB.isValid())
         return QStringLiteral("database connection is invalid");
+
+    const QString affinity = threadProblem(m_DB);
+    if (!affinity.isNull())
+        return affinity;
+
     if (!m_DB.isOpen())
         return QStringLiteral("database connection is not open");
-    if (belongsToOtherThread(m_DB))
-        return QStringLiteral("database connection belongs to another thread");
 
     return QString();
 }
@@ -106,12 +130,12 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
 {
     m_lastError = connectionError();
     if (m_lastError.isValid())
-        return QSqlQuery();
+        return detachedQuery();
 
     QSqlQuery sqlQuery(m_DB);
     sqlQuery.exec(sql);
 
-    if (QueryContext::LOG_QUERIES)
+    if (QueryContext::LOG_QUERIES.load(std::memory_order_relaxed))
         qDebug() << sqlQuery.lastQuery();
 
     m_lastError = sqlQuery.lastError();
@@ -176,10 +200,10 @@ std::shared_ptr<QueryContext> Query::contextOf(const Query* query)
 
 void Query::setQueryLoggingEnabled(bool enabled)
 {
-    QueryContext::LOG_QUERIES = enabled;
+    QueryContext::LOG_QUERIES.store(enabled, std::memory_order_relaxed);
 }
 
-QSqlQuery Query::performSQL(const QString& sql) const
+QSqlQuery Query::performSQL(const QString& sql) const &
 {
     return contextOf(this)->performSQL(sql);
 }
