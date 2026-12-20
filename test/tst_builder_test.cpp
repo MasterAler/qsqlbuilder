@@ -69,6 +69,7 @@ private slots:
     void test_join();
     void test_join_complex();
     void test_multiple_joins();
+    void test_native_name_resolution();
 
     void test_injected_connection();
 
@@ -578,7 +579,8 @@ void builder_test::test_error_reporting()
     query.select({"_id"}).limit(1).perform();
     Q_ASSERT(!query.lastError().isValid());
 
-    query.select({"_id"}).join("no_table", {"_otype", "asdfaf"}, Join::LEFT).limit(1).perform();
+    query.select({"_id"}).join(QSqlBuilder::TableRef(QStringLiteral("no_table")), OP::Clause::trustedSql("1 = 1"),
+                                Join::LEFT).limit(1).perform();
     Q_ASSERT(query.lastError().isValid());
 
     query.delete_(OP::EQ("sdfgsdg", 3333)).perform();
@@ -833,6 +835,7 @@ void builder_test::test_select_functions()
 
 void builder_test::test_join()
 {
+    using namespace QSqlBuilder;
     const auto query = Query(TARGET_TABLE);
     auto second_query = Query(SECOND_TABLE);
 
@@ -863,9 +866,14 @@ void builder_test::test_join()
     Q_ASSERT(ok);
     Q_ASSERT(otherIds.count() == 3);
 
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto on = entries["some_fkey"] == objects["_id"];
+
+    // names unique among the sources are left to the server, in a string projection too
     auto join_res = second_query
             .select({"some_text", "name", "guid", "descr"})
-            .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER)
+            .join(objects, on)
             .perform();
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(join_res.count() == 3);
@@ -876,15 +884,15 @@ void builder_test::test_join()
     // should fail
     auto lol = second_query
             .select({"some_text", "name"})
-            .join(TARGET_TABLE, {"some_fkey", "_id_OOOPS"}, Join::INNER)
+            .join(objects, entries["some_fkey"] == objects["_id_OOOPS"])
             .perform();
     Q_ASSERT(second_query.hasError());
     Q_ASSERT(lol.isEmpty());
 
-    // disambig
+    // the second table's own _id
     auto other_join_res = second_query
-            .select({"_id", "some_text", "name", "guid", "descr"})
-            .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER)
+            .select(entries, {entries["_id"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
+            .join(objects, on)
             .orderBy("_id", Order::ASC)
             .perform();
     Q_ASSERT(!second_query.hasError());
@@ -896,10 +904,10 @@ void builder_test::test_join()
     if (m_showDebug)
         qInfo() << QJsonDocument::fromVariant(other_join_res);
 
-    // disambig other
+    // the joined table's _id, same output name
     other_join_res = second_query
-            .select({"_id", "some_text", "name", "guid", "descr"})
-            .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER, true)
+            .select(entries, {objects["_id"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
+            .join(objects, on)
             .orderBy("_id", Order::ASC)
             .perform();
     Q_ASSERT(!second_query.hasError());
@@ -914,14 +922,17 @@ void builder_test::test_join()
     // test for inaccurate users
     auto all = second_query
             .select()
-            .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER)
+            .join(objects, on)
             .perform();
     Q_ASSERT(!second_query.hasError());
-    Q_ASSERT(!other_join_res.isEmpty());
+    Q_ASSERT(!all.isEmpty());
+    Q_ASSERT(all.count() == 3);
+    Q_ASSERT(all.first().toMap().count() == 4);
 }
 
 void builder_test::test_join_complex()
 {
+    using namespace QSqlBuilder;
     const auto query = Query(TARGET_TABLE);
     const auto second_query = Query(SECOND_TABLE);
 
@@ -939,19 +950,24 @@ void builder_test::test_join_complex()
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(id2.count() == 1);
 
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto on = entries["some_fkey"] == objects["_id"];
+
+    // the WHERE names the joined table's _id, which is not the second table's
     auto lame_join = second_query
-            .select({"_id", "_parent", "some_text", "name", "guid", "descr"})
-            .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER, true)
-            .where(OP::EQ("_id", id2.first()))
+            .select(entries, {objects["_id"], objects["_parent"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
+            .join(objects, on)
+            .where(objects["_id"] == id2.first())
             .orderBy("_id", Order::ASC)
             .perform();
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(lame_join.isEmpty());
 
     auto other_join_res = second_query
-            .select({"_id", "_parent", "some_text", "name", "guid", "descr"})
-            .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER)
-            .where(OP::EQ("_id", id2.first()))
+            .select(entries, {entries["_id"], objects["_parent"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
+            .join(objects, on)
+            .where(entries["_id"] == id2.first())
             .orderBy("_id", Order::ASC)
             .perform();
     Q_ASSERT(!second_query.hasError());
@@ -961,10 +977,10 @@ void builder_test::test_join_complex()
 
     // strange order test
     other_join_res = second_query
-            .select({"_id", "_parent", "some_text", "name", "guid", "descr"})
-            .where(OP::EQ("_id", id2.first()))
+            .select(entries, {entries["_id"], objects["_parent"], entries["some_text"], objects["name"], objects["guid"], objects["descr"]})
+            .where(entries["_id"] == id2.first())
             .orderBy("_id", Order::ASC)
-            .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER)
+            .join(objects, on)
             .perform();
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(!other_join_res.isEmpty());
@@ -984,6 +1000,7 @@ void builder_test::test_join_complex()
 
 void builder_test::test_multiple_joins()
 {
+    using namespace QSqlBuilder;
     const auto query = Query(TARGET_TABLE);
     auto second_query = Query(SECOND_TABLE);
     const auto third_query = Query(THIRD_TABLE);
@@ -1026,6 +1043,10 @@ void builder_test::test_multiple_joins()
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(secondIds.count() == 4);
 
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto dates = TableRef(THIRD_TABLE);
+
     // --- finally, join test ----
 
     QVariantList joinIds;
@@ -1033,10 +1054,10 @@ void builder_test::test_multiple_joins()
         joinIds << id;
 
     auto res = second_query
-                .select({"_id", "some_text", "name", "guid", "some_date"})
-                .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER)
-                .join(THIRD_TABLE, {"date_fkey", "_id"}, Join::INNER)
-                .where(OP::IN("_id", joinIds))
+                .select(entries, {entries["_id"], entries["some_text"], objects["name"], objects["guid"], dates["some_date"]})
+                .join(objects, entries["some_fkey"] == objects["_id"])
+                .join(dates, entries["date_fkey"] == dates["_id"])
+                .where(OP::IN(entries["_id"], joinIds))
                 .orderBy("_id", Order::ASC)
                 .perform();
     Q_ASSERT(!second_query.hasError());
@@ -1048,17 +1069,18 @@ void builder_test::test_multiple_joins()
     if (m_showDebug)
         qInfo() << QJsonDocument::fromVariant(res);
 
-    // --- and a lazy-lamer test
+    // --- and a lazy-lamer test: no fields means the second table's columns
 
     res = second_query
                 .select()
-                .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER)
-                .join(THIRD_TABLE, {"date_fkey", "_id"}, Join::INNER)
-                .where(OP::IN("_id", joinIds))
+                .join(objects, entries["some_fkey"] == objects["_id"])
+                .join(dates, entries["date_fkey"] == dates["_id"])
+                .where(OP::IN(entries["_id"], joinIds))
                 .orderBy("_id", Order::ASC)
                 .perform();
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(!res.isEmpty());
+    Q_ASSERT(res.first().toMap().count() == 4);
 
     if (m_showDebug)
         qInfo() << QJsonDocument::fromVariant(res);
@@ -1067,11 +1089,13 @@ void builder_test::test_multiple_joins()
     for(const auto& id: ids)
         firstIds << id;
 
+    // --- the joined table's _id, filtered on it
+
     res = second_query
-                .select()
-                .join(TARGET_TABLE, {"some_fkey", "_id"}, Join::INNER, true)
-                .join(THIRD_TABLE, {"date_fkey", "_id"}, Join::INNER)
-                .where(OP::IN("_id", firstIds))
+                .select(entries, {objects["_id"], entries["some_text"]})
+                .join(objects, entries["some_fkey"] == objects["_id"])
+                .join(dates, entries["date_fkey"] == dates["_id"])
+                .where(OP::IN(objects["_id"], firstIds))
                 .orderBy("_id", Order::ASC)
                 .perform();
     Q_ASSERT(!second_query.hasError());
@@ -1092,6 +1116,55 @@ void builder_test::test_multiple_joins()
     bool ok = third_query.delete_(OP::IN("_id", delList)).perform();
     Q_ASSERT(ok);
     Q_ASSERT(!third_query.hasError());
+}
+
+void builder_test::test_native_name_resolution()
+{
+    using namespace QSqlBuilder;
+    const auto query = Query(TARGET_TABLE);
+    Query second_query(SECOND_TABLE);
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto on = entries["some_fkey"] == objects["_id"];
+
+    // The server resolves bare names and refuses what it cannot: a name shared
+    // by both sources, in a structured or a string projection, and an unknown
+    // qualified column
+    second_query.select(entries, {ColumnRef("_id"), entries["some_text"]}).join(objects, on).perform();
+    QVERIFY2(second_query.lastError().nativeErrorCode() == QStringLiteral("42702"),
+             qPrintable(second_query.lastError().text()));
+    second_query.select({"_id"}).join(objects, on).perform();
+    QVERIFY2(second_query.lastError().nativeErrorCode() == QStringLiteral("42702"),
+             qPrintable(second_query.lastError().text()));
+    second_query.select(entries, {entries["some_text"]})
+            .join(objects, objects["_id_OOOPS"] == entries["some_fkey"])
+            .perform();
+    QVERIFY2(second_query.lastError().nativeErrorCode() == QStringLiteral("42703"),
+             qPrintable(second_query.lastError().text()));
+
+    // a self-join: two aliases of one table, told apart by the server
+    const auto parent = objects.as("p");
+    const auto child = objects.as("c");
+    const auto parentId = query
+            .insert({"_otype", "guid", "name"})
+            .values({88, QUuid::createUuid().toString(), "NATIVE_PARENT"})
+            .perform();
+    QVERIFY2(!query.hasError() && parentId.count() == 1, qPrintable(query.lastError().text()));
+    const auto childId = query
+            .insert({"_otype", "_parent", "guid", "name"})
+            .values({88, parentId.first(), QUuid::createUuid().toString(), "NATIVE_CHILD"})
+            .perform();
+    QVERIFY2(!query.hasError() && childId.count() == 1, qPrintable(query.lastError().text()));
+
+    const auto rows = query.select(child, {child["_id"], parent["_id"].as("parent_id"), parent["name"]})
+                           .join(parent, child["_parent"] == parent["_id"])
+                           .where(child["_id"] == childId.first())
+                           .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().toMap().value("_id").toInt(), childId.first());
+    QCOMPARE(rows.first().toMap().value("parent_id").toInt(), parentId.first());
+    QCOMPARE(rows.first().toMap().value("name").toString(), QStringLiteral("NATIVE_PARENT"));
 }
 
 void builder_test::test_injected_connection()

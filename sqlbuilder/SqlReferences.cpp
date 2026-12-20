@@ -103,31 +103,24 @@ SqlFragment ReferenceRenderer::table(const TableRef& table)
     return sql;
 }
 
-SqlFragment ReferenceRenderer::expression(const ColumnRef& column, const LegacyQualifiers& qualifiers)
+SqlFragment ReferenceRenderer::expression(const ColumnRef& column)
 {
-    if (column.m_parts.size() == 1)
-    {
-        const auto qualifier = qualifiers.constFind(column.m_parts.first());
-        if (qualifier != qualifiers.cend())
-            return identifier(*qualifier + column.m_parts);
-    }
     return identifier(column.m_parts);
 }
 
-SqlFragment ReferenceRenderer::expression(const RawSql& raw, const LegacyQualifiers&)
+SqlFragment ReferenceRenderer::expression(const RawSql& raw)
 {
     if (raw.m_sql.trimmed().isEmpty() || raw.m_sql.contains(QChar::Null))
         return SqlFragment::invalid(QStringLiteral("RawSql must be nonempty and contain no NUL"));
     return SqlFragment::trustedSyntax(raw.m_sql);
 }
 
-SqlFragment ReferenceRenderer::expression(const QVariant& value, const LegacyQualifiers&)
+SqlFragment ReferenceRenderer::expression(const QVariant& value)
 {
     return SqlFragment::value(value);
 }
 
-SqlFragment ReferenceRenderer::projection(const Projection& projection, const LegacyQualifiers& qualifiers,
-                                         const QStringList& sourceQualifier)
+SqlFragment ReferenceRenderer::projection(const Projection& projection, const QStringList& sourceQualifier)
 {
     SqlFragment sql;
     if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
@@ -135,7 +128,7 @@ SqlFragment ReferenceRenderer::projection(const Projection& projection, const Le
         if (column->m_parts.size() == 1 && !sourceQualifier.isEmpty())
             sql = identifier(sourceQualifier + column->m_parts);
         else
-            sql = expression(*column, qualifiers);
+            sql = expression(*column);
     }
     else
         sql = expression(std::get<RawSql>(projection.m_expression));
@@ -151,14 +144,6 @@ QString ReferenceRenderer::outputName(const Projection& projection)
         return *projection.m_alias;
     if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
         return column->m_parts.isEmpty() ? QString() : column->m_parts.last();
-    return {};
-}
-
-QString ReferenceRenderer::unqualifiedColumn(const Projection& projection)
-{
-    if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
-        if (column->m_parts.size() == 1)
-            return column->m_parts.first();
     return {};
 }
 

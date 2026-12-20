@@ -14,14 +14,13 @@ Initial supported targets after verification: Qt 5.15 / Qt 6, C++17, PostgreSQL,
 |---|---|---|
 | Baseline | #3 | Reproducible CMake/CTest build; isolated tests and CI. |
 | Safe query core | #4, #5, #6, #7 | Explicit database ownership; compiled SQL + typed bindings; prepared CRUD; safe transaction outcomes and explicit full-table writes. |
-| Modern DSL | #8, #9 | Structured identifiers, aliases, reusable expressions and arbitrary ON clauses without editing already-generated SQL. |
+| Modern DSL | #8, #9, #10 | Structured identifiers, aliases, reusable expressions and arbitrary ON clauses without editing already-generated SQL; native name resolution only. |
 | Dialect support | #12, #13 | Verified PostgreSQL, SQLite, SQL Server/QODBC CRUD/transactions and capability matrix; no silent integer-only insert results. SQL Server binary report #1 verified on actual driver. |
 | Regression and docs | #15, #16 | Reproducible binding regression tests and working consumer examples; documentation of compatibility decisions. |
 | CMake and release | #17 | Build the #16 example with an existing Qt SDK via both a relocatable CMake install and FetchContent. Verify the versioned source archive. |
 | Package managers | #22, #23 | Test Conan 2 with external and Conan-managed Qt, then validate a vcpkg overlay with vcpkg-managed Qt. |
 
 Potential follow-ups, deliberately not required to ship a useful first version:
-- #10: optional metadata-aware name resolution (native database behavior remains default).
 - #11: optional declared/typed columns, including a no-macro design and a macro experiment only if justified.
 - #14: additional commonly used predicates and subqueries, split into small PRs based on real usage.
 
@@ -33,7 +32,7 @@ Keep the fluent API. A builder stores the statement being written. `build()` com
 
 - **#4** lets builders retain a shared `QueryContext` for connection lifetime and execution. Keep that dependency out of expressions, the compiler and compiled statements. Legacy metadata helpers may still use the connection.
 - **#5–#6** provide a way to construct and compile ordinary statements with explicit inputs without creating a connected `Query`. Keep metadata lookups for implicit columns or keys lazy and isolated. Supply dialect choices as plain inputs so #12 can vary SQL rendering without duplicating CRUD builders.
-- **#6–#8** preserve the distinction between identifiers, bound values and trusted expressions until rendering. #6 establishes the internal representation. #8 adds public references, aliases and quoting. #9 reuses those expressions for JOIN.
+- **#6–#8** preserve the distinction between identifiers, bound values and trusted expressions until rendering. #6 establishes the internal representation. #8 adds public references, aliases and quoting. #9 reuses those expressions for JOIN. #10 leaves name resolution to the database (ADR on the issue).
 - **#5 and #7** separate each operation's result from transaction state. #7 defines how operations participate in a transaction across multiple builders on one connection. A later success must never hide an earlier failure.
 
 ## Work order

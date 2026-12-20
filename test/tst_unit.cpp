@@ -80,8 +80,10 @@ private slots:
     void test_transaction_rollback();
     void test_nested_transaction();
     void test_join();
-    void test_join_disambiguation();
+    void test_join_ambiguous_name();
     void test_multiple_joins();
+    void test_omitted_projection_with_join();
+    void test_join_without_metadata();
     void test_structured_join_chain();
     void test_structured_self_join();
     void test_cross_join();
@@ -336,11 +338,7 @@ void sqlbuilder_unit_test::test_compile_projection_validation()
 void sqlbuilder_unit_test::test_compile_joins()
 {
     using namespace QSqlBuilder;
-    using ColumnPair = std::pair<QString, QString>;
-    using LegacyJoin = Selector (Selector::*)(const QString&, const ColumnPair&, Join::JoinType, bool) &&;
     using StructuredJoin = Selector (Selector::*)(TableRef, OP::Clause, Join::JoinType) &&;
-    static_assert(!std::is_invocable_v<decltype(static_cast<LegacyJoin>(&Selector::join)),
-                                      Selector&, QString, ColumnPair, Join::JoinType, bool>);
     static_assert(!std::is_invocable_v<decltype(static_cast<StructuredJoin>(&Selector::join)),
                                       Selector&, TableRef, OP::Clause, Join::JoinType>);
     static_assert(!std::is_invocable_v<decltype(&Selector::crossJoin), Selector&, TableRef>);
@@ -383,8 +381,6 @@ void sqlbuilder_unit_test::test_compile_join_validation()
         Selector(users, {users["id"]}).join(managers, OP::Clause::trustedSql(" ")).build()));
     QVERIFY(std::holds_alternative<CompileError>(
         Selector(users, {users["id"]}).join(managers, on, Join::CROSS).build()));
-    QVERIFY(std::holds_alternative<CompileError>(
-        Selector("users", {"id"}).join("managers", {"manager_id", "id"}, Join::CROSS).build()));
     QVERIFY(std::holds_alternative<CompileError>(
         Selector(users, {users["id"]}).crossJoin(TableRef("")).build()));
 }
@@ -586,8 +582,14 @@ void sqlbuilder_unit_test::test_crud_bindings()
 
     QVERIFY(exec(QStringLiteral("CREATE TABLE r (id INTEGER PRIMARY KEY)")));
     QVERIFY(exec(QStringLiteral("INSERT INTO r (id) VALUES (1), (2)")));
-    auto joined = query.select({"id", "label"}).join("r", {"id", "id"}, Join::INNER)
-        .where(OP::EQ("label", secondLabel) && !(OP::EQ("id", 1) || OP::IS_NULL("label")));
+    // string projections go with a structured join: the name shared by both
+    // sources is qualified by hand, the unique one is left to the database
+    const auto sample = QSqlBuilder::TableRef(table);
+    const auto r = QSqlBuilder::TableRef(QStringLiteral("r"));
+    auto joined = query.select({table + QStringLiteral(".id"), QStringLiteral("label")})
+        .join(r, sample["id"] == r["id"])
+        .where(OP::EQ(QStringLiteral("label"), secondLabel)
+               && !(OP::EQ(table + QStringLiteral(".id"), 1) || OP::IS_NULL(QStringLiteral("label"))));
     compareStatement(joined.build(), QStringLiteral(
         "SELECT \"crud_sample\".\"id\", \"label\" FROM \"crud_sample\" INNER JOIN \"r\" ON \"crud_sample\".\"id\" = \"r\".\"id\" "
         "WHERE (\"label\" = ?) AND (NOT ((\"crud_sample\".\"id\" = ?) OR (\"label\" IS NULL)));"),
@@ -996,13 +998,16 @@ void sqlbuilder_unit_test::test_nested_transaction()
 void sqlbuilder_unit_test::test_join()
 {
     SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
 
     Query query(SECOND_TABLE);
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
 
     // ORDER BY uses an unambiguous column: SQLite resolves ORDER BY against
     // the source tables (both have _id), PostgreSQL against output columns
-    const auto result = query.select({QStringLiteral("_id"), QStringLiteral("some_text"), QStringLiteral("name"), QStringLiteral("guid")})
-                            .join(TARGET_TABLE, {QStringLiteral("some_fkey"), QStringLiteral("_id")}, Join::INNER)
+    const auto result = query.select(entries, {entries["_id"], entries["some_text"], objects["name"], objects["guid"]})
+                            .join(objects, entries["some_fkey"] == objects["_id"])
                             .orderBy(QStringLiteral("some_text"), Order::ASC)
                             .perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
@@ -1013,77 +1018,167 @@ void sqlbuilder_unit_test::test_join()
 
     // unknown qualified join column is reported as an error by both SQLite
     // and PostgreSQL
-    const auto broken = query.select({QStringLiteral("some_text"), QStringLiteral("name")})
-                            .join(TARGET_TABLE, {QStringLiteral("some_fkey"), QStringLiteral("_id_OOOPS")}, Join::INNER)
+    const auto broken = query.select(entries, {entries["some_text"]})
+                            .join(objects, entries["some_fkey"] == objects["_id_OOOPS"])
                             .perform();
     QVERIFY(query.hasError());
     QVERIFY(broken.isEmpty());
+    QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("_id_OOOPS")),
+             qPrintable(query.lastError().text()));
 }
 
-void sqlbuilder_unit_test::test_join_disambiguation()
+void sqlbuilder_unit_test::test_join_ambiguous_name()
 {
     SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
 
     Query query(SECOND_TABLE);
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto on = entries["some_fkey"] == objects["_id"];
 
-    // ambiguous "_id" resolves to the target table by default
-    auto result = query.select({QStringLiteral("_id"), QStringLiteral("some_text"), QStringLiteral("name")})
-                        .join(TARGET_TABLE, {QStringLiteral("some_fkey"), QStringLiteral("_id")}, Join::INNER)
-                        .orderBy(QStringLiteral("some_text"), Order::ASC)
-                        .perform();
-    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
-    QCOMPARE(result.count(), 3);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 1);
+    // A bare name shared by both sources is left to the database, which refuses
+    // it: nothing picks a side for the caller, not in a projection, not in WHERE
+    const auto refused = [&] {
+        return query.hasError()
+            && query.lastError().databaseText().contains(QStringLiteral("ambiguous column name: _id"));
+    };
+    QVERIFY(query.select(entries, {ColumnRef("_id"), entries["some_text"]}).join(objects, on).perform().isEmpty());
+    QVERIFY2(refused(), qPrintable(query.lastError().text()));
+    QVERIFY(query.select({"_id"}).join(objects, on).perform().isEmpty());
+    QVERIFY2(refused(), qPrintable(query.lastError().text()));
+    QVERIFY(query.select(entries, {entries["some_text"]}).join(objects, on)
+                .where(OP::IN("_id", QVariantList {1}))
+                .perform()
+                .isEmpty());
+    QVERIFY2(refused(), qPrintable(query.lastError().text()));
 
-    // resolveDisambigToOther: "_id" resolves to the joined table
-    result = query.select({QStringLiteral("_id"), QStringLiteral("some_text"), QStringLiteral("name")})
-                .join(TARGET_TABLE, {QStringLiteral("some_fkey"), QStringLiteral("_id")}, Join::INNER, true)
-                .where(OP::IN(QStringLiteral("_id"), QVariantList {1, 2}))
-                .perform();
+    // which _id is meant is written, not inferred
+    const auto column = [](const QVariantList& rows, const QString& key) {
+        QStringList values;
+        for (const auto& row : rows)
+            values << row.toMap().value(key).toString();
+        return values;
+    };
+    auto rows = query.select(entries, {entries["_id"], entries["some_text"], objects["name"]})
+                    .join(objects, on)
+                    .orderBy(QStringLiteral("some_text"), Order::ASC)
+                    .perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
-    QCOMPARE(result.count(), 3);
-    const int firstId = result.first().toMap()[QStringLiteral("_id")].toInt();
-    QVERIFY(firstId == 1 || firstId == 2);
+    QCOMPARE(column(rows, QStringLiteral("_id")), (QStringList {"1", "2", "3"}));
+    QCOMPARE(column(rows, QStringLiteral("name")), (QStringList {"NAME_1", "NAME_1", "NAME_2"}));
+
+    // the joined table's _id, filtered on that very column
+    rows = query.select(entries, {objects["_id"], entries["some_text"]})
+               .join(objects, on)
+               .where(OP::IN(objects["_id"], QVariantList {1, 2}))
+               .orderBy(QStringLiteral("some_text"), Order::ASC)
+               .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(column(rows, QStringLiteral("_id")), (QStringList {"1", "1", "2"}));
 }
 
 void sqlbuilder_unit_test::test_multiple_joins()
 {
     SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
 
     Query query(SECOND_TABLE);
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto dates = TableRef(THIRD_TABLE);
 
-    auto result = query.select({QStringLiteral("_id"), QStringLiteral("some_text"), QStringLiteral("name"),
-                                QStringLiteral("guid"), QStringLiteral("some_date")})
-                        .join(TARGET_TABLE, {QStringLiteral("some_fkey"), QStringLiteral("_id")}, Join::INNER)
-                        .join(THIRD_TABLE, {QStringLiteral("date_fkey"), QStringLiteral("_id")}, Join::INNER)
-                        .where(OP::IN(QStringLiteral("_id"), QVariantList {1, 2, 3}))
-                        .orderBy(QStringLiteral("some_text"), Order::ASC)
-                        .perform();
+    auto result = query.select(entries, {entries["_id"], entries["some_text"], objects["name"], objects["guid"],
+                                          dates["some_date"]})
+                      .join(objects, entries["some_fkey"] == objects["_id"])
+                      .join(dates, entries["date_fkey"] == dates["_id"])
+                      .where(OP::IN(entries["_id"], QVariantList {1, 2, 3}))
+                      .orderBy(QStringLiteral("some_text"), Order::ASC)
+                      .perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(result.count(), 3);
     QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 1);
     QCOMPARE(result.first().toMap()[QStringLiteral("some_date")].toString(), QStringLiteral("2026-01-01"));
 
-    // select() with no fields expands to all target table columns
-    result = query.select()
-                .join(TARGET_TABLE, {QStringLiteral("some_fkey"), QStringLiteral("_id")}, Join::INNER)
-                .join(THIRD_TABLE, {QStringLiteral("date_fkey"), QStringLiteral("_id")}, Join::INNER)
-                .where(OP::IN(QStringLiteral("_id"), QVariantList {1, 2, 3}))
-                .orderBy(QStringLiteral("some_text"), Order::ASC)
-                .perform();
+    // the same _id in three sources: one output name per column, the source spelled out
+    result = query.select(entries, {entries["_id"], objects["_id"].as("object_id"), dates["_id"].as("date_id")})
+                 .join(objects, entries["some_fkey"] == objects["_id"])
+                 .join(dates, entries["date_fkey"] == dates["_id"])
+                 .orderBy(QStringLiteral("some_text"), Order::ASC)
+                 .perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(result.count(), 3);
+    const auto triple = [](const QVariant& row) {
+        const auto map = row.toMap();
+        return QStringList {map.value(QStringLiteral("_id")).toString(),
+                            map.value(QStringLiteral("object_id")).toString(),
+                            map.value(QStringLiteral("date_id")).toString()};
+    };
+    QCOMPARE(triple(result.at(0)), (QStringList {"1", "1", "1"}));
+    QCOMPARE(triple(result.at(1)), (QStringList {"2", "1", "2"}));
+    QCOMPARE(triple(result.at(2)), (QStringList {"3", "2", "3"}));
+}
 
-    // disambiguation to the first joined table (legacy documented behavior)
-    result = query.select()
-                .join(TARGET_TABLE, {QStringLiteral("some_fkey"), QStringLiteral("_id")}, Join::INNER, true)
-                .join(THIRD_TABLE, {QStringLiteral("date_fkey"), QStringLiteral("_id")}, Join::INNER)
-                .where(OP::IN(QStringLiteral("_id"), QVariantList {1, 2}))
-                .orderBy(QStringLiteral("some_text"), Order::ASC)
-                .perform();
+void sqlbuilder_unit_test::test_omitted_projection_with_join()
+{
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+
+    Query query(SECOND_TABLE);
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto dates = TableRef(THIRD_TABLE);
+
+    // select() with no fields means "every column of the target table": they are
+    // discovered there and qualified with it, whatever else is joined
+    auto select = query.select()
+                      .join(objects, entries["some_fkey"] == objects["_id"])
+                      .join(dates, entries["date_fkey"] == dates["_id"])
+                      .where(OP::IN(entries["_id"], QVariantList {1, 2, 3}))
+                      .orderBy(QStringLiteral("some_text"), Order::ASC);
+    compareStatement(select.build(), QStringLiteral(
+        "SELECT \"other_table\".\"_id\", \"other_table\".\"some_text\", \"other_table\".\"some_fkey\", "
+        "\"other_table\".\"date_fkey\" FROM \"other_table\" "
+        "INNER JOIN \"some_object\" ON \"other_table\".\"some_fkey\" = \"some_object\".\"_id\" "
+        "INNER JOIN \"third_table\" ON \"other_table\".\"date_fkey\" = \"third_table\".\"_id\" "
+        "WHERE \"other_table\".\"_id\" IN (?, ?, ?) ORDER BY some_text ASC;"), {1, 2, 3});
+    const auto rows = std::move(select).perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
-    QCOMPARE(result.count(), 3);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 1);
+    QCOMPARE(rows.size(), 3);
+    QCOMPARE(rows.first().toMap().size(), 4);
+    QCOMPARE(rows.first().toMap().value(QStringLiteral("_id")).toInt(), 1);
+    QCOMPARE(rows.first().toMap().value(QStringLiteral("some_text")).toString(), QStringLiteral("OT_1"));
+}
+
+void sqlbuilder_unit_test::test_join_without_metadata()
+{
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+
+    // A closed connection is the probe: anything that asked the database for
+    // metadata would fail on it. An explicit projection, structured or plain
+    // strings, compiles a JOIN without a single lookup; only an omitted one
+    // needs the table's columns.
+    const QString name = addConnection(QStringLiteral("metadata_probe"), databaseFile());
+    QVERIFY(!name.isEmpty());
+    {
+        QSqlDatabase db = QSqlDatabase::database(name);
+        Query query(db, SECOND_TABLE);
+        const auto entries = TableRef(SECOND_TABLE);
+        const auto objects = TableRef(TARGET_TABLE);
+        const auto on = entries["some_fkey"] == objects["_id"];
+        const QString from = QStringLiteral(
+            "FROM \"other_table\" INNER JOIN \"some_object\" ON \"other_table\".\"some_fkey\" = \"some_object\".\"_id\";");
+
+        db.close();
+        compareStatement(query.select(entries, {entries["some_text"]}).join(objects, on).build(),
+                         QStringLiteral("SELECT \"other_table\".\"some_text\" ") + from, {});
+        // a string projection stays bare next to a JOIN: the database resolves the unique name
+        compareStatement(query.select({"some_text"}).join(objects, on).build(),
+                         QStringLiteral("SELECT \"some_text\" ") + from, {});
+        QVERIFY(std::holds_alternative<CompileError>(query.select().join(objects, on).build()));
+    }
+    QSqlDatabase::removeDatabase(name);
 }
 
 void sqlbuilder_unit_test::test_structured_join_chain()
@@ -1234,7 +1329,8 @@ void sqlbuilder_unit_test::test_error_reporting()
     QVERIFY(!query.lastError().isValid());
 
     query.select({QStringLiteral("_id")})
-        .join(QStringLiteral("no_table"), {QStringLiteral("_otype"), QStringLiteral("asdfaf")}, Join::LEFT)
+        .join(QSqlBuilder::TableRef(QStringLiteral("no_table")),
+              QSqlBuilder::TableRef(TARGET_TABLE)["_otype"] == QSqlBuilder::ColumnRef(QStringLiteral("asdfaf")), Join::LEFT)
         .limit(1)
         .perform();
     QVERIFY(query.lastError().isValid());

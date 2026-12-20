@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <QMap>
 
 #include "CompiledQuery.h"
 #include "SqlReferences.h"
@@ -38,7 +37,7 @@ private:
 
     explicit Clause(std::shared_ptr<const Node> node);
     Clause combine(Kind kind, const Clause& other) const;
-    QSqlBuilderInternal::SqlFragment render(const QMap<QString, QStringList>& qualifiers = {}) const;
+    QSqlBuilderInternal::SqlFragment render() const;
 
     friend struct PredicateBuilder;
     friend class ::Deleter;
