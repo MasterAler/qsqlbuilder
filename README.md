@@ -156,10 +156,13 @@ SQLite predicate column names and returned column names use backticks so
 that an unknown identifier raises an error. SQL Server uses bracket quoting
 for structured identifiers. A page on SQL Server fails compilation without
 `orderBy()`, because OFFSET/FETCH is valid after ORDER BY only and rows have
-no fixed order without it; `TOP` is not generated. SQL Server also refuses
-at compile time what the server would reject: more than 1000 rows in one
-VALUES list, and more than 2093 bound values in one statement, which is what
-the driver's prepared call leaves of the server's 2100 parameters.
+no fixed order without it; `TOP` is not generated, a blank sort input is no
+order on any dialect, and a negative offset is refused there. SQL Server also
+refuses at compile time what the server would reject: more than 1000 rows in
+one VALUES list, and more than 2093 bound values in one statement. The 2093 is
+the library's conservative budget for a prepared statement, measured on the
+tested QODBC configurations against the server's own limit of 2100 parameters,
+part of which the driver's call uses.
 
 ### Structured SELECT references
 
@@ -554,11 +557,16 @@ disposable server, or configure TLS for a real one.
 QSqlDatabase db = QSqlDatabase::addDatabase("QODBC", "mssql");
 db.setDatabaseName("DRIVER={ODBC Driver 18 for SQL Server};SERVER=host,1433;"
                    "DATABASE=db_name;UID=user;PWD=password;TrustServerCertificate=yes;");
+if (!db.open())
+{
+    qWarning() << db.lastError().text();
+    return;   // a Query over a closed connection is refused at construction
+}
 Query users(db, "users");
 auto row = users.insert({"name"}).values({"Alice"}).returning({"id"}).execute();
 // INSERT INTO users (name) OUTPUT INSERTED.[id] VALUES (?);
 auto page = users.select({"id", "name"}).orderBy("id", Order::ASC).offset(20).limit(10).perform();
-// SELECT "users"."id", "users"."name" FROM users ORDER BY id ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
+// SELECT [users].[id], [users].[name] FROM [users] ORDER BY id ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
 ```
 
 Verified on SQL Server 2022 with Microsoft ODBC Driver 18 ([matrix](#tests)):
@@ -584,7 +592,8 @@ Limits of the engine and the driver, reported rather than worked around:
   `TIME_STRUCT`. A Qt 5.15 QODBC does not know the `time` type and returns a
   SQL Server `time` column as 12 raw bytes: use `datetime2` or convert in SQL.
 - **OUTPUT needs a plain target.** The server refuses `OUTPUT` without `INTO`
-  while the table has an enabled trigger; the plain INSERT is unaffected.
+  while the table has an enabled trigger for that statement, an INSERT trigger
+  for an INSERT; the plain INSERT is unaffected.
 - **Primary keys of `#temporary` tables are not discovered.** QODBC's
   metadata does not list them, so legacy `perform()` needs its key there.
 - **No name for an unnamed expression.** QODBC names an unaliased projection

@@ -26,6 +26,7 @@ struct Selector::SelectorPrivate
     QList<Projection> fields;
     QString legacyName;
     std::optional<OP::Clause> where;
+    QString sort;    // the orderBy() input as given: null until orderBy() is called
     QString order;
     std::optional<OP::Clause> having;
     QString groupBy;
@@ -105,6 +106,7 @@ Selector Selector::limit(int count) &&
 
 Selector Selector::orderBy(const QString& field, Order::OrderType selectOrder) &&
 {
+    impl->sort = field;
     impl->order = QStringLiteral(" ORDER BY %1 %2").arg(field, QVariant::fromValue(selectOrder).toString());
     return std::move(*this);
 }
@@ -216,6 +218,10 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
     sql.append(SqlFragment::trustedSyntax(impl->groupBy));
     if (impl->having)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render(traits.strictQuotes));
+    // A blank sort input is no sort order on any dialect, and would pass for
+    // one in the pagination guard below.
+    if (!impl->sort.isNull() && impl->sort.trimmed().isEmpty())
+        return CompileError{QStringLiteral("orderBy() requires a sort expression")};
     sql.append(SqlFragment::trustedSyntax(impl->order));
 
     if (traits.pagination == Pagination::OffsetFetch)
@@ -224,9 +230,11 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         // no fixed order without it. TOP is not generated.
         if (impl->limit > 0 || impl->offset)
         {
-            if (impl->order.isEmpty())
+            if (impl->sort.isNull())
                 return CompileError{QStringLiteral(
                     "SQL Server pagination requires orderBy(): OFFSET/FETCH needs an explicit sort order")};
+            if (impl->offset && *impl->offset < 0)
+                return CompileError{QStringLiteral("SQL Server takes no negative OFFSET")};
 
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OFFSET ")))
                 .append(SqlFragment::value(impl->offset ? *impl->offset : 0))

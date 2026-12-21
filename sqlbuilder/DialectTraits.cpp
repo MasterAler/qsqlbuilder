@@ -18,9 +18,10 @@ DialectTraits DialectTraits::standalone(QSqlBuilder::Dialect dialect)
                 Pagination::LimitRequiredForOffset, InsertResultSyntax::Returning, true, 0, 0};
     case Dialect::SqlServer:
         // SQL Server 2012 or later: OFFSET/FETCH after ORDER BY, OUTPUT INSERTED
-        // before VALUES. Measured through QODBC: the server takes 1000 rows in a
-        // VALUES list, and the driver's prepared RPC leaves room for 2093 of the
-        // statement's own parameters (it reports "maximum of 2100" above that).
+        // before VALUES. 2093 is the library's conservative budget for one
+        // prepared statement, measured through QODBC on the tested drivers
+        // against the server's 2100 parameters, part of which the driver's own
+        // call uses; 1000 rows is what the server takes in a VALUES list.
         return {IdentifierQuotes::Brackets, IdentifierQuotes::Brackets,
                 Pagination::OffsetFetch, InsertResultSyntax::OutputInserted, true, 2093, 1000};
     }

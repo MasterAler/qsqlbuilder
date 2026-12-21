@@ -111,7 +111,7 @@ public:
 
     /*!
      * \brief orderBy       -- "ORDER BY ... ASC/DESC" part
-     * \param field         -- column name for ordering by
+     * \param field         -- trusted sort expression, without bind markers; a blank one fails compilation
      * \param selectOrder   -- ASC/DESC order type
      * \return              -- this generator as rvalue to be reused
      */
@@ -133,8 +133,9 @@ public:
     Selector having(OP::Clause clause) &&;
 
     /*!
-     * \brief offset    -- "... OFFSET x" part
-     * \param offset    -- offset valuse
+     * \brief offset    -- "... OFFSET x" part. A page on SQL Server needs orderBy(),
+     *                     and a negative offset fails compilation there
+     * \param offset    -- offset value
      * \return          -- this generator as rvalue to be reused
      */
     Selector offset(int offset) &&;
