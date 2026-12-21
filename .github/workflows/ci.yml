@@ -106,6 +106,19 @@ jobs:
       - name: Tests
         run: ctest --test-dir build -C Release --output-on-failure --verbose
 
+      # Issue #39: the QDateTime cases once more with the client outside UTC
+      # (the first run's client is UTC). The PostgreSQL session zone stays
+      # pinned to UTC by the test fixture; the offsets are in the test's log line.
+      - name: Regression with the client in Europe/Moscow
+        run: |
+          TZ=Europe/Moscow build/test/tst_sqlbuilder_regression postgresqlTimestampSemantics \
+            roundtrip:postgresql/datetime roundtrip:postgresql/null_stamp \
+            roundtrip:postgresql/datetime_instant roundtrip:postgresql/null_stamp_instant | tee client-moscow.log
+          grep -q '^PASS   : RegressionTest::postgresqlTimestampSemantics()' client-moscow.log
+          for row in datetime null_stamp datetime_instant null_stamp_instant; do
+            grep -q "^PASS   : RegressionTest::roundtrip(postgresql/$row)\$" client-moscow.log
+          done
+
   # SQL Server coverage (issue #13): the regression suite against a
   # disposable SQL Server 2022 service container through Microsoft ODBC
   # Driver 18. Its SQL Server rows and smoke tests skip in every other job.

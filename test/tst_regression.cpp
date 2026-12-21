@@ -10,6 +10,7 @@
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QTemporaryDir>
+#include <QTimeZone>
 #include <QTime>
 #include <QUuid>
 #include <QVariant>
@@ -359,6 +360,9 @@ QVector<ValueCase> valueCases()
         {"time", "moment", QTime(23, 59, 58, 997), QTime(0, 0, 1, 0)},
         {"datetime", "stamp", QDateTime(QDate(2026, 3, 14), QTime(15, 9, 26, 123)),
          QDateTime(QDate(1999, 12, 31), QTime(23, 59, 59, 999))},
+        {"null_stamp_instant", "stamp_instant", nullDateTime(), QDateTime(QDate(2026, 3, 14), QTime(15, 9, 26))},
+        {"datetime_instant", "stamp_instant", QDateTime(QDate(2026, 3, 14), QTime(15, 9, 26, 123)),
+         QDateTime(QDate(1999, 12, 31), QTime(23, 59, 59, 999))},
         {"bool_true", "flag", true, false},
         {"bool_false", "flag", false, true},
         {"int64_beyond_int32", "amount", QVariant::fromValue(qlonglong{5000000000}),
@@ -374,8 +378,10 @@ QVector<ValueCase> valueCases()
 // of the column: engines hand back strings and integers for the same
 // stored value, so the compile-level type checks are not repeated here.
 // wholeSecondTimes: the engine stores QTime values with whole seconds only.
+// utcWallClock: the engine stores a QDateTime as a UTC instant, so a column
+// without a zone comes back with the input's UTC wall clock (PostgreSQL).
 bool roundTripValueEquals(const QString& column, const QVariant& expected, const QVariant& actual,
-                          bool wholeSecondTimes, QString* why)
+                          bool wholeSecondTimes, bool utcWallClock, QString* why)
 {
     const auto fail = [why](const QString& message) {
         if (why) *why = message;
@@ -434,12 +440,26 @@ bool roundTripValueEquals(const QString& column, const QVariant& expected, const
     }
     if (column == QStringLiteral("stamp"))
     {
-        // the wall clock is compared, not the engine's timezone rendering
+        // A column without a zone keeps a wall clock: the input's own, or the
+        // UTC one where the engine stores QDateTime values as instants
+        const QDateTime stored = actual.toDateTime();
+        const QDateTime wanted = utcWallClock ? expected.toDateTime().toUTC() : expected.toDateTime();
+        return (stored.date() == wanted.date() && stored.time() == wanted.time())
+            || fail(QStringLiteral("datetime mismatch: stored %1, expected the wall clock of %2")
+                        .arg(stored.toString(Qt::ISODateWithMs), wanted.toString(Qt::ISODateWithMs)));
+    }
+    if (column == QStringLiteral("stamp_instant"))
+    {
+        // A column that keeps the instant: the epoch must survive, to the
+        // millisecond, whatever the client's zone
         const QDateTime stored = actual.toDateTime();
         const QDateTime wanted = expected.toDateTime();
-        return (stored.date() == wanted.date() && stored.time() == wanted.time())
-            || fail(QStringLiteral("datetime mismatch: stored %1, expected %2")
-                        .arg(stored.toString(Qt::ISODateWithMs), wanted.toString(Qt::ISODateWithMs)));
+        return stored.toMSecsSinceEpoch() == wanted.toMSecsSinceEpoch()
+            || fail(QStringLiteral("instant mismatch: stored %1 (%2 ms), expected %3 (%4 ms)")
+                        .arg(stored.toString(Qt::ISODateWithMs))
+                        .arg(stored.toMSecsSinceEpoch())
+                        .arg(wanted.toString(Qt::ISODateWithMs))
+                        .arg(wanted.toMSecsSinceEpoch()));
     }
     if (column == QStringLiteral("flag"))
         return actual.toBool() == expected.toBool()
@@ -611,6 +631,8 @@ public:
     const QString& reason() const { return m_reason; }
     const QString& table() const { return m_table; }
     QSqlDatabase connection() const { return m_db; }
+    // The PostgreSQL session time zone the fixture pinned, empty elsewhere
+    const QString& sessionTimeZone() const { return m_sessionTimeZone; }
     bool supportsInsertResults() const { return m_returning; }
     const QString& insertSkipReason() const { return m_returningReason; }
     // QODBC cannot tell how many rows an INSERT ... OUTPUT wrote
@@ -627,6 +649,7 @@ private:
     QString m_table;
     QString m_reason;
     QString m_returningReason;
+    QString m_sessionTimeZone;
     QString m_connName;
     Status m_status = Unavailable;
     bool m_returning = false;
@@ -662,7 +685,7 @@ EngineFixture::EngineFixture(const QString& engine, const QString& sqliteDir)
         m_table = QStringLiteral("reg_values");
         createTable(QStringLiteral(
             "CREATE TABLE %1 (id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT NOT NULL, label TEXT, "
-            "payload BLOB, day TEXT, moment TEXT, stamp TEXT, flag INTEGER, amount INTEGER)"));
+            "payload BLOB, day TEXT, moment TEXT, stamp TEXT, stamp_instant TEXT, flag INTEGER, amount INTEGER)"));
 
         {
             QSqlQuery version(m_db);
@@ -755,7 +778,25 @@ EngineFixture::EngineFixture(const QString& engine, const QString& sqliteDir)
         m_table = QStringLiteral("qsqlb_reg_") + suffix;
         createTable(QStringLiteral(
             "CREATE TABLE %1 (id bigserial PRIMARY KEY, k text NOT NULL, label text, payload bytea, "
-            "day date, moment time, stamp timestamp, flag boolean, amount bigint)"));
+            "day date, moment time, stamp timestamp, stamp_instant timestamptz, flag boolean, amount bigint)"));
+        if (m_status != Ready)
+            return;
+
+        // QPSQL sends every QDateTime as a UTC instant, and a column without a
+        // zone shows that instant in the session time zone. The session zone is
+        // pinned to UTC, as QPSQL itself does from Qt 6.8, so the expected wall
+        // clock does not depend on the server's default; the client's zone is
+        // left alone (issue #39).
+        QSqlQuery zone(m_db);
+        if (!zone.exec(QStringLiteral("SET TIME ZONE 'UTC'")) || !zone.exec(QStringLiteral("SHOW TimeZone"))
+            || !zone.next())
+        {
+            m_status = Broken;
+            m_reason = QStringLiteral("the session time zone could not be pinned to UTC: %1")
+                           .arg(zone.lastError().text());
+            return;
+        }
+        m_sessionTimeZone = zone.value(0).toString();
         m_returning = true;
         return;
     }
@@ -813,7 +854,7 @@ EngineFixture::EngineFixture(const QString& engine, const QString& sqliteDir)
         createTable(QStringLiteral(
             "CREATE TABLE %1 (id bigint IDENTITY(1,1) PRIMARY KEY, k nvarchar(64) NOT NULL, "
             "label nvarchar(4000), payload varbinary(max), day date, moment time, "
-            "stamp datetime2, flag bit, amount bigint)"));
+            "stamp datetime2, stamp_instant datetime2, flag bit, amount bigint)"));
         if (m_status != Ready)
             return;
 
@@ -907,6 +948,9 @@ private slots:
     void unknownDbms();
     void insertResults_data();
     void insertResults();
+
+    // QDateTime through QPSQL (issue #39): wall clock against instant
+    void postgresqlTimestampSemantics();
 
     void roundtrip_data();
     void roundtrip();
@@ -1397,8 +1441,9 @@ void RegressionTest::roundtrip()
         QSKIP(qPrintable(fixture.insertSkipReason()));
 
     const QString column = QString::fromLatin1(testCase.column);
-    if (!fixture.bindsDateParameters() && (column == QLatin1String("day") || column == QLatin1String("moment")
-                                           || column == QLatin1String("stamp")))
+    if (!fixture.bindsDateParameters()
+        && (column == QLatin1String("day") || column == QLatin1String("moment") || column == QLatin1String("stamp")
+            || column == QLatin1String("stamp_instant")))
     {
         QSKIP("this ODBC driver reports SQL Server date, time and datetime2 columns as text and cannot bind "
               "QDate or QTime parameters; Microsoft ODBC Driver 17 or 18 runs these cases");
@@ -1408,6 +1453,7 @@ void RegressionTest::roundtrip()
     Query query(db, fixture.table(), QStringLiteral("id"));
     const QString tag = QStringLiteral("[%1/%2] ").arg(engine, name);
     const bool wholeSecondTimes = engine == QStringLiteral("sqlserver");
+    const bool utcWallClock = engine == QStringLiteral("postgresql");
     QString why;
 
     // INSERT
@@ -1421,7 +1467,7 @@ void RegressionTest::roundtrip()
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(stored.size(), 1);
     QVERIFY2(roundTripValueEquals(column, testCase.value,
-                                  stored.first().toMap().value(column), wholeSecondTimes, &why),
+                                  stored.first().toMap().value(column), wholeSecondTimes, utcWallClock, &why),
              qPrintable(tag + why));
 
     // WHERE with the case value itself selects the row back: typed
@@ -1457,7 +1503,7 @@ void RegressionTest::roundtrip()
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(after.size(), 1);
     QVERIFY2(roundTripValueEquals(column, testCase.second,
-                                  after.first().toMap().value(column), wholeSecondTimes, &why),
+                                  after.first().toMap().value(column), wholeSecondTimes, utcWallClock, &why),
              qPrintable(tag + why));
 
     const auto bySecond = query.select({"k"})
@@ -1483,6 +1529,107 @@ void RegressionTest::roundtrip()
     const QVariantList leftover = query.select({"k"}).where(OP::EQ("k", name)).perform();
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(leftover.size(), 0);
+}
+
+/***************************************************************************************/
+
+// QDateTime through QPSQL (issue #39), with the semantics the README documents.
+// The driver sends every QDateTime as a UTC instant. A timestamptz column keeps
+// the instant. A timestamp without a zone has none to keep: PostgreSQL writes
+// the instant's wall clock in the session time zone, which the fixture pins to
+// UTC as QPSQL itself does from Qt 6.8. Before Qt 6.8 the driver reads that
+// zone-less text back as local time, so it is the same instant only where the
+// client's zone is the session zone; from 6.8 it comes back in UTC, the same
+// instant everywhere. The library binds the value untouched: a direct prepared
+// QSqlQuery stores the same text.
+void RegressionTest::postgresqlTimestampSemantics()
+{
+    using namespace QSqlBuilder;
+    EngineFixture fixture(QStringLiteral("postgresql"), m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    const QSqlDatabase db = fixture.connection();
+    Query query(db, fixture.table());
+    const QDateTime first(QDate(2026, 3, 14), QTime(15, 9, 26, 123));
+    const QDateTime second(QDate(1999, 12, 31), QTime(23, 59, 59, 999));
+    qInfo().noquote() << "session TimeZone" << fixture.sessionTimeZone() << "| client zone"
+                      << QTimeZone::systemTimeZoneId() << "| client offsets" << first.offsetFromUtc()
+                      << second.offsetFromUtc() << "s";
+    QCOMPARE(fixture.sessionTimeZone(), QStringLiteral("UTC"));
+
+    const auto storedText = [&db, &fixture](const QString& column, const QString& k) {
+        QSqlQuery text(db);
+        text.prepare(QStringLiteral("SELECT %1::text FROM %2 WHERE k = ?").arg(column, fixture.table()));
+        text.addBindValue(k);
+        return text.exec() && text.next() ? text.value(0).toString()
+                                           : QStringLiteral("<no row: %1>").arg(text.lastError().databaseText());
+    };
+    const auto storedRow = [&query](const QString& k) {
+        return query.select({"stamp", "stamp_instant"}).where(OP::EQ("k", k)).perform();
+    };
+
+    // INSERT: the builder stores what a direct prepared QSqlQuery stores
+    const QString direct = QStringLiteral("direct");
+    const QString built = QStringLiteral("builder");
+    {
+        QSqlQuery insert(db);
+        QVERIFY(insert.prepare(QStringLiteral("INSERT INTO %1 (k, stamp, stamp_instant) VALUES (?, ?, ?)")
+                                   .arg(fixture.table())));
+        insert.addBindValue(direct);
+        insert.addBindValue(first);
+        insert.addBindValue(first);
+        QVERIFY2(insert.exec(), qPrintable(insert.lastError().text()));
+    }
+    QVERIFY(query.insert({"k", "stamp", "stamp_instant"}).values({built, first, first}).execute());
+    for (const QString& column : {QStringLiteral("stamp"), QStringLiteral("stamp_instant")})
+        QCOMPARE(storedText(column, built), storedText(column, direct));
+
+    // SELECT: the UTC wall clock from the column without a zone, the instant from timestamptz.
+    // What that wall clock is depends on the client's zone, since the input is local time.
+    const auto utcText = [](const QDateTime& dt) { return dt.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")); };
+    QCOMPARE(storedText("stamp", built), utcText(first));
+    QVariantList rows = storedRow(built);
+    QCOMPARE(rows.size(), 1);
+    const QVariantMap row = rows.first().toMap();
+    const QDateTime wallClock = row.value(QStringLiteral("stamp")).toDateTime();
+    QCOMPARE(wallClock.date(), first.toUTC().date());
+    QCOMPARE(wallClock.time(), first.toUTC().time());
+    QCOMPARE(row.value(QStringLiteral("stamp_instant")).toDateTime().toMSecsSinceEpoch(),
+             first.toMSecsSinceEpoch());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    // read back as UTC: the same instant
+    QCOMPARE(wallClock.toMSecsSinceEpoch(), first.toMSecsSinceEpoch());
+#else
+    // read back as local time: the UTC wall clock taken for local, which is
+    // another instant unless the client is in UTC
+    QCOMPARE(wallClock.toMSecsSinceEpoch(),
+             QDateTime(first.toUTC().date(), first.toUTC().time()).toMSecsSinceEpoch());
+#endif
+
+    // UPDATE to another instant, milliseconds included
+    QVERIFY(query.update({{"stamp", second}, {"stamp_instant", second}}).where(OP::EQ("k", built)).execute());
+    QCOMPARE(storedText("stamp", built), utcText(second));
+    rows = storedRow(built);
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().toMap().value(QStringLiteral("stamp_instant")).toDateTime().toMSecsSinceEpoch(),
+             second.toMSecsSinceEpoch());
+
+    // the typed NULL
+    QVERIFY(query.update({{"stamp", nullDateTime()}, {"stamp_instant", nullDateTime()}})
+                .where(OP::EQ("k", built))
+                .execute());
+    rows = storedRow(built);
+    QCOMPARE(rows.size(), 1);
+    QVERIFY(rows.first().toMap().value(QStringLiteral("stamp")).isNull());
+    QVERIFY(rows.first().toMap().value(QStringLiteral("stamp_instant")).isNull());
+
+    // found by value in both columns, from any client zone
+    QCOMPARE(resultKeys(query.select({"k"}).where(OP::EQ("stamp", first)).perform()), (QStringList{direct}));
+    QCOMPARE(resultKeys(query.select({"k"}).where(OP::EQ("stamp_instant", first)).perform()),
+             (QStringList{direct}));
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 }
 
 /***************************************************************************************/
