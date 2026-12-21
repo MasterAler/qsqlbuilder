@@ -217,16 +217,37 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
     if (impl->having)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render(traits.strictQuotes));
     sql.append(SqlFragment::trustedSyntax(impl->order));
-    if (traits.pagination == Pagination::Unsupported && (impl->limit > 0 || impl->offset))
-        return CompileError{QStringLiteral("SQL Server pagination is not implemented")};
-    if (impl->limit > 0)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT "))).append(SqlFragment::value(impl->limit));
-    else if (impl->offset && traits.pagination == Pagination::LimitRequiredForOffset)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT -1")));
-    if (impl->offset)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OFFSET "))).append(SqlFragment::value(*impl->offset));
 
-    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile();
+    if (traits.pagination == Pagination::OffsetFetch)
+    {
+        // OFFSET/FETCH is valid after ORDER BY only, and rows of a page have
+        // no fixed order without it. TOP is not generated.
+        if (impl->limit > 0 || impl->offset)
+        {
+            if (impl->order.isEmpty())
+                return CompileError{QStringLiteral(
+                    "SQL Server pagination requires orderBy(): OFFSET/FETCH needs an explicit sort order")};
+
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OFFSET ")))
+                .append(SqlFragment::value(impl->offset ? *impl->offset : 0))
+                .append(SqlFragment::trustedSyntax(QStringLiteral(" ROWS")));
+            if (impl->limit > 0)
+                sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FETCH NEXT ")))
+                    .append(SqlFragment::value(impl->limit))
+                    .append(SqlFragment::trustedSyntax(QStringLiteral(" ROWS ONLY")));
+        }
+    }
+    else
+    {
+        if (impl->limit > 0)
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT "))).append(SqlFragment::value(impl->limit));
+        else if (impl->offset && traits.pagination == Pagination::LimitRequiredForOffset)
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT -1")));
+        if (impl->offset)
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OFFSET "))).append(SqlFragment::value(*impl->offset));
+    }
+
+    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }
 
 QVariantList Selector::perform() &&

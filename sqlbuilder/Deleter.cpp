@@ -45,7 +45,7 @@ QSqlBuilder::CompilationResult Deleter::build(const DialectTraits& traits) const
     return SqlFragment::trustedSyntax(QStringLiteral("DELETE FROM %1 WHERE ").arg(impl->table))
         .append(impl->where.render(traits.strictQuotes))
         .append(SqlFragment::trustedSyntax(QStringLiteral(";")))
-        .compile();
+        .compile(traits);
 }
 
 bool Deleter::perform() &&

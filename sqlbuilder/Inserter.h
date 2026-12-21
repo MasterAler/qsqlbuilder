@@ -28,6 +28,7 @@ public:
      */
     Inserter(const Query* q, const QStringList& fields);
     Inserter(const QString& table, const QStringList& fields);
+    // returning: a trusted RETURNING expression, or a key column name for SQL Server's OUTPUT INSERTED.
     Inserter(const QString& table, const QStringList& fields, const QString& returning);
     ~Inserter();
 

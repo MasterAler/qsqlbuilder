@@ -84,6 +84,10 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
         return QSqlBuilder::CompileError{QStringLiteral("INSERT requires a target table")};
     if (impl->fields.isEmpty() || impl->rows.isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("INSERT requires fields and at least one row of values")};
+    if (traits.maxInsertRows && impl->rows.size() > traits.maxInsertRows)
+        return QSqlBuilder::CompileError{QStringLiteral(
+            "The INSERT lists %1 rows, and this database takes at most %2 in one VALUES clause; "
+            "split it into several statements").arg(impl->rows.size()).arg(traits.maxInsertRows)};
 
     for (const auto& row : impl->rows)
     {
@@ -96,8 +100,8 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
     if (returnsRows)
     {
         if (traits.insertResult == InsertResultSyntax::Unsupported)
-            return CompileError{QStringLiteral("INSERT returning columns requires SQLite 3.35 or later "
-                                               "or PostgreSQL; SQL Server OUTPUT is not implemented")};
+            return CompileError{QStringLiteral("INSERT returning columns is unavailable on this database version: "
+                                               "SQLite needs 3.35 or later for RETURNING")};
 
         if (impl->returning)
         {
@@ -121,7 +125,18 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
         {
             if (legacyReturning->trimmed().isEmpty())
                 return CompileError{QStringLiteral("Legacy INSERT requires a RETURNING expression or a discoverable primary key")};
-            resultColumns = SqlFragment::trustedSyntax(*legacyReturning);
+
+            if (traits.insertResult == InsertResultSyntax::OutputInserted)
+            {
+                // OUTPUT reaches the stored columns through the INSERTED prefix
+                // only: the legacy key is a column name here, not an expression.
+                resultColumns = SqlFragment::trustedSyntax(QStringLiteral("INSERTED."))
+                    .append(ReferenceRenderer::identifier({*legacyReturning}, traits.strictQuotes));
+            }
+            else
+            {
+                resultColumns = SqlFragment::trustedSyntax(*legacyReturning);
+            }
         }
     }
 
@@ -147,7 +162,7 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
 
     if (returnsRows && traits.insertResult == InsertResultSyntax::Returning)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" RETURNING "))).append(std::move(resultColumns));
-    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile();
+    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }
 
 InsertResult InserterPerformer::execute() &&
@@ -165,6 +180,11 @@ InsertResult InserterPerformer::execute() &&
                 row.insert(impl->returning->at(i), values.at(i));
             result.rows.append(std::move(row));
         }
+
+        // Every returned row stands for one inserted row, so a count that
+        // disagrees with them is no count: QODBC reports 0 or -1 for INSERT ... OUTPUT.
+        if (result.rowsAffected != result.rows.size())
+            result.rowsAffected = -1;
     }
 
     return result;
@@ -175,7 +195,7 @@ QList<int> InserterPerformer::perform() &&
     auto& context = QueryContext::forExecution(m_context.get());
     const auto traits = context.versionedDialectTraits();
     QString returning = impl->primaryKey;
-    if (!impl->returning && returning.isEmpty() && traits.insertResult == InsertResultSyntax::Returning)
+    if (!impl->returning && returning.isEmpty() && traits.insertResult != InsertResultSyntax::Unsupported)
     {
         if (!context.checkConnection())
             return {};
@@ -183,10 +203,15 @@ QList<int> InserterPerformer::perform() &&
         const QString primaryKey = context.primaryKeyName(impl->table);
         if (!primaryKey.isEmpty())
         {
-            // Metadata supplies a single column name, even if it contains dots.
-            const auto quoted = ReferenceRenderer::identifier({primaryKey}, traits.strictQuotes).compile();
-            if (const auto* key = std::get_if<CompiledQuery>(&quoted))
-                returning = key->sql();
+            if (traits.insertResult == InsertResultSyntax::OutputInserted)
+                returning = primaryKey;   // compile() qualifies it with INSERTED.
+            else
+            {
+                // Metadata supplies a single column name, even if it contains dots.
+                const auto quoted = ReferenceRenderer::identifier({primaryKey}, traits.strictQuotes).compile();
+                if (const auto* key = std::get_if<CompiledQuery>(&quoted))
+                    returning = key->sql();
+            }
         }
     }
 

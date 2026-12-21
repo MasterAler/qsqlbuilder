@@ -53,8 +53,9 @@ public:
      * \param db        -- a valid, open connection; it is borrowed and must stay open
      *                     while the Query and the generators created from it are used
      * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform().
-     *                     When omitted, perform() discovers the first primary key column.
+     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform(); on SQL Server,
+     *                     which uses OUTPUT INSERTED, a key column name. When omitted, perform()
+     *                     discovers the first primary key column.
      * \throws std::invalid_argument if db is invalid, closed or its dialect cannot be resolved
      * \throws std::runtime_error if the driver of db belongs to another thread
      *                     or its thread is already gone
@@ -67,8 +68,9 @@ public:
      * \brief Query     -- legacy constructor: opens a private connection from Config
      *                     and owns it until destruction
      * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform().
-     *                     When omitted, perform() discovers the first primary key column.
+     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform(); on SQL Server,
+     *                     which uses OUTPUT INSERTED, a key column name. When omitted, perform()
+     *                     discovers the first primary key column.
      * \throws std::runtime_error if database was not opened
      */
     Query(const QString& tableName = QString(), const QString& pkey = QString());

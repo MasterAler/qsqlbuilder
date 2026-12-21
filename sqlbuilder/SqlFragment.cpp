@@ -45,4 +45,18 @@ QSqlBuilder::CompilationResult SqlFragment::compile() const
     return QSqlBuilder::CompiledQuery(m_sql, m_bindings);
 }
 
+QSqlBuilder::CompilationResult SqlFragment::compile(const DialectTraits& traits) const
+{
+    QSqlBuilder::CompilationResult result = compile();
+    if (const auto* statement = std::get_if<QSqlBuilder::CompiledQuery>(&result))
+    {
+        const int count = statement->bindings().size();
+        if (traits.maxParameters && count > traits.maxParameters)
+            return QSqlBuilder::CompileError{QStringLiteral(
+                "The statement binds %1 values, and this database takes at most %2 in one statement; "
+                "split it into several statements").arg(count).arg(traits.maxParameters)};
+    }
+    return result;
+}
+
 }
