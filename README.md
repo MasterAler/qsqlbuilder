@@ -681,6 +681,8 @@ QSQLBUILDER_TEST_MSSQL_DB=qsqlbuilder_it
 
 The CI job `integration-sqlserver` runs the same rows against a SQL Server 2022 service container.
 
+`QDateTime` through QPSQL ([#39](https://github.com/MasterAler/qsqlbuilder/issues/39)): the driver sends every value as a UTC instant. Use `timestamptz` for a point in time; it comes back as the same instant in any client zone. A `timestamp without time zone` column keeps only the wall clock of that instant in the server's session time zone, and before Qt 6.8 the driver reads that text back as local time, so it survives only where the client's zone is the session zone. For a wall clock that must not move, bind it as text. Qt 6.8.0 returns every `timestamptz` value as an invalid `QDateTime`; use a later 6.8 release.
+
 The optional PostgreSQL suite (`integration`) uses QPSQL.
 
 1. Build them with `-DQSQLBUILDER_BUILD_INTEGRATION_TESTS=ON`.
