@@ -6,6 +6,7 @@
 #include "Where.h"
 QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
+namespace QSqlBuilderInternal { struct DialectTraits; }
 
 //--------------------------- *** helpers go here *** ----------------------------------//
 
@@ -139,6 +140,7 @@ public:
     Selector offset(int offset) &&;
 
     QSqlBuilder::CompilationResult build() const;
+    QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
 
     /*!
      * \brief perform   -- executes the query, returning the data
@@ -149,7 +151,9 @@ public:
 private:
     friend class Query;
     Selector(const Query* q, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
-    QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields) const;
+    QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
+    QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,
+                                         const QSqlBuilderInternal::DialectTraits& traits) const;
 
     struct SelectorPrivate;
     std::shared_ptr<QueryContext> m_context;

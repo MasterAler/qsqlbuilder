@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QMetaType>
 #include <QSqlDatabase>
+#include <QSqlDriver>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 
@@ -50,6 +52,20 @@
 
 namespace
 {
+
+class UnknownDbmsDriver final : public QSqlDriver
+{
+public:
+    bool hasFeature(DriverFeature) const override { return false; }
+    QSqlResult* createResult() const override { return nullptr; }
+    void close() override { setOpen(false); }
+
+    bool open(const QString&, const QString&, const QString&, const QString&, int, const QString&) override
+    {
+        setOpen(true);
+        return true;
+    }
+};
 
 // A typed SQL NULL: the binding keeps the column's type instead of
 // degrading to an invalid QVariant.
@@ -686,7 +702,7 @@ EngineFixture::EngineFixture(const QString& engine, const QString& sqliteDir)
         m_returning = false;
         m_returningReason = QStringLiteral(
             "INSERT ... RETURNING is invalid T-SQL: the insert paths need OUTPUT INSERTED "
-            "(dialect work tracked in issues #12 and #13)");
+            "(tracked in issue #13)");
         return;
     }
 
@@ -749,6 +765,13 @@ private slots:
 
     void compiled_value_bindings_data();
     void compiled_value_bindings();
+
+    void dialectCompilation();
+    void connectedDialectSelection();
+    void sqliteRejectsUnknownWriteColumns();
+    void unknownDbms();
+    void insertResults_data();
+    void insertResults();
 
     void roundtrip_data();
     void roundtrip();
@@ -905,6 +928,278 @@ void RegressionTest::compiled_value_bindings()
 }
 
 /***************************************************************************************/
+
+void RegressionTest::dialectCompilation()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+    const QVariant amount = QVariant::fromValue(qlonglong{5000000000});
+    const QVariant null = nullString();
+    QString why;
+
+    const auto select = Selector("reg", {"id"}).where(OP::EQ("amount", amount)).offset(2);
+    QVERIFY2(matchesStatement(select.build(), QStringLiteral(
+        "SELECT \"reg\".\"id\" FROM \"reg\" WHERE \"amount\" = ? OFFSET ?;"), {amount, 2}, &why),
+        qPrintable(why));
+    QVERIFY2(matchesStatement(select.build(Dialect::SQLite), QStringLiteral(
+        "SELECT \"reg\".\"id\" FROM \"reg\" WHERE `amount` = ? LIMIT -1 OFFSET ?;"), {amount, 2}, &why),
+        qPrintable(why));
+    QVERIFY(std::holds_alternative<CompileError>(select.build(Dialect::SqlServer)));
+    const auto table = TableRef("reg").as("r");
+    const auto column = table["a]b"];
+    QVERIFY2(matchesStatement(Selector(table, {column}).where(column == amount).build(Dialect::SqlServer),
+        QStringLiteral("SELECT [r].[a]]b] FROM [reg] AS [r] WHERE [r].[a]]b] = ?;"), {amount}, &why),
+        qPrintable(why));
+
+    const auto insert = Inserter("reg", {"amount", "label"}).values({amount, null}).values({amount, "a"});
+    const auto plainSql = QStringLiteral("INSERT INTO reg (amount, label) VALUES (?, ?), (?, ?);");
+    const QVariantList insertBindings{amount, null, amount, "a"};
+    QVERIFY2(matchesStatement(insert.build(), plainSql, insertBindings, &why), qPrintable(why));
+    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+        QVERIFY2(matchesStatement(insert.build(dialect), plainSql, insertBindings, &why), qPrintable(why));
+    const auto returning = Inserter("reg", {"label"}).values({null}).returning({"a\"b", "id"});
+    QVERIFY2(matchesStatement(returning.build(), QStringLiteral(
+        "INSERT INTO reg (label) VALUES (?) RETURNING \"a\"\"b\", \"id\";"), {null}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(returning.build(Dialect::SQLite), QStringLiteral(
+        "INSERT INTO reg (label) VALUES (?) RETURNING `a\"b`, `id`;"), {null}, &why), qPrintable(why));
+    QVERIFY(std::holds_alternative<CompileError>(returning.build(Dialect::SqlServer)));
+    QVERIFY(std::holds_alternative<CompileError>(Inserter("reg", {"label"}).values({null}).returning({}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(
+        Inserter("reg", {"label"}).values({null}).returning({"label", "label"}).build()));
+
+    const ColumnRef writeColumn("a]b");
+    const auto update = Updater("reg", {{"a]b", null}}).where(writeColumn == amount);
+    const auto remove = Deleter("reg", (writeColumn == ColumnRef("guard")) && !OP::EQ("label", amount));
+    const auto updateSql = QStringLiteral("UPDATE reg SET \"a]b\" = ? WHERE \"a]b\" = ?;");
+    const auto deleteSql = QStringLiteral("DELETE FROM reg WHERE (\"a]b\" = \"guard\") AND (NOT (\"label\" = ?));");
+    QVERIFY2(matchesStatement(update.build(), updateSql, {null, amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(), deleteSql, {amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(update.build(Dialect::PostgreSQL), updateSql, {null, amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(Dialect::PostgreSQL), deleteSql, {amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(update.build(Dialect::SQLite), QStringLiteral(
+        "UPDATE reg SET \"a]b\" = ? WHERE `a]b` = ?;"), {null, amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(Dialect::SQLite), QStringLiteral(
+        "DELETE FROM reg WHERE (`a]b` = `guard`) AND (NOT (`label` = ?));"), {amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(update.build(Dialect::SqlServer), QStringLiteral(
+        "UPDATE reg SET [a]]b] = ? WHERE [a]]b] = ?;"), {null, amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(Dialect::SqlServer), QStringLiteral(
+        "DELETE FROM reg WHERE ([a]]b] = [guard]) AND (NOT ([label] = ?));"), {amount}, &why), qPrintable(why));
+    const auto raw = Deleter("reg", OP::Clause::trustedSql(QStringLiteral("\"id\" > 0"))).build(Dialect::SQLite);
+    QVERIFY2(matchesStatement(raw, QStringLiteral("DELETE FROM reg WHERE \"id\" > 0;"), {}, &why), qPrintable(why));
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void RegressionTest::connectedDialectSelection()
+{
+    using namespace QSqlBuilder;
+    EngineFixture fixture(QStringLiteral("sqlite"), m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+    const auto db = fixture.connection();
+    Query sqlite(db, fixture.table());
+    Query server(db, Dialect::SqlServer, fixture.table());
+    Query postgres(db, Dialect::PostgreSQL);
+    const TableRef table(fixture.table());
+    QString why;
+
+    const auto sqliteSql = QStringLiteral("SELECT \"reg_values\".\"id\" FROM \"reg_values\" LIMIT -1 OFFSET ?;");
+    QVERIFY2(matchesStatement(sqlite.select({"id"}).offset(1).build(), sqliteSql, {1}, &why), qPrintable(why));
+    QVERIFY(sqlite.select({"id"}).offset(1).perform().isEmpty());
+    QVERIFY2(!sqlite.hasError(), qPrintable(sqlite.lastError().text()));
+    QVERIFY2(matchesStatement(postgres.select(table, {table["id"]}).offset(1).build(), QStringLiteral(
+        "SELECT \"reg_values\".\"id\" FROM \"reg_values\" OFFSET ?;"), {1}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(server.select({"id"}).build(), QStringLiteral(
+        "SELECT [reg_values].[id] FROM [reg_values];"), {}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(server.update({{"k", "changed"}}).where(OP::EQ("id", 1)).build(), QStringLiteral(
+        "UPDATE reg_values SET [k] = ? WHERE [id] = ?;"), {"changed", 1}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(server.delete_(OP::EQ("id", 1)).build(), QStringLiteral(
+        "DELETE FROM reg_values WHERE [id] = ?;"), {1}, &why), qPrintable(why));
+
+    const auto refused = server.insert({"k"}).values({"unwritten"}).returning({"id"}).execute();
+    QCOMPARE(refused.status, ExecutionResult::Status::CompileError);
+    QVERIFY(refused.error.databaseText().contains(QStringLiteral("SQL Server")));
+    QVERIFY(sqlite.select({"id"}).perform().isEmpty());
+    QVERIFY2(!sqlite.hasError(), qPrintable(sqlite.lastError().text()));
+}
+
+void RegressionTest::sqliteRejectsUnknownWriteColumns()
+{
+    using namespace QSqlBuilder;
+    EngineFixture fixture(QStringLiteral("sqlite"), m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    Query query(fixture.connection(), fixture.table());
+    const auto inserted = query.insert({"id", "k", "label"})
+        .values({1, "first", "alpha"}).values({2, "second", "beta"}).execute();
+    QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
+
+    const auto updated = query.update({{"label", "changed"}})
+        .where(OP::EQ("id", 1) || OP::NEQ("misspelled", "alpha")).execute();
+    QCOMPARE(updated.status, ExecutionResult::Status::PrepareError);
+    QVERIFY2(updated.error.databaseText().contains(QStringLiteral("misspelled")), qPrintable(updated.error.text()));
+
+    const auto deleted = query.delete_(OP::EQ("misspelled", "misspelled")).execute();
+    QCOMPARE(deleted.status, ExecutionResult::Status::PrepareError);
+    QVERIFY2(deleted.error.databaseText().contains(QStringLiteral("misspelled")), qPrintable(deleted.error.text()));
+
+    const auto rows = query.select({"id", "k", "label"}).orderBy("id", Order::ASC).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows.at(0).toMap(), (QVariantMap{{"id", 1}, {"k", "first"}, {"label", "alpha"}}));
+    QCOMPARE(rows.at(1).toMap(), (QVariantMap{{"id", 2}, {"k", "second"}, {"label", "beta"}}));
+}
+
+void RegressionTest::unknownDbms()
+{
+    using namespace QSqlBuilder;
+    const auto name = QStringLiteral("issue12_unknown_dbms");
+    {
+        auto db = QSqlDatabase::addDatabase(new UnknownDbmsDriver, name);
+        QVERIFY(db.open());
+        QString message;
+        try
+        {
+            Query inferred(db);
+        }
+        catch (const std::invalid_argument& error)
+        {
+            message = QString::fromUtf8(error.what());
+        }
+        QVERIFY(message.contains(QStringLiteral("unknown DBMS")));
+        QVERIFY(message.contains(QStringLiteral("explicit Dialect")));
+        QVERIFY(db.isOpen());
+        Query explicitDialect(db, Dialect::SqlServer, "reg");
+        QString why;
+        QVERIFY2(matchesStatement(explicitDialect.select({"id"}).build(), QStringLiteral(
+            "SELECT [reg].[id] FROM [reg];"), {}, &why), qPrintable(why));
+    }
+    QSqlDatabase::removeDatabase(name);
+}
+
+void RegressionTest::insertResults_data()
+{
+    QTest::addColumn<QString>("engine");
+    QTest::newRow("sqlite") << QStringLiteral("sqlite");
+    QTest::newRow("postgresql") << QStringLiteral("postgresql");
+}
+
+void RegressionTest::insertResults()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+    const auto db = fixture.connection();
+    Query keyed(db, fixture.table(), "bogus_legacy_expression");
+    const auto withKey = keyed.insert({"k"}).values({"keyed"}).execute();
+    QVERIFY2(withKey.succeeded(), qPrintable(withKey.error.text()));
+    QCOMPARE(withKey.rowsAffected, 1);
+    QVERIFY(withKey.rows.isEmpty());
+
+    Query noKey(db, "issue12_nokey");
+    const auto codeType = engine == QStringLiteral("postgresql") ? QStringLiteral("uuid") : QStringLiteral("TEXT");
+    QVERIFY2(noKey.performSQL(QStringLiteral(
+        "CREATE TEMP TABLE issue12_nokey (label TEXT NOT NULL, "
+        "code %1 DEFAULT '10101010-2020-3030-4040-505050505050', "
+        "amount BIGINT DEFAULT 5000000000, note TEXT)").arg(codeType)).isActive(),
+        qPrintable(noKey.lastError().text()));
+
+    const auto plain = noKey.insert({"label"}).values({"plain"}).execute();
+    QVERIFY2(plain.succeeded(), qPrintable(plain.error.text()));
+    QCOMPARE(plain.rowsAffected, 1);
+    QVERIFY(plain.rows.isEmpty());
+
+    const auto bulk = noKey.insert({"label"}).values({"one"}).values({"two"}).execute();
+    QVERIFY2(bulk.succeeded(), qPrintable(bulk.error.text()));
+    QCOMPARE(bulk.rowsAffected, 2);
+    QVERIFY(bulk.rows.isEmpty());
+    QVERIFY(!bulk.generatedId);
+
+    auto returning = noKey.insert({"label"}).values({"returned"}).returning({"code", "amount", "note"});
+    if (!fixture.supportsReturning())
+    {
+        QVERIFY(std::holds_alternative<CompileError>(returning.build()));
+        const auto refused = std::move(returning).execute();
+        QCOMPARE(refused.status, ExecutionResult::Status::CompileError);
+        QVERIFY(refused.error.databaseText().contains(QStringLiteral("SQLite 3.35")));
+    }
+    else
+    {
+        const auto single = std::move(returning).execute();
+        QVERIFY2(single.succeeded(), qPrintable(single.error.text()));
+        QCOMPARE(single.rowsAffected, 1);
+        QCOMPARE(single.rows.size(), 1);
+        const auto row = single.rows.constFirst();
+        auto native = noKey.performSQL(QStringLiteral("SELECT code, amount, note FROM issue12_nokey"));
+        QVERIFY2(native.next(), qPrintable(noKey.lastError().text()));
+        QCOMPARE(row.value("code"), native.value(0));
+        QCOMPARE(row.value("code").userType(), native.value(0).userType());
+        QVERIFY(!row.value("code").isNull());
+        QCOMPARE(row.value("amount").toLongLong(), qlonglong{5000000000});
+        QCOMPARE(row.value("amount").userType(), native.value(1).userType());
+        QVERIFY(row.contains("note"));
+        QVERIFY(row.value("note").isNull());
+        native.finish();
+
+        const auto multiple = noKey.insert({"label"}).values({"three"}).values({"four"})
+            .returning({"label", "code"}).execute();
+        QVERIFY2(multiple.succeeded(), qPrintable(multiple.error.text()));
+        QCOMPARE(multiple.rowsAffected, 2);
+        QCOMPARE(multiple.rows.size(), 2);
+        QVERIFY(!multiple.generatedId);
+        QSet<QString> labels;
+        for (const auto& returned : multiple.rows)
+        {
+            labels.insert(returned.value("label").toString());
+            QCOMPARE(returned.value("code"), row.value("code"));
+        }
+        QCOMPARE(labels, (QSet<QString>{"three", "four"}));
+        QVERIFY(!noKey.insert({"label"}).values({"typo"}).returning({"missing_column"}).execute());
+    }
+
+    QSqlError failure;
+    const auto tx = noKey.withTransaction([&] {
+        QVERIFY(noKey.insert({"label"}).values({"rolled back"}).execute());
+        const auto refused = noKey.insert({"label"}).values({nullString()}).execute();
+        QVERIFY(!refused);
+        failure = refused.error;
+        const auto skipped = noKey.insert({"label"}).values({"skipped"}).execute();
+        QCOMPARE(skipped.status, ExecutionResult::Status::TransactionFailed);
+    });
+    QCOMPARE(tx.status, TransactionStatus::RolledBack);
+    QCOMPARE(tx.error, failure);
+
+    const auto stored = noKey.select({"label"}).perform();
+    QVERIFY2(!noKey.hasError(), qPrintable(noKey.lastError().text()));
+    QCOMPARE(stored.size(), fixture.supportsReturning() ? 6 : 3);
+
+    Query textKey(db, "issue12_keys");
+    const auto withoutRowId = engine == QStringLiteral("sqlite") ? QStringLiteral(" WITHOUT ROWID") : QString();
+    QVERIFY2(textKey.performSQL(QStringLiteral(
+        "CREATE TEMP TABLE issue12_keys (code %1 PRIMARY KEY, \"label`text\" TEXT)%2")
+        .arg(codeType, withoutRowId)).isActive(), qPrintable(textKey.lastError().text()));
+    const auto code = QStringLiteral("11111111-2222-3333-4444-555555555555");
+    const auto inserted = textKey.insert({"code"}).values({code}).execute();
+    QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
+    QVERIFY(!inserted.generatedId);
+    if (fixture.supportsReturning())
+    {
+        const auto secondCode = QStringLiteral("22222222-2222-3333-4444-555555555555");
+        const auto key = textKey.insert({"code"}).values({secondCode})
+                                .returning({"code", "label`text"}).execute();
+        QVERIFY2(key.succeeded(), qPrintable(key.error.text()));
+        QCOMPARE(key.rows.size(), 1);
+        QCOMPARE(QUuid(key.rows.constFirst().value("code").toString()), QUuid(secondCode));
+        QVERIFY(key.rows.constFirst().contains("label`text"));
+        QVERIFY(key.rows.constFirst().value("label`text").isNull());
+    }
+}
 
 void RegressionTest::roundtrip_data()
 {

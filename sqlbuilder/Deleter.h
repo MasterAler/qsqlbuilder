@@ -7,6 +7,7 @@
 #include "Where.h"
 QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
+namespace QSqlBuilderInternal { struct DialectTraits; }
 
 /*!
  * \brief The Deleter class
@@ -34,6 +35,7 @@ public:
     Deleter& operator=(Deleter&&);
 
     QSqlBuilder::CompilationResult build() const;
+    QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
 
     /*!
      * \brief perform   -- executes the generated query
@@ -48,6 +50,7 @@ public:
     QSqlBuilder::ExecutionResult execute() &&;
 
 private:
+    QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
     struct DeleterPrivate;
     std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<DeleterPrivate> impl;

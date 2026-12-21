@@ -3,17 +3,20 @@
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
+#include <QSet>
 #include <utility>
 
-using QSqlBuilderInternal::quoteColumn;
-using QSqlBuilderInternal::SqlFragment;
+using namespace QSqlBuilder;
+using namespace QSqlBuilderInternal;
 
 struct Inserter::InserterPrivate
 {
     QString table;
     QStringList fields;
-    QString returning;
+    QString primaryKey;
     QList<QVariantList> rows;
+    std::optional<QString> legacyReturning;
+    std::optional<QStringList> returning;
 };
 
 Inserter::Inserter(const Query* q, const QStringList& fields)
@@ -22,7 +25,13 @@ Inserter::Inserter(const Query* q, const QStringList& fields)
 { }
 
 Inserter::Inserter(const QString& table, const QStringList& fields, const QString& returning)
-    : impl(new InserterPrivate{table, fields, returning, {}})
+    : Inserter(table, fields)
+{
+    impl->legacyReturning = returning;
+}
+
+Inserter::Inserter(const QString& table, const QStringList& fields)
+    : impl(new InserterPrivate{table, fields, {}, {}})
 { }
 
 Inserter::~Inserter() = default;
@@ -49,7 +58,27 @@ InserterPerformer InserterPerformer::values(const QVariantList& data) &&
     return std::move(*this);
 }
 
-QSqlBuilder::CompilationResult InserterPerformer::build() const
+InserterPerformer InserterPerformer::returning(QStringList columns) &&
+{
+    impl->returning = std::move(columns);
+    return std::move(*this);
+}
+
+CompilationResult InserterPerformer::build() const
+{
+    if (!m_context)
+        return build(Dialect::PostgreSQL);
+    const auto traits = impl->returning ? m_context->versionedDialectTraits() : m_context->dialectTraits();
+    return compile(traits, impl->legacyReturning);
+}
+
+CompilationResult InserterPerformer::build(Dialect dialect) const
+{
+    return compile(DialectTraits::standalone(dialect), impl->legacyReturning);
+}
+
+CompilationResult InserterPerformer::compile(const DialectTraits& traits,
+                                             const std::optional<QString>& legacyReturning) const
 {
     if (impl->table.trimmed().isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("INSERT requires a target table")};
@@ -62,28 +91,45 @@ QSqlBuilder::CompilationResult InserterPerformer::build() const
             return QSqlBuilder::CompileError{QStringLiteral("INSERT row size must match the field count")};
     }
 
-    QString returning = impl->returning;
-    if (returning.isEmpty() && m_context)
+    SqlFragment resultColumns;
+    const bool returnsRows = impl->returning || legacyReturning;
+    if (returnsRows)
     {
-        const auto error = m_context->connectionError();
-        if (error.isValid())
-            return QSqlBuilder::CompileError{error.databaseText()};
+        if (traits.insertResult == InsertResultSyntax::Unsupported)
+            return CompileError{QStringLiteral("INSERT returning columns requires SQLite 3.35 or later "
+                                               "or PostgreSQL; SQL Server OUTPUT is not implemented")};
 
-        const QString primaryKey = m_context->primaryKeyName(impl->table);
-        if (!primaryKey.isEmpty())
-            returning = quoteColumn(primaryKey);
+        if (impl->returning)
+        {
+            if (impl->returning->isEmpty())
+                return CompileError{QStringLiteral("returning() requires at least one column")};
+
+            QSet<QString> seen;
+            for (const QString& name : *impl->returning)
+            {
+                if (seen.contains(name))
+                    return CompileError{QStringLiteral("Duplicate INSERT result column: %1").arg(name)};
+                if (!seen.isEmpty())
+                    resultColumns.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
+                if (traits.insertResult == InsertResultSyntax::OutputInserted)
+                    resultColumns.append(SqlFragment::trustedSyntax(QStringLiteral("INSERTED.")));
+                resultColumns.append(ReferenceRenderer::identifier({name}, traits.strictQuotes));
+                seen.insert(name);
+            }
+        }
+        else
+        {
+            if (legacyReturning->trimmed().isEmpty())
+                return CompileError{QStringLiteral("Legacy INSERT requires a RETURNING expression or a discoverable primary key")};
+            resultColumns = SqlFragment::trustedSyntax(*legacyReturning);
+        }
     }
 
-    if (returning.trimmed().isEmpty())
-        return QSqlBuilder::CompileError{QStringLiteral("INSERT requires a RETURNING expression or a discoverable primary key")};
-
-    return compile(returning);
-}
-
-QSqlBuilder::CompilationResult InserterPerformer::compile(const QString& returning) const
-{
-    auto sql = SqlFragment::trustedSyntax(QStringLiteral("INSERT INTO %1 (%2) VALUES ")
+    auto sql = SqlFragment::trustedSyntax(QStringLiteral("INSERT INTO %1 (%2)")
                                               .arg(impl->table, impl->fields.join(QStringLiteral(", "))));
+    if (returnsRows && traits.insertResult == InsertResultSyntax::OutputInserted)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OUTPUT "))).append(resultColumns);
+    sql.append(SqlFragment::trustedSyntax(QStringLiteral(" VALUES ")));
     for (auto row = impl->rows.cbegin(); row != impl->rows.cend(); ++row)
     {
         if (row != impl->rows.cbegin())
@@ -99,16 +145,52 @@ QSqlBuilder::CompilationResult InserterPerformer::compile(const QString& returni
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     }
 
-    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(" RETURNING %1;").arg(returning))).compile();
+    if (returnsRows && traits.insertResult == InsertResultSyntax::Returning)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" RETURNING "))).append(std::move(resultColumns));
+    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile();
+}
+
+InsertResult InserterPerformer::execute() &&
+{
+    auto& context = QueryContext::forExecution(m_context.get());
+    const auto executed = context.performCompiled(build());
+    InsertResult result{{executed.status, executed.error, executed.rowsAffected}, {}, std::nullopt};
+    if (impl->returning)
+    {
+        result.rows.reserve(executed.rows.size());
+        for (const auto& values : executed.rows)
+        {
+            QVariantMap row;
+            for (int i = 0; i < impl->returning->size(); ++i)
+                row.insert(impl->returning->at(i), values.at(i));
+            result.rows.append(std::move(row));
+        }
+    }
+
+    return result;
 }
 
 QList<int> InserterPerformer::perform() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    if (impl->returning.isEmpty() && !context.checkConnection())
-        return {};
+    const auto traits = context.versionedDialectTraits();
+    QString returning = impl->primaryKey;
+    if (!impl->returning && returning.isEmpty() && traits.insertResult == InsertResultSyntax::Returning)
+    {
+        if (!context.checkConnection())
+            return {};
 
-    const auto executed = context.performCompiled(build());
+        const QString primaryKey = context.primaryKeyName(impl->table);
+        if (!primaryKey.isEmpty())
+        {
+            // Metadata supplies a single column name, even if it contains dots.
+            const auto quoted = ReferenceRenderer::identifier({primaryKey}, traits.strictQuotes).compile();
+            if (const auto* key = std::get_if<CompiledQuery>(&quoted))
+                returning = key->sql();
+        }
+    }
+
+    const auto executed = context.performCompiled(compile(traits, returning));
     QList<int> ids;
     for (const auto& row : executed.rows)
         ids.append(row.first().toInt());

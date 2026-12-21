@@ -10,7 +10,7 @@ The current core borrows or owns its connection (#4), prepares statements
 with typed bindings (#5), uses that path for CRUD (#6) and decides
 transactions on the first failed operation on the connection (#7). JOINs take
 table references and predicates, and the database resolves the names (#8–#10).
-INSERT results still use RETURNING and integer IDs.
+INSERT exposes an explicit returned-column list and a typed result (#12).
 
 ## 2. Compilation and execution
 
@@ -61,7 +61,8 @@ only whether the transaction committed.
 Write safety (#7): an UPDATE without `where()` fails compilation unless
 `allRows()` allows it; DELETE always requires an explicit clause. UPDATE and
 DELETE return the affected-row count or the error from `execute()`; `perform()`
-keeps its "affected rows > 0" meaning. #12 defines generated-key policy.
+keeps its "affected rows > 0" meaning. INSERT returns its own status, count and
+any requested columns through the same prepared execution path.
 
 ## 3. Identifiers, values and trusted expressions
 
@@ -87,7 +88,7 @@ auto rows = Query(db)
 In #8, `TableRef`, `ColumnRef` and `Projection` own their names, qualifiers
 and aliases. `OP::Clause` owns its expression tree and keeps columns, bound
 QVariants and `RawSql` distinct. Predicate and projection rendering share the
-same reference renderer. It uses ANSI double quoting without a connection.
+same reference renderer. Offline compilation defaults to ANSI double quoting.
 The explicit-source overload is `Query(db).select(table, projections)`, and
 the standalone equivalent is `Selector(table, projections)`. SELECT rejects
 duplicate result keys at compile time for known names and before mapping rows
@@ -108,11 +109,11 @@ qualifies a reference only when there is nothing to guess:
 projection discovered from the base table when `select()` omits it. The
 column-pair `join()` overload and its `QSqlDatabase::record()` lookups are
 gone; there is no PreferBaseTable, Strict, schema cache or automatic
-disambiguation. An ambiguous or unknown reference is an error from the
-database. The one silent case, SQLite accepting an unresolved double-quoted
-name as a string literal, is closed by qualifying the reference, not by
-validating against metadata. Qualifying single-table WHERE columns the same
-way is a separate follow-up.
+disambiguation. The database reports ambiguous or unknown references.
+SQLite can treat an unresolved double-quoted name as a string literal.
+Single-source projections avoid that fallback through qualification.
+Generated predicates and explicit INSERT result columns use SQLite's
+backtick quoting to require identifier resolution.
 
 ## 5. Declared columns (decided in #11)
 
@@ -134,7 +135,20 @@ measurements, is in the [ADR on the issue](https://github.com/MasterAler/qsqlbui
 
 Prioritize PostgreSQL and SQLite during core refactoring. Microsoft SQL Server through QODBC is a required target for the supported release; account for OUTPUT INSERTED vs RETURNING, TOP/OFFSET FETCH, driver-appropriate identifiers, type/binary bindings and parameter limits. MySQL is not a release requirement.
 
-Use small capability/dialect decisions for genuinely divergent syntax rather than duplicating a complete builder per backend. Optional RETURNING/OUTPUT is distinct from ordinary INSERT success; never assume int keys or infer all generated IDs from lastInsertId. Test real database drivers before asserting compatibility. SQL Server binary support (#1 / #13) requires actual QODBC integration evidence.
+In #12 the Query context resolves the dialect from the open driver's DBMS
+type or the caller's override. The renderer takes quoting, pagination, JOIN
+and INSERT-result capabilities as plain values. SQLite versions before 3.35
+reject an INSERT with a requested result. Versions before 3.39 reject RIGHT
+JOIN. The context probes and caches the SQLite version when it first builds
+a statement that needs either capability. Offline compilation defaults to
+PostgreSQL and can take an explicit dialect.
+
+An ordinary INSERT succeeds without requesting or discovering a key. The
+explicit result preserves Qt's types in a map keyed by the requested column
+names. Legacy INSERT `perform()` alone discovers the key for a connected Query
+and converts the first result column to `int`. SQL Server OUTPUT and
+pagination belong to #13. SQL Server binary support (#1 / #13) requires actual
+QODBC integration evidence.
 
 ## 7. Testing and packaging
 

@@ -6,7 +6,7 @@ namespace QSqlBuilder {
 
 /*!
  * \brief The ExecutionResult struct
- * is the outcome of one UPDATE or DELETE: the number of rows the driver
+ * is the common outcome of a write: the number of rows the driver
  * reports as affected, zero included, the error that stopped the statement,
  * or the fact that it was not executed at all because its transaction had
  * already failed. It keeps neither the Query nor the builder alive.

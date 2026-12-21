@@ -1,11 +1,10 @@
 #pragma once
 
 #include "CompiledQuery.h"
+#include "DialectTraits.h"
 #include "SqlReferences.h"
 
 namespace QSqlBuilderInternal {
-
-QString quoteColumn(QString name);
 
 class SqlFragment
 {
@@ -29,11 +28,13 @@ QStringList parseSimpleName(const QString& name);
 // Renders references exactly as supplied: the database resolves bare names.
 struct ReferenceRenderer
 {
-    static SqlFragment table(const QSqlBuilder::TableRef& table);
-    static SqlFragment expression(const QSqlBuilder::ColumnRef& column);
+    static SqlFragment identifier(const QStringList& parts, IdentifierQuotes quotes);
+    static SqlFragment table(const QSqlBuilder::TableRef& table, IdentifierQuotes quotes);
+    static SqlFragment expression(const QSqlBuilder::ColumnRef& column, IdentifierQuotes quotes);
     static SqlFragment expression(const QSqlBuilder::RawSql& raw);
     static SqlFragment expression(const QVariant& value);
-    static SqlFragment projection(const QSqlBuilder::Projection& projection, const QStringList& sourceQualifier);
+    static SqlFragment projection(const QSqlBuilder::Projection& projection, const QStringList& sourceQualifier,
+                                  IdentifierQuotes quotes);
     static QString outputName(const QSqlBuilder::Projection& projection);
     static QStringList qualifier(const QSqlBuilder::TableRef& table);
 };
