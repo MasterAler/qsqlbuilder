@@ -15,7 +15,9 @@ public:
     static SqlFragment invalid(QString message);
 
     SqlFragment& append(SqlFragment fragment);
+    // compile(traits) also refuses what the dialect cannot carry in one statement.
     QSqlBuilder::CompilationResult compile() const;
+    QSqlBuilder::CompilationResult compile(const DialectTraits& traits) const;
 
 private:
     QString m_sql;

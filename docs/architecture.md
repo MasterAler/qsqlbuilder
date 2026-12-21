@@ -146,9 +146,23 @@ PostgreSQL and can take an explicit dialect.
 An ordinary INSERT succeeds without requesting or discovering a key. The
 explicit result preserves Qt's types in a map keyed by the requested column
 names. Legacy INSERT `perform()` alone discovers the key for a connected Query
-and converts the first result column to `int`. SQL Server OUTPUT and
-pagination belong to #13. SQL Server binary support (#1 / #13) requires actual
-QODBC integration evidence.
+and converts the first result column to `int`.
+
+SQL Server (decided in #13) is SQL Server 2012 or later: pagination is
+`ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`, refused without an
+explicit `orderBy()`; `TOP` is not generated, a blank sort input is no order
+on any dialect, and a negative offset is refused there. Returned columns and
+the legacy key are `OUTPUT INSERTED.<column>` before `VALUES`, so the legacy
+key is a column name there, not an expression. The compiler refuses what the
+server would reject: more than 1000 rows in one VALUES list, and more than
+2093 bound values in one statement, a conservative budget for a prepared
+statement measured on the tested QODBC configurations against the server's
+2100 parameters. QODBC reports no affected-row count for an INSERT that
+returned columns, so a count that disagrees with the returned rows is
+reported as unknown. The capabilities were measured through QODBC on SQL
+Server 2022 with Microsoft ODBC Driver 18, including the binary round trip of
+#1; the driver's own limits, which the library reports rather than works
+around, are listed in the README.
 
 ## 7. Testing and packaging
 

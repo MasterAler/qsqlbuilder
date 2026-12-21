@@ -26,7 +26,8 @@ Basic CRUD (create + read + update + delete) are implemented, by "create" an INS
 - **Qt 5.15 or Qt 6** with Core and Sql. Building the tests also requires Qt Test.
 
 CI tests Qt 5.15.2 and 6.7.2 on Windows (MSVC), and Qt 5.15.2 and 6.7.3 on Linux (GCC).
-Database tests cover SQLite (QSQLITE) and PostgreSQL (QPSQL). Other drivers are unverified.
+Database tests cover SQLite (QSQLITE), PostgreSQL (QPSQL) and SQL Server (QODBC with
+Microsoft ODBC Driver 18); see [Tests](#tests) for the verified matrix. Other drivers are unverified.
 
 ## Usage
 
@@ -144,17 +145,24 @@ driver name alone does not select SQL Server.
 
 | Feature | PostgreSQL | SQLite | SQL Server |
 |---|---|---|---|
-| Plain INSERT | Yes | Yes | Common SQL compiles |
-| Explicit returned columns | `RETURNING` | `RETURNING` since 3.35 | Unavailable |
-| SELECT pagination | `LIMIT` / `OFFSET` | `LIMIT` / `OFFSET`, with `LIMIT -1` for offset alone | Unavailable |
-| RIGHT JOIN | Yes | Since 3.39 | Common SQL compiles |
+| Plain INSERT | Yes | Yes | Yes |
+| Explicit returned columns | `RETURNING` | `RETURNING` since 3.35 | `OUTPUT INSERTED.<column>` |
+| SELECT pagination | `LIMIT` / `OFFSET` | `LIMIT` / `OFFSET`, with `LIMIT -1` for offset alone | `OFFSET ... FETCH NEXT` after a required `orderBy()` (2012 or later) |
+| RIGHT JOIN | Yes | Since 3.39 | Yes |
 
 The SQLite runtime version is queried on the first connected build that
 requests returned columns or a RIGHT JOIN, then cached in the query context.
 SQLite predicate column names and returned column names use backticks so
 that an unknown identifier raises an error. SQL Server uses bracket quoting
-for structured identifiers. SQL Server pagination and returned columns fail
-compilation.
+for structured identifiers. A page on SQL Server fails compilation without
+`orderBy()`, because OFFSET/FETCH is valid after ORDER BY only and rows have
+no fixed order without it; `TOP` is not generated, a blank sort input is no
+order on any dialect, and a negative offset is refused there. SQL Server also
+refuses at compile time what the server would reject: more than 1000 rows in
+one VALUES list, and more than 2093 bound values in one statement. The 2093 is
+the library's conservative budget for a prepared statement, measured on the
+tested QODBC configurations against the server's own limit of 2100 parameters,
+part of which the driver's call uses.
 
 ### Structured SELECT references
 
@@ -358,8 +366,12 @@ calls. An unsupported request fails compilation before the write.
 
 Use `returning({"id"})` to retrieve a generated key. `generatedId` is empty
 on the supported drivers because their `lastInsertId()` can report a
-connection-level value from a different statement. QSQLITE uses the last rowid
-and QPSQL uses the most recent sequence value. [SQLite rowid API](https://www.sqlite.org/c3ref/last_insert_rowid.html) · [QPSQL implementation](https://codebrowser.dev/qt6/qtbase/src/plugins/sqldrivers/psql/qsql_psql.cpp.html#740)
+connection-level value from a different statement. QSQLITE uses the last rowid,
+QPSQL uses the most recent sequence value, and QODBC runs
+`SELECT @@IDENTITY`, the last identity of the whole session.
+[SQLite rowid API](https://www.sqlite.org/c3ref/last_insert_rowid.html) · [QPSQL implementation](https://codebrowser.dev/qt6/qtbase/src/plugins/sqldrivers/psql/qsql_psql.cpp.html#740)
+`rowsAffected` is `-1` when the driver cannot report a count, as QODBC cannot
+for an INSERT that returned columns.
 
 Legacy `perform()` requests a key automatically and converts the first
 returned column to `int`:
@@ -376,7 +388,9 @@ For legacy `perform()` the default is the first primary-key column reported by
 Qt. Pass a trusted expression as the key, for example
 `Query("my_table", "some_col")`, to override it. The standalone
 `Inserter(table, fields, returning)` constructor still accepts a trusted
-`RETURNING` expression. Both legacy forms require `RETURNING` support.
+`RETURNING` expression. Both legacy forms need the engine's insert-result
+syntax: `RETURNING` on PostgreSQL and SQLite 3.35+, and `OUTPUT INSERTED` on
+SQL Server, where the key is a column name rather than an expression.
 
 ### Transactions
 
@@ -532,6 +546,65 @@ projection with names unique among the tables, like
 `select()` with no fields still means "every column of my table" and keeps
 working with JOINs: those columns are qualified with the table.
 
+### SQL Server through QODBC
+
+QODBC reports the DBMS, so `Query(db)` resolves the SQL Server dialect from an
+open connection; the driver name alone never selects it. Pass a connection
+string. Driver 18 encrypts by default: trust the server certificate for a
+disposable server, or configure TLS for a real one.
+
+```cpp
+QSqlDatabase db = QSqlDatabase::addDatabase("QODBC", "mssql");
+db.setDatabaseName("DRIVER={ODBC Driver 18 for SQL Server};SERVER=host,1433;"
+                   "DATABASE=db_name;UID=user;PWD=password;TrustServerCertificate=yes;");
+if (!db.open())
+{
+    qWarning() << db.lastError().text();
+    return;   // a Query over a closed connection is refused at construction
+}
+Query users(db, "users");
+auto row = users.insert({"name"}).values({"Alice"}).returning({"id"}).execute();
+// INSERT INTO users (name) OUTPUT INSERTED.[id] VALUES (?);
+auto page = users.select({"id", "name"}).orderBy("id", Order::ASC).offset(20).limit(10).perform();
+// SELECT [users].[id], [users].[name] FROM [users] ORDER BY id ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
+```
+
+Verified on SQL Server 2022 with Microsoft ODBC Driver 18 ([matrix](#tests)):
+bracketed identifiers, `INNER`/`LEFT`/`RIGHT`/`CROSS JOIN`, compound `WHERE`,
+pagination, transactions with rollback, single and multi-row INSERT with and
+without `OUTPUT`, and issue #1: a `QByteArray` with NUL bytes reaches
+`varbinary(max)` as a bound binary parameter and comes back byte for byte. So
+do typed NULLs, Unicode and long text, `QDateTime` with milliseconds, `bool`,
+`int` and 64-bit integers.
+
+Limits of the engine and the driver, reported rather than worked around:
+
+- **NULL needs a type.** QODBC binds an untyped `QVariant()` as a `varbinary`
+  NULL and a typed NULL with its own kind. SQL Server refuses the first for
+  `date`, `time` and `datetime2` columns and the second for a column of another
+  kind: bind `QVariant(QMetaType::fromType<QString>())` for a text column,
+  `QVariant(QMetaType::fromType<QByteArray>())` for a binary one, and so on.
+- **A blob is not found by value.** QODBC types a bound `QByteArray` as
+  `image`, which SQL Server cannot compare with `varbinary(max)`:
+  `OP::EQ("payload", bytes)` is a server error. Find the row by another column,
+  or write the comparison in SQL you supply.
+- **`QTime` has whole seconds.** QODBC binds and reads it through
+  `TIME_STRUCT`. A Qt 5.15 QODBC does not know the `time` type and returns a
+  SQL Server `time` column as 12 raw bytes: use `datetime2` or convert in SQL.
+- **OUTPUT needs a plain target.** The server refuses `OUTPUT` without `INTO`
+  while the table has an enabled trigger for that statement, an INSERT trigger
+  for an INSERT; the plain INSERT is unaffected.
+- **Primary keys of `#temporary` tables are not discovered.** QODBC's
+  metadata does not list them, so legacy `perform()` needs its key there.
+- **No name for an unnamed expression.** QODBC names an unaliased projection
+  expression with an empty string, and two of them fail as duplicate result
+  names. Alias expressions with `.as()`.
+- **The deprecated driver.** The `SQL Server` driver shipped with Windows (the
+  one in the message of issue #1) carries strings, blobs, numbers and
+  `datetime2` parameters, but cannot bind `QDate` or `QTime` and returns
+  `date`, `time` and `datetime2` columns as text. Microsoft ODBC Driver 17 or
+  18 is the supported one.
+
 ### Extras 
 
 ```cpp
@@ -573,17 +646,40 @@ The build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static libra
 
 ## Tests
 
-| Test environment | Qt driver | Database version |
-|---|---|---|
-| Windows, Qt 5.15.2 | QSQLITE | SQLite 3.33.0 |
-| Windows, Qt 6.7.2 | QSQLITE | SQLite 3.46.0 |
-| Linux CI, Qt 6.7.3 | QPSQL | PostgreSQL 16 |
+| Test environment | Qt driver | ODBC driver | Database version |
+|---|---|---|---|
+| Windows, Qt 5.15.2 | QSQLITE | | SQLite 3.33.0 |
+| Windows, Qt 6.7.2 | QSQLITE | | SQLite 3.46.0 |
+| Linux CI, Qt 6.7.3 | QPSQL | | PostgreSQL 16 |
+| Windows, Qt 6.7.2 | QODBC | Microsoft ODBC Driver 18.7 | SQL Server 2022, 16.0.4335 |
+| Windows, Qt 5.15.2 | QODBC | Microsoft ODBC Driver 18.7 | SQL Server 2022, 16.0.4335 |
+| Windows, Qt 6.7.2 and 5.15.2 | QODBC | deprecated `SQL Server` driver, SQLSRV32 10.00 | SQL Server 2022, without the date and time value cases |
+| Linux, Qt 6.4.2 and 5.15.13, Ubuntu 24.04 | QODBC | Microsoft ODBC Driver 18.7 | SQL Server 2022, 16.0.4335 |
+| Linux CI, Qt 6.7.3 | QODBC | Microsoft ODBC Driver 18.7.2.1 | SQL Server 2022, 16.0.4335 |
+
+SQL Server ran in the `mcr.microsoft.com/mssql/server:2022-latest` container (Developer Edition, CU28).
 
 The `unit`, `prepared` and `regression` tests run without an external server. They use disposable SQLite databases. Tests that need successful `INSERT ... RETURNING` skip on SQLite versions before 3.35. The insert result regression also checks refusal before a write on older SQLite.
 
-The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths.
+The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server.
 
-Its PostgreSQL rows are opt-in through the same `QSQLBUILDER_TEST_PG*` variables as the integration suite below and skip with a message when they are not set. Its SQL Server rows are opt-in through `QSQLBUILDER_TEST_MSSQL_ODBC`, a full ODBC connection string, and `QSQLBUILDER_TEST_MSSQL_DB`, the disposable `qsqlbuilder*` database it targets. Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables and never reuses existing ones. SQL Server insert paths skip until INSERT can emit OUTPUT INSERTED instead of RETURNING.
+Its PostgreSQL rows are opt-in through the same `QSQLBUILDER_TEST_PG*` variables as the integration suite below and skip with a message when they are not set. Its SQL Server rows are opt-in through `QSQLBUILDER_TEST_MSSQL_ODBC`, a full ODBC connection string, and `QSQLBUILDER_TEST_MSSQL_DB`, the disposable `qsqlbuilder*` database it targets. Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables and never reuses existing ones.
+
+The SQL Server rows need Microsoft ODBC Driver 17 or 18. Through the deprecated `SQL Server` driver the date and time value cases skip with a message and everything else runs. A disposable server bound to localhost, and the variables for it:
+
+```sh
+docker run -d --name qsqlbuilder-mssql -e ACCEPT_EULA=Y -e MSSQL_PID=Developer \
+    -e MSSQL_SA_PASSWORD='<strong password>' -p 127.0.0.1:14333:1433 mcr.microsoft.com/mssql/server:2022-latest
+docker exec qsqlbuilder-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '<strong password>' -C \
+    -Q "CREATE DATABASE qsqlbuilder_it"
+```
+
+```
+QSQLBUILDER_TEST_MSSQL_ODBC=DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,14333;DATABASE=qsqlbuilder_it;UID=sa;PWD=<strong password>;TrustServerCertificate=yes;
+QSQLBUILDER_TEST_MSSQL_DB=qsqlbuilder_it
+```
+
+The CI job `integration-sqlserver` runs the same rows against a SQL Server 2022 service container.
 
 The optional PostgreSQL suite (`integration`) uses QPSQL.
 

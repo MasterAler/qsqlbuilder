@@ -74,7 +74,7 @@ QSqlBuilder::CompilationResult Updater::build(const DialectTraits& traits) const
     if (impl->where)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.strictQuotes));
 
-    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile();
+    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }
 
 bool Updater::perform() &&

@@ -105,3 +105,60 @@ jobs:
 
       - name: Tests
         run: ctest --test-dir build -C Release --output-on-failure --verbose
+
+  # SQL Server coverage (issue #13): the regression suite against a
+  # disposable SQL Server 2022 service container through Microsoft ODBC
+  # Driver 18. Its SQL Server rows and smoke tests skip in every other job.
+  integration-sqlserver:
+    name: integration-ubuntu-qt6.7-sqlserver
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'QsbCi!Passw0rd'
+        ports:
+          - 14333:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P $MSSQL_SA_PASSWORD -C -b -Q 'SELECT 1' -o /dev/null"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      QSQLBUILDER_TEST_MSSQL_ODBC: 'DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,14333;DATABASE=qsqlbuilder_it;UID=sa;PWD=QsbCi!Passw0rd;TrustServerCertificate=yes;'
+      QSQLBUILDER_TEST_MSSQL_DB: qsqlbuilder_it
+    steps:
+      - uses: actions/checkout@v4
+
+      # The hosted runner image may already carry Microsoft's repository for its
+      # own release; a second entry for the same suite conflicts in apt.
+      - name: Install Microsoft ODBC Driver 18 for SQL Server
+        run: |
+          . /etc/os-release
+          if ! grep -rqs "packages.microsoft.com/ubuntu/${VERSION_ID}/prod" /etc/apt/sources.list /etc/apt/sources.list.d; then
+            curl -sSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor | sudo tee /usr/share/keyrings/microsoft.gpg > /dev/null
+            echo "deb [signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/ubuntu/${VERSION_ID}/prod ${VERSION_CODENAME} main" | sudo tee /etc/apt/sources.list.d/mssql-release.list
+          fi
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 unixodbc
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.3'
+          cache: true
+
+      - name: Create dedicated disposable test database
+        run: |
+          docker exec ${{ job.services.mssql.id }} /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'QsbCi!Passw0rd' -C -b -Q "CREATE DATABASE qsqlbuilder_it"
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure --verbose
