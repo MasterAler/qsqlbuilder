@@ -576,7 +576,9 @@ EngineFixture::EngineFixture(const QString& engine, const QString& sqliteDir)
         }
         if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QPSQL")))
         {
-            m_reason = QStringLiteral("QPSQL driver is not available in this Qt build");
+            m_status = Broken;
+            m_reason = QStringLiteral("QPSQL driver is not available in this Qt build, but the "
+                                      "PostgreSQL target is configured");
             return;
         }
 
@@ -649,7 +651,9 @@ EngineFixture::EngineFixture(const QString& engine, const QString& sqliteDir)
         }
         if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QODBC")))
         {
-            m_reason = QStringLiteral("QODBC driver is not available in this Qt build");
+            m_status = Broken;
+            m_reason = QStringLiteral("QODBC driver is not available in this Qt build, but the "
+                                      "SQL Server target is configured");
             return;
         }
 
@@ -766,6 +770,8 @@ private:
 
 void RegressionTest::initTestCase()
 {
+    QVERIFY2(m_tempDir.isValid(),
+             "failed to create a temporary directory for the disposable SQLite files");
     qInfo() << "SQLite driver available:" << QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"));
     qInfo() << "PostgreSQL target configured:" << pgConfigured();
     qInfo() << "SQL Server target configured:" << mssqlConfigured();
@@ -979,7 +985,9 @@ void RegressionTest::roundtrip()
         const auto removed = query.delete_(OP::EQ("k", name)).execute();
         QVERIFY2(removed.succeeded(), qPrintable(tag + removed.error.text()));
         QCOMPARE(removed.rowsAffected, 1);
-        QCOMPARE(query.select({"k"}).where(OP::EQ("k", name)).perform().size(), 0);
+        const QVariantList leftover = query.select({"k"}).where(OP::EQ("k", name)).perform();
+        QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
+        QCOMPARE(leftover.size(), 0);
     }
 }
 
@@ -1078,14 +1086,16 @@ void RegressionTest::update_where_order_roundtrip()
                              .execute();
     QVERIFY2(updated.succeeded(), qPrintable(updated.error.text()));
     QCOMPARE(updated.rowsAffected, 1);
-    QCOMPARE(resultKeys(query.select({"k"})
-                            .where(OP::EQ(QStringLiteral("label"), updatedLabel))
-                            .perform()),
-             QStringList{QStringLiteral("uB")});
-    QCOMPARE(resultKeys(query.select({"k"})
-                            .where(OP::EQ(QStringLiteral("label"), QStringLiteral("seedB")))
-                            .perform()),
-             QStringList{});
+    const QVariantList relabeled = query.select({"k"})
+                                       .where(OP::EQ(QStringLiteral("label"), updatedLabel))
+                                       .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(resultKeys(relabeled), QStringList{QStringLiteral("uB")});
+    const QVariantList stale = query.select({"k"})
+                                   .where(OP::EQ(QStringLiteral("label"), QStringLiteral("seedB")))
+                                   .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(resultKeys(stale), QStringList{});
 
     // compound WHERE with IN: two rows change, the third stays
     const auto widened = query.update({{QStringLiteral("amount"), 99}})
@@ -1094,22 +1104,18 @@ void RegressionTest::update_where_order_roundtrip()
                              .execute();
     QVERIFY2(widened.succeeded(), qPrintable(widened.error.text()));
     QCOMPARE(widened.rowsAffected, 2);
-    QCOMPARE(query.select({"amount"})
-                 .where(OP::EQ(QStringLiteral("k"), QStringLiteral("uA")))
-                 .perform()
-                 .first()
-                 .toMap()
-                 .value(QStringLiteral("amount"))
-                 .toLongLong(),
-             qlonglong{99});
-    QCOMPARE(query.select({"amount"})
-                 .where(OP::EQ(QStringLiteral("k"), QStringLiteral("uB")))
-                 .perform()
-                 .first()
-                 .toMap()
-                 .value(QStringLiteral("amount"))
-                 .toLongLong(),
-             qlonglong{20});
+    const QVariantList amountA = query.select({"amount"})
+                                     .where(OP::EQ(QStringLiteral("k"), QStringLiteral("uA")))
+                                     .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(amountA.size(), 1);
+    QCOMPARE(amountA.first().toMap().value(QStringLiteral("amount")).toLongLong(), qlonglong{99});
+    const QVariantList amountB = query.select({"amount"})
+                                     .where(OP::EQ(QStringLiteral("k"), QStringLiteral("uB")))
+                                     .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(amountB.size(), 1);
+    QCOMPARE(amountB.first().toMap().value(QStringLiteral("amount")).toLongLong(), qlonglong{20});
 
     // UPDATE to a typed NULL, then IS NULL finds it
     const auto nulled = query.update({{QStringLiteral("label"), nullString()}})
@@ -1194,18 +1200,20 @@ void RegressionTest::nested_clause_roundtrip()
              (QStringList{QStringLiteral("n2"), QStringLiteral("n5")}));
 
     // empty IN is deterministically false, not a broken query
-    QCOMPARE(resultKeys(query.select({"k"})
-                            .where(OP::IN(QStringLiteral("label"), QVariantList{})
-                                   && OP::EQ(QStringLiteral("flag"), true))
-                            .perform()),
-             QStringList{});
+    const QVariantList emptyIn = query.select({"k"})
+                                     .where(OP::IN(QStringLiteral("label"), QVariantList{})
+                                            && OP::EQ(QStringLiteral("flag"), true))
+                                     .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(resultKeys(emptyIn), QStringList{});
 
     // SQL three-valued semantics: a comparison bound to NULL never
     // matches, not even a stored NULL
-    QCOMPARE(resultKeys(query.select({"k"})
-                            .where(OP::EQ(QStringLiteral("label"), nullString()))
-                            .perform()),
-             QStringList{});
+    const QVariantList nullCompared = query.select({"k"})
+                                          .where(OP::EQ(QStringLiteral("label"), nullString()))
+                                          .perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(resultKeys(nullCompared), QStringList{});
 
     // IS NULL finds the stored NULL
     QCOMPARE(resultKeys(query.select({"k"})

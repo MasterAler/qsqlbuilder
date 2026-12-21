@@ -520,16 +520,9 @@ The build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static libra
 
 The `unit`, `prepared` and `regression` tests run without an external server. They use disposable SQLite databases. Tests that need `INSERT ... RETURNING` skip on SQLite versions before 3.35.
 
-The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. Its PostgreSQL and SQL Server rows are opt-in and skip with a message when not configured:
+The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths.
 
-```
-QSQLBUILDER_TEST_PGHOST, QSQLBUILDER_TEST_PGDB, QSQLBUILDER_TEST_PGUSER   (required)
-QSQLBUILDER_TEST_PGPASSWORD, QSQLBUILDER_TEST_PGPORT                      (optional)
-QSQLBUILDER_TEST_MSSQL_ODBC   -- full ODBC connection string (required for SQL Server rows)
-QSQLBUILDER_TEST_MSSQL_DB     -- the disposable qsqlbuilder* database it targets (required)
-```
-
-Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables, and never reuses existing ones. SQL Server insert paths skip until the dialect work (OUTPUT INSERTED, #12/#13) lands.
+Its PostgreSQL rows are opt-in through the same `QSQLBUILDER_TEST_PG*` variables as the integration suite below and skip with a message when they are not set. Its SQL Server rows are opt-in through `QSQLBUILDER_TEST_MSSQL_ODBC`, a full ODBC connection string, and `QSQLBUILDER_TEST_MSSQL_DB`, the disposable `qsqlbuilder*` database it targets. Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables and never reuses existing ones. SQL Server insert paths skip until INSERT can emit OUTPUT INSERTED instead of RETURNING.
 
 The optional PostgreSQL suite (`integration`) uses QPSQL.
 
