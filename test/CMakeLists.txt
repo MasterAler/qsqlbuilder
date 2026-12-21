@@ -17,6 +17,17 @@ if(QSQLBUILDER_BUILD_TESTS)
     target_link_libraries(tst_sqlbuilder_prepared PRIVATE QSqlBuilder::QSqlBuilder Qt${QT_VERSION_MAJOR}::Test)
     set_target_properties(tst_sqlbuilder_prepared PROPERTIES AUTOMOC ON)
     add_test(NAME prepared COMMAND tst_sqlbuilder_prepared)
+
+    # Regression suite (#15): data-driven checks of exact compiled SQL, ordered
+    # typed bindings and value round-trips. SQLite rows use a disposable file
+    # in a temporary directory; PostgreSQL and SQL Server rows skip unless
+    # configured via environment variables (see README.md).
+    add_executable(tst_sqlbuilder_regression tst_regression.cpp)
+    target_link_libraries(tst_sqlbuilder_regression PRIVATE
+        QSqlBuilder::QSqlBuilder
+        Qt${QT_VERSION_MAJOR}::Test)
+    set_target_properties(tst_sqlbuilder_regression PROPERTIES AUTOMOC ON)
+    add_test(NAME regression COMMAND tst_sqlbuilder_regression)
 endif()
 
 if(QSQLBUILDER_BUILD_INTEGRATION_TESTS)
