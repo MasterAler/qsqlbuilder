@@ -3,13 +3,14 @@
 #include <memory>
 
 #include "CompiledQuery.h"
+#include "Dialect.h"
 #include "SqlReferences.h"
 
 class Deleter;
 class Selector;
 class Updater;
 
-namespace QSqlBuilderInternal { class SqlFragment; }
+namespace QSqlBuilderInternal { class SqlFragment; enum class IdentifierQuotes; }
 
 namespace OP
 {
@@ -37,7 +38,7 @@ private:
 
     explicit Clause(std::shared_ptr<const Node> node);
     Clause combine(Kind kind, const Clause& other) const;
-    QSqlBuilderInternal::SqlFragment render() const;
+    QSqlBuilderInternal::SqlFragment render(QSqlBuilderInternal::IdentifierQuotes quotes) const;
 
     friend struct PredicateBuilder;
     friend class ::Deleter;

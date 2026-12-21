@@ -75,17 +75,21 @@ QStringList parseSimpleName(const QString& name)
     return parts;
 }
 
-static SqlFragment identifier(const QStringList& parts)
+SqlFragment ReferenceRenderer::identifier(const QStringList& parts, IdentifierQuotes quotes)
 {
     if (parts.isEmpty())
         return SqlFragment::invalid(QStringLiteral("Expected an identifier; use structured names or explicit RawSql for expressions"));
 
+    const QChar opening = quotes == IdentifierQuotes::Brackets ? QLatin1Char('[')
+        : quotes == IdentifierQuotes::Backticks ? QLatin1Char('`') : QLatin1Char('"');
+    const QChar closing = quotes == IdentifierQuotes::Brackets ? QLatin1Char(']') : opening;
     QStringList quoted;
-    for (const QString& part : parts)
+    for (QString part : parts)
     {
         if (part.trimmed().isEmpty() || part.contains(QChar::Null))
             return SqlFragment::invalid(QStringLiteral("An identifier component must be nonempty and contain no NUL"));
-        quoted.append(quoteColumn(part));
+        part.replace(closing, QString(2, closing));
+        quoted.append(opening + part + closing);
     }
     return SqlFragment::trustedSyntax(quoted.join(QLatin1Char('.')));
 }
@@ -95,17 +99,17 @@ QStringList ReferenceRenderer::qualifier(const TableRef& table)
     return table.m_alias ? QStringList{*table.m_alias} : table.m_parts;
 }
 
-SqlFragment ReferenceRenderer::table(const TableRef& table)
+SqlFragment ReferenceRenderer::table(const TableRef& table, IdentifierQuotes quotes)
 {
-    auto sql = identifier(table.m_parts);
+    auto sql = identifier(table.m_parts, quotes);
     if (table.m_alias)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" AS "))).append(identifier({*table.m_alias}));
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" AS "))).append(identifier({*table.m_alias}, quotes));
     return sql;
 }
 
-SqlFragment ReferenceRenderer::expression(const ColumnRef& column)
+SqlFragment ReferenceRenderer::expression(const ColumnRef& column, IdentifierQuotes quotes)
 {
-    return identifier(column.m_parts);
+    return identifier(column.m_parts, quotes);
 }
 
 SqlFragment ReferenceRenderer::expression(const RawSql& raw)
@@ -120,21 +124,22 @@ SqlFragment ReferenceRenderer::expression(const QVariant& value)
     return SqlFragment::value(value);
 }
 
-SqlFragment ReferenceRenderer::projection(const Projection& projection, const QStringList& sourceQualifier)
+SqlFragment ReferenceRenderer::projection(const Projection& projection, const QStringList& sourceQualifier,
+                                          IdentifierQuotes quotes)
 {
     SqlFragment sql;
     if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
     {
         if (column->m_parts.size() == 1 && !sourceQualifier.isEmpty())
-            sql = identifier(sourceQualifier + column->m_parts);
+            sql = identifier(sourceQualifier + column->m_parts, quotes);
         else
-            sql = expression(*column);
+            sql = expression(*column, quotes);
     }
     else
         sql = expression(std::get<RawSql>(projection.m_expression));
 
     if (projection.m_alias)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" AS "))).append(identifier({*projection.m_alias}));
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" AS "))).append(identifier({*projection.m_alias}, quotes));
     return sql;
 }
 

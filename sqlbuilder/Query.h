@@ -4,6 +4,7 @@
 #include <functional>
 #include <QStringList>
 
+#include "Dialect.h"
 #include "TransactionResult.h"
 #include "Where.h"
 
@@ -25,8 +26,6 @@ QT_FORWARD_DECLARE_CLASS(Updater)
  * It binds a database connection to a target table, performs SQL and provides
  * access to all the other rvalue-only generators. They are rvalue-only,
  * because reusing them is undefined in terms of common sense, but you can reuse this Query class.
- * It is supposed that all tables have primary key, not that it won't work without those, but the classes were
- * tesed on the data where they exist, use-case was the similar.
  *
  * Connections come two ways:
  * - Query(db, table) borrows the caller's connection. It is never opened, closed
@@ -54,20 +53,22 @@ public:
      * \param db        -- a valid, open connection; it is borrowed and must stay open
      *                     while the Query and the generators created from it are used
      * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- trusted RETURNING expression. When omitted, lookup of the
-     *                     first primary key column is deferred until needed.
-     * \throws std::invalid_argument if db is invalid or not open
+     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform().
+     *                     When omitted, perform() discovers the first primary key column.
+     * \throws std::invalid_argument if db is invalid, closed or its dialect cannot be resolved
      * \throws std::runtime_error if the driver of db belongs to another thread
      *                     or its thread is already gone
      */
     Query(const QSqlDatabase& db, const QString& tableName = QString(), const QString& pkey = QString());
+    Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect,
+          const QString& tableName = QString(), const QString& pkey = QString());
 
     /*!
      * \brief Query     -- legacy constructor: opens a private connection from Config
      *                     and owns it until destruction
      * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- trusted RETURNING expression. When omitted, lookup of the
-     *                     first primary key column is deferred until needed.
+     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform().
+     *                     When omitted, perform() discovers the first primary key column.
      * \throws std::runtime_error if database was not opened
      */
     Query(const QString& tableName = QString(), const QString& pkey = QString());

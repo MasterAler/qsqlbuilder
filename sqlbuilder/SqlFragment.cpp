@@ -4,12 +4,6 @@
 
 namespace QSqlBuilderInternal {
 
-QString quoteColumn(QString name)
-{
-    name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-    return QLatin1Char('"') + name + QLatin1Char('"');
-}
-
 SqlFragment SqlFragment::trustedSyntax(QString sql)
 {
     SqlFragment fragment;

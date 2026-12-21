@@ -104,7 +104,7 @@ auto built = Selector("my_table", {"id", "name"})
 // bindings: one QString containing r.id
 ```
 
-The other standalone forms are `Inserter(table, fields, returning).values(row)`,
+The other standalone forms are `Inserter(table, fields).values(row)`,
 `Updater(table, values)` and `Deleter(table, clause)`. Use a builder from a
 connected `Query` to call `perform()`. Calling it on a standalone builder
 throws `std::logic_error`.
@@ -124,10 +124,35 @@ throws `std::logic_error`.
   for custom placeholders or syntax the driver interprets as bind markers.
 - Use `Clause::build()` to inspect a predicate and its bindings. The deprecated `Clause(field, op, value)` constructor treats its operator and right-hand operand as trusted SQL.
 - Connected builders read metadata at build time for an omitted SELECT
-  projection and an omitted INSERT key. The explicit metadata getters also
-  query the connection on demand. Standalone builders take the projection and
-  RETURNING expression explicitly. JOINs never trigger a lookup: the database
-  resolves the references.
+  projection. Legacy INSERT `perform()` discovers an omitted key just before
+  execution. The explicit metadata getters query the connection on demand.
+  JOINs let the database resolve the references.
+
+### Dialect selection
+
+The four standalone CRUD builders use PostgreSQL syntax in `build()`. Pass
+`build(QSqlBuilder::Dialect::SQLite)` or `Dialect::SqlServer` to inspect another
+dialect without a database. Standalone SQLite compilation assumes 3.39 or
+later, which includes `RETURNING` and `RIGHT JOIN`.
+
+`Query(db)` and `Query(db, table)` use the open driver's `dbmsType()` for both
+`build()` and execution. If the driver cannot identify the DBMS, construction
+throws `std::invalid_argument`. Pass `Query(db, Dialect::PostgreSQL, table)` or
+the other matching dialect to override detection. A driver that identifies an
+unsupported DBMS is rejected. QODBC can connect to several engines, so the
+driver name alone does not select SQL Server.
+
+| Feature | PostgreSQL | SQLite | SQL Server |
+|---|---|---|---|
+| Plain INSERT | Yes | Yes | Common SQL compiles |
+| Explicit returned columns | `RETURNING` | `RETURNING` since 3.35 | Tracked in #13 |
+| SELECT pagination | `LIMIT` / `OFFSET` | `LIMIT` / `OFFSET`, with `LIMIT -1` for offset alone | Tracked in #13 |
+| RIGHT JOIN | Yes | Since 3.39 | Common SQL compiles |
+
+SQLite checks its runtime version before compiling connected statements that
+use version-dependent features. SQL Server currently uses bracket quoting for
+structured identifiers. SQL Server pagination and returned columns fail
+compilation. Live QODBC verification belongs to [issue #13](https://github.com/MasterAler/qsqlbuilder/issues/13).
 
 ### Structured SELECT references
 
@@ -307,6 +332,36 @@ bool ok = query.update({{"descr", "OLOLOLO"}}).allRows().perform();
 
 ### Insert
 
+Use `execute()` for an INSERT with a status and native Qt values:
+
+```cpp
+Query users(db, "users");
+auto plain = users.insert({"name"}).values({"Alice"}).execute();
+auto returned = users.insert({"name"}).values({"Bob"}).values({"Eve"})
+                    .returning({"id", "name", "created_at"}).execute();
+if (returned.succeeded())
+    for (const auto& row : returned.rows)
+        qInfo() << row.value("id");
+else
+    qWarning() << returned.error.text();
+```
+
+`InsertResult` reports `status`, `error`, `rowsAffected` (`-1` if the driver
+cannot report it), `rows` and optional `generatedId`. Check `succeeded()` for
+the outcome. An ordinary INSERT needs no primary key and yields an empty
+`rows` list. `returning()` takes distinct column names, quotes them as
+identifiers, and preserves their driver-supplied `QVariant` types and SQL NULLs.
+Returned rows have no guaranteed correspondence to the order of `values()`
+calls. An unsupported request fails compilation before the write.
+
+Use `returning({"id"})` to retrieve a generated key. `generatedId` is empty
+on the supported drivers because their `lastInsertId()` can report a
+connection-level value from a different statement. QSQLITE uses the last rowid
+and QPSQL uses the most recent sequence value. [SQLite rowid API](https://www.sqlite.org/c3ref/last_insert_rowid.html) · [QPSQL implementation](https://codebrowser.dev/qt6/qtbase/src/plugins/sqldrivers/psql/qsql_psql.cpp.html#740)
+
+Legacy `perform()` requests a key automatically and converts the first
+returned column to `int`:
+
 ```cpp
 auto ids = query
             .insert({"some_number", "guid", "date"})
@@ -315,13 +370,11 @@ auto ids = query
             .values({42, QUuid::createUuid().toString(), QDate::currentDate().addDays(-3)})
             .perform();
 ```
-Returns the first column of each returned row as an `int`, preserving the
-legacy result API. INSERT requires `RETURNING` support in the driver and
-database. For a connected `Query` the default is the first column of the
-primary key reported by Qt. Pass a trusted expression as the key, for example
-`Query("my_table", "some_col")`, to override it. A missing key, missing
-fields or rows, or any mismatch between the field count and a row's size fails
-compilation before execution.
+For legacy `perform()` the default is the first primary-key column reported by
+Qt. Pass a trusted expression as the key, for example
+`Query("my_table", "some_col")`, to override it. The standalone
+`Inserter(table, fields, returning)` constructor still accepts a trusted
+`RETURNING` expression. Both legacy forms require `RETURNING` support.
 
 ### Transactions
 
@@ -518,7 +571,13 @@ The build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static libra
 
 ## Tests
 
-The `unit`, `prepared` and `regression` tests run without an external server. They use disposable SQLite databases. Tests that need `INSERT ... RETURNING` skip on SQLite versions before 3.35.
+| Test environment | Qt driver | Database version |
+|---|---|---|
+| Windows, Qt 5.15.2 | QSQLITE | SQLite 3.33.0 |
+| Windows, Qt 6.7.2 | QSQLITE | SQLite 3.46.0 |
+| Linux CI, Qt 6.7.3 | QPSQL | PostgreSQL 16 |
+
+The `unit`, `prepared` and `regression` tests run without an external server. They use disposable SQLite databases. Tests that need successful `INSERT ... RETURNING` skip on SQLite versions before 3.35. The insert result regression also checks refusal before a write on older SQLite.
 
 The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths.
 

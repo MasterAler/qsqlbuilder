@@ -6,8 +6,8 @@
 #include <optional>
 #include <utility>
 
-using QSqlBuilderInternal::quoteColumn;
-using QSqlBuilderInternal::SqlFragment;
+using namespace QSqlBuilder;
+using namespace QSqlBuilderInternal;
 
 struct Updater::UpdaterPrivate
 {
@@ -44,6 +44,16 @@ Updater Updater::allRows() &&
 
 QSqlBuilder::CompilationResult Updater::build() const
 {
+    return build(m_context ? m_context->dialectTraits() : DialectTraits::standalone(Dialect::PostgreSQL));
+}
+
+QSqlBuilder::CompilationResult Updater::build(Dialect dialect) const
+{
+    return build(DialectTraits::standalone(dialect));
+}
+
+QSqlBuilder::CompilationResult Updater::build(const DialectTraits& traits) const
+{
     if (impl->table.trimmed().isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("UPDATE requires a target table")};
     if (impl->values.isEmpty())
@@ -56,12 +66,13 @@ QSqlBuilder::CompilationResult Updater::build() const
     {
         if (value != impl->values.cbegin())
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
-        sql.append(SqlFragment::trustedSyntax(quoteColumn(value.key()) + QStringLiteral(" = ")));
+        sql.append(ReferenceRenderer::identifier({value.key()}, traits.quotes));
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" = ")));
         sql.append(SqlFragment::value(value.value()));
     }
 
     if (impl->where)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render());
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.quotes));
 
     return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile();
 }

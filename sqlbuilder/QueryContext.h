@@ -2,12 +2,15 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <QString>
 #include <QStringList>
 #include <QSqlDatabase>
 #include <QSqlError>
+#include <QVersionNumber>
 
 #include "CompiledQuery.h"
+#include "DialectTraits.h"
 #include "ExecutionResult.h"
 
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
@@ -70,9 +73,12 @@ struct QueryContext
      * \throws std::invalid_argument if db is invalid or not open
      * \throws std::runtime_error if the driver belongs to another thread or has no thread left
      */
-    static std::shared_ptr<QueryContext> borrowed(const QSqlDatabase& db);
+    static std::shared_ptr<QueryContext> borrowed(const QSqlDatabase& db,
+        std::optional<QSqlBuilder::Dialect> dialect = std::nullopt);
 
     static QueryContext& forExecution(QueryContext* context);
+
+    QSqlBuilderInternal::DialectTraits dialectTraits() const;
 
     /*!
      * \brief transactionActive -- whether this thread runs a Query::withTransaction()
@@ -127,6 +133,7 @@ private:
     QueryContext() = default;
 
     QString connectionProblem() const;
+    void resolveDialect(std::optional<QSqlBuilder::Dialect> dialect);
 
     // Stores the error of the operation that just failed and hands it to the
     // transaction running on the connection, if any
@@ -134,6 +141,9 @@ private:
 
     // non-empty only for a connection this context created and owns
     QString             m_ownedConnectionName;
+    QSqlBuilder::Dialect m_dialect;
+    bool m_canProbeSQLite = false;
+    mutable QVersionNumber m_sqliteVersion;
 };
 
 /*!

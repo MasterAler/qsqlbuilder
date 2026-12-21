@@ -5,7 +5,8 @@
 
 #include <utility>
 
-using QSqlBuilderInternal::SqlFragment;
+using namespace QSqlBuilder;
+using namespace QSqlBuilderInternal;
 
 struct Deleter::DeleterPrivate
 {
@@ -28,11 +29,21 @@ Deleter& Deleter::operator=(Deleter&&) = default;
 
 QSqlBuilder::CompilationResult Deleter::build() const
 {
+    return build(m_context ? m_context->dialectTraits() : DialectTraits::standalone(Dialect::PostgreSQL));
+}
+
+QSqlBuilder::CompilationResult Deleter::build(Dialect dialect) const
+{
+    return build(DialectTraits::standalone(dialect));
+}
+
+QSqlBuilder::CompilationResult Deleter::build(const DialectTraits& traits) const
+{
     if (impl->table.trimmed().isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("DELETE requires a target table")};
 
     return SqlFragment::trustedSyntax(QStringLiteral("DELETE FROM %1 WHERE ").arg(impl->table))
-        .append(impl->where.render())
+        .append(impl->where.render(traits.quotes))
         .append(SqlFragment::trustedSyntax(QStringLiteral(";")))
         .compile();
 }

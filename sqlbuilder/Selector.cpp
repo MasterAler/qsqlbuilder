@@ -133,6 +133,16 @@ Selector Selector::offset(int offset) &&
 
 QSqlBuilder::CompilationResult Selector::build() const
 {
+    return build(m_context ? m_context->dialectTraits() : DialectTraits::standalone(Dialect::PostgreSQL));
+}
+
+QSqlBuilder::CompilationResult Selector::build(Dialect dialect) const
+{
+    return build(DialectTraits::standalone(dialect));
+}
+
+QSqlBuilder::CompilationResult Selector::build(const DialectTraits& traits) const
+{
     auto fields = impl->fields;
     if (m_context && impl->needsMetadata())
     {
@@ -153,10 +163,10 @@ QSqlBuilder::CompilationResult Selector::build() const
     if (fields.isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("SELECT requires an explicit or discoverable projection")};
 
-    return compile(fields);
+    return compile(fields, traits);
 }
 
-QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields) const
+QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields, const DialectTraits& traits) const
 {
     auto sql = SqlFragment::trustedSyntax(QStringLiteral("SELECT "));
     // SQLite can interpret an unresolved bare quoted name as a string literal.
@@ -173,9 +183,10 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         }
         if (field != fields.cbegin())
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
-        sql.append(ReferenceRenderer::projection(*field, sourceQualifier));
+        sql.append(ReferenceRenderer::projection(*field, sourceQualifier, traits.quotes));
     }
-    sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FROM "))).append(ReferenceRenderer::table(impl->table));
+    sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FROM ")))
+        .append(ReferenceRenderer::table(impl->table, traits.quotes));
 
     for (const auto& join : impl->joins)
     {
@@ -184,22 +195,28 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
             return CompileError{QStringLiteral("Unsupported JOIN type")};
         if (join.type == Join::CROSS && join.on)
             return CompileError{QStringLiteral("CROSS JOIN cannot have an ON predicate; use crossJoin()")};
+        if (join.type == Join::RIGHT && !traits.rightJoin)
+            return CompileError{QStringLiteral("RIGHT JOIN requires SQLite 3.39 or later")};
 
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN ").arg(QLatin1String(keyword))))
-            .append(ReferenceRenderer::table(join.table));
+            .append(ReferenceRenderer::table(join.table, traits.quotes));
         if (join.on)
-            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" ON "))).append(join.on->render());
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" ON "))).append(join.on->render(traits.quotes));
     }
 
     if (impl->where)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render());
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.quotes));
 
     sql.append(SqlFragment::trustedSyntax(impl->groupBy));
     if (impl->having)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render());
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render(traits.quotes));
     sql.append(SqlFragment::trustedSyntax(impl->order));
+    if (traits.pagination == Pagination::Unsupported && (impl->limit > 0 || impl->offset))
+        return CompileError{QStringLiteral("SQL Server pagination is not implemented")};
     if (impl->limit > 0)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT "))).append(SqlFragment::value(impl->limit));
+    else if (impl->offset && traits.pagination == Pagination::LimitRequiredForOffset)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT -1")));
     if (impl->offset)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OFFSET "))).append(SqlFragment::value(*impl->offset));
 

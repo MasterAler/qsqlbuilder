@@ -6,6 +6,7 @@
 add_library(QSqlBuilder STATIC
     Config.cpp
     Query.cpp
+    DialectTraits.cpp
     SqlFragment.cpp
     SqlReferences.cpp
     Selector.cpp
@@ -15,6 +16,8 @@ add_library(QSqlBuilder STATIC
     Updater.cpp
     Config.h
     CompiledQuery.h
+    Dialect.h
+    DialectTraits.h
     ExecutionResult.h
     TransactionResult.h
     Query.h
@@ -25,6 +28,7 @@ add_library(QSqlBuilder STATIC
     Where.h
     Column.h
     Inserter.h
+    InsertResult.h
     Deleter.h
     Updater.h)
 

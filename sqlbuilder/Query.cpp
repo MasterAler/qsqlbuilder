@@ -112,10 +112,12 @@ std::shared_ptr<QueryContext> QueryContext::owned()
         throw std::runtime_error(QStringLiteral("Database was not opened: %1")
                                      .arg(context->m_DB.lastError().text()).toStdString());
 
+    context->resolveDialect(std::nullopt);
     return context;
 }
 
-std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db)
+std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db,
+                                                     std::optional<QSqlBuilder::Dialect> dialect)
 {
     if (!db.isValid())
         throw std::invalid_argument("Query: a valid database connection is required");
@@ -129,7 +131,55 @@ std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db)
 
     std::shared_ptr<QueryContext> context(new QueryContext);
     context->m_DB = db;
+    context->resolveDialect(dialect);
     return context;
+}
+
+void QueryContext::resolveDialect(std::optional<QSqlBuilder::Dialect> dialect)
+{
+    using QSqlBuilder::Dialect;
+    std::optional<Dialect> detected;
+    const auto dbms = m_DB.driver()->dbmsType();
+    switch (dbms)
+    {
+    case QSqlDriver::PostgreSQL: detected = Dialect::PostgreSQL; break;
+    case QSqlDriver::SQLite: detected = Dialect::SQLite; break;
+    case QSqlDriver::MSSqlServer: detected = Dialect::SqlServer; break;
+    case QSqlDriver::UnknownDbms: break;
+    default:
+        throw std::invalid_argument("QSqlBuilder: the driver reports an unsupported DBMS");
+    }
+
+    if (!dialect && !detected)
+        throw std::invalid_argument("QSqlBuilder: unknown DBMS; pass an explicit Dialect to Query(db, dialect)");
+
+    m_dialect = dialect ? *dialect : *detected;
+    m_canProbeSQLite = !detected || detected == Dialect::SQLite;
+    QSqlBuilderInternal::DialectTraits::standalone(m_dialect);
+}
+
+QSqlBuilderInternal::DialectTraits QueryContext::dialectTraits() const
+{
+    using namespace QSqlBuilderInternal;
+    auto traits = DialectTraits::standalone(m_dialect);
+    if (m_dialect == QSqlBuilder::Dialect::SQLite && !connectionError().isValid())
+    {
+        QVersionNumber version;
+        if (m_canProbeSQLite)
+        {
+            if (m_sqliteVersion.isNull() && !transactionFailure().isValid())
+            {
+                QSqlQuery query(m_DB);
+                if (query.exec(QStringLiteral("SELECT sqlite_version()")) && query.next())
+                    m_sqliteVersion = QVersionNumber::fromString(query.value(0).toString());
+            }
+            version = m_sqliteVersion;
+        }
+        if (version < QVersionNumber(3, 35))
+            traits.insertResult = InsertResultSyntax::Unsupported;
+        traits.rightJoin = version >= QVersionNumber(3, 39);
+    }
+    return traits;
 }
 
 QueryContext& QueryContext::forExecution(QueryContext* context)
@@ -292,11 +342,7 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
         if (m_lastError.isValid())
             return {Status::ExecError, m_lastError};
     }
-    else
-    {
-        result.rowsAffected = query.numRowsAffected();
-    }
-
+    result.rowsAffected = query.numRowsAffected();
     return result;
 }
 
@@ -325,6 +371,10 @@ QString QueryContext::primaryKeyName(const QString& tableName) const
 
 Query::Query(const QSqlDatabase& db, const QString& tableName, const QString& pkey)
     : impl(QueryContext::borrowed(db)), m_tableName(tableName), m_primaryKey(pkey)
+{ }
+
+Query::Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect, const QString& tableName, const QString& pkey)
+    : impl(QueryContext::borrowed(db, dialect)), m_tableName(tableName), m_primaryKey(pkey)
 { }
 
 Query::Query(const QString& tableName, const QString& pkey)

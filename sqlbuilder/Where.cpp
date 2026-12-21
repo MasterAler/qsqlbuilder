@@ -18,9 +18,9 @@ struct Clause::Node
         QString op;
         std::variant<ColumnRef, QVariant, QVariantList, RawSql, std::monostate> operand;
 
-        SqlFragment render() const
+        SqlFragment render(IdentifierQuotes quotes) const
         {
-            auto sql = ReferenceRenderer::expression(column);
+            auto sql = ReferenceRenderer::expression(column, quotes);
             sql.append(SqlFragment::trustedSyntax(op));
             std::visit([&](const auto& rhs) {
                 using Operand = std::decay_t<decltype(rhs)>;
@@ -34,6 +34,8 @@ struct Clause::Node
                     }
                     sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
                 }
+                else if constexpr (std::is_same_v<Operand, ColumnRef>)
+                    sql.append(ReferenceRenderer::expression(rhs, quotes));
                 else if constexpr (!std::is_same_v<Operand, std::monostate>)
                     sql.append(ReferenceRenderer::expression(rhs));
             }, operand);
@@ -50,24 +52,24 @@ struct Clause::Node
 
     std::variant<Predicate, RawSql, Group> expression;
 
-    SqlFragment render() const
+    SqlFragment render(IdentifierQuotes quotes) const
     {
         if (const auto* predicate = std::get_if<Predicate>(&expression))
-            return predicate->render();
+            return predicate->render(quotes);
         if (const auto* raw = std::get_if<RawSql>(&expression))
             return ReferenceRenderer::expression(*raw);
 
         const auto& group = std::get<Group>(expression);
         if (group.kind == Kind::Not)
             return SqlFragment::trustedSyntax(QStringLiteral("NOT ("))
-                .append(group.left->render())
+                .append(group.left->render(quotes))
                 .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
 
         return SqlFragment::trustedSyntax(QStringLiteral("("))
-            .append(group.left->render())
+            .append(group.left->render(quotes))
             .append(SqlFragment::trustedSyntax(group.kind == Kind::And ? QStringLiteral(") AND (")
                                                                       : QStringLiteral(") OR (")))
-            .append(group.right->render())
+            .append(group.right->render(quotes))
             .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     }
 };
@@ -119,14 +121,14 @@ Clause Clause::operator||(const Clause& other) const
     return combine(Kind::Or, other);
 }
 
-SqlFragment Clause::render() const
+SqlFragment Clause::render(IdentifierQuotes quotes) const
 {
-    return m_node->render();
+    return m_node->render(quotes);
 }
 
 CompilationResult Clause::build() const
 {
-    return render().compile();
+    return render(IdentifierQuotes::DoubleQuotes).compile();
 }
 
 Clause EQ(const QString& fieldName, const QVariant& value)

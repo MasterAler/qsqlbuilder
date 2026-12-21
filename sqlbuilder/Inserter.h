@@ -2,10 +2,13 @@
 
 #include <memory>
 #include "CompiledQuery.h"
+#include "Dialect.h"
+#include "InsertResult.h"
 
 QT_FORWARD_DECLARE_CLASS(Query)
 QT_FORWARD_DECLARE_CLASS(InserterPerformer)
 struct QueryContext;
+namespace QSqlBuilderInternal { struct DialectTraits; }
 
 /*!
  * \brief The Inserter class
@@ -24,6 +27,7 @@ public:
      * \param fields    -- list of column names in INSERT INTO tbl (...)
      */
     Inserter(const Query* q, const QStringList& fields);
+    Inserter(const QString& table, const QStringList& fields);
     Inserter(const QString& table, const QStringList& fields, const QString& returning);
     ~Inserter();
 
@@ -52,9 +56,6 @@ private:
  * is another internal class, similar to Inserter, but
  * alredy propagated with some values, so it can execute the query.
  * Supports adding more values, like in VALUES(...),(...),(...)
- * IMPORTANT: the functional relies on "... RETURNING id;" SQL syntax,
- * has not been tested without it. That is exactly where existence of
- * primary key (or some of it's replacement) is crusial (provided in Query class).
  */
 class InserterPerformer
 {
@@ -78,17 +79,21 @@ public:
      */
     InserterPerformer values(const QVariantList& data) &&;
 
+    InserterPerformer returning(QStringList columns) &&;
     QSqlBuilder::CompilationResult build() const;
+    QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
+    QSqlBuilder::InsertResult execute() &&;
 
     /*!
-     * \brief perform   -- executes the query
+     * \brief perform   -- executes the legacy integer-returning query
      * \return          -- list of inserted records' ids  or empty list on failure,
      * also check Query's hasError() if you want to ensure the result
      */
     QList<int> perform() &&;
 
 private:
-    QSqlBuilder::CompilationResult compile(const QString& returning) const;
+    QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits,
+                                          const std::optional<QString>& legacyReturning) const;
 
     std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<Inserter::InserterPrivate> impl;

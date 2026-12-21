@@ -701,13 +701,13 @@ void sqlbuilder_unit_test::test_lazy_metadata()
     auto select = query.select();
     auto insert = query.insert({"label"}).values({QStringLiteral("new")});
     QVERIFY(std::holds_alternative<QSqlBuilder::CompileError>(select.build()));
-    QVERIFY(std::holds_alternative<QSqlBuilder::CompileError>(insert.build()));
+    const auto expectedInsert = QStringLiteral("INSERT INTO late_table (label) VALUES (?);");
+    compareStatement(insert.build(), expectedInsert, {QStringLiteral("new")});
 
     QVERIFY(exec(QStringLiteral("CREATE TABLE late_table (id INTEGER PRIMARY KEY, label TEXT)")));
     compareStatement(select.build(), QStringLiteral(
         "SELECT \"late_table\".\"id\", \"late_table\".\"label\" FROM \"late_table\";"), {});
-    compareStatement(insert.build(), QStringLiteral("INSERT INTO late_table (label) VALUES (?) RETURNING \"id\";"),
-                     {QStringLiteral("new")});
+    compareStatement(insert.build(), expectedInsert, {QStringLiteral("new")});
     QCOMPARE(query.columnNames(), (QStringList{"id", "label"}));
     QCOMPARE(query.primaryKeyName(), QStringLiteral("id"));
 
@@ -784,7 +784,7 @@ void sqlbuilder_unit_test::test_crud_bindings()
     const QVariantList first{1, label, bytes, date, amount, null};
     const QVariantList second{2, secondLabel, QByteArray("y"), date, amount, QStringLiteral("present")};
     auto insert = query.insert(fields).values(first).values(second);
-    const auto offline = Inserter(table, fields, QStringLiteral("id")).values(first).values(second).build();
+    const auto offline = Inserter(table, fields).values(first).values(second).build(QSqlBuilder::Dialect::SQLite);
     const auto* expected = std::get_if<QSqlBuilder::CompiledQuery>(&offline);
     QVERIFY(expected);
     compareStatement(insert.build(), expected->sql(), expected->bindings());
