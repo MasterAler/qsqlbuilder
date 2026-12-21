@@ -10,15 +10,15 @@ DialectTraits DialectTraits::standalone(QSqlBuilder::Dialect dialect)
     switch (dialect)
     {
     case Dialect::PostgreSQL:
-        return {IdentifierQuotes::DoubleQuotes, Pagination::LimitOffset, InsertResultSyntax::Returning,
-                IdentifierQuotes::DoubleQuotes, true};
+        return {IdentifierQuotes::DoubleQuotes, IdentifierQuotes::DoubleQuotes,
+                Pagination::LimitOffset, InsertResultSyntax::Returning, true};
     case Dialect::SQLite:
-        // SQLite can interpret an unknown double-quoted RETURNING name as a string.
-        return {IdentifierQuotes::DoubleQuotes, Pagination::LimitRequiredForOffset, InsertResultSyntax::Returning,
-                IdentifierQuotes::Backticks, true};
+        // SQLite can interpret unknown double-quoted names as strings in expressions.
+        return {IdentifierQuotes::DoubleQuotes, IdentifierQuotes::Backticks,
+                Pagination::LimitRequiredForOffset, InsertResultSyntax::Returning, true};
     case Dialect::SqlServer:
-        return {IdentifierQuotes::Brackets, Pagination::Unsupported, InsertResultSyntax::Unsupported,
-                IdentifierQuotes::Brackets, true};
+        return {IdentifierQuotes::Brackets, IdentifierQuotes::Brackets,
+                Pagination::Unsupported, InsertResultSyntax::Unsupported, true};
     }
     throw std::invalid_argument("QSqlBuilder: invalid SQL dialect");
 }

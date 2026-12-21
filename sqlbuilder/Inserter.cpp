@@ -68,7 +68,8 @@ CompilationResult InserterPerformer::build() const
 {
     if (!m_context)
         return build(Dialect::PostgreSQL);
-    return compile(m_context->dialectTraits(), impl->legacyReturning);
+    const auto traits = impl->returning ? m_context->versionedDialectTraits() : m_context->dialectTraits();
+    return compile(traits, impl->legacyReturning);
 }
 
 CompilationResult InserterPerformer::build(Dialect dialect) const
@@ -112,7 +113,7 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
                     resultColumns.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
                 if (traits.insertResult == InsertResultSyntax::OutputInserted)
                     resultColumns.append(SqlFragment::trustedSyntax(QStringLiteral("INSERTED.")));
-                resultColumns.append(ReferenceRenderer::identifier({name}, traits.insertResultQuotes));
+                resultColumns.append(ReferenceRenderer::identifier({name}, traits.strictQuotes));
                 seen.insert(name);
             }
         }
@@ -172,7 +173,7 @@ InsertResult InserterPerformer::execute() &&
 QList<int> InserterPerformer::perform() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    const auto traits = context.dialectTraits();
+    const auto traits = context.versionedDialectTraits();
     QString returning = impl->primaryKey;
     if (!impl->returning && returning.isEmpty() && traits.insertResult == InsertResultSyntax::Returning)
     {
@@ -183,7 +184,7 @@ QList<int> InserterPerformer::perform() &&
         if (!primaryKey.isEmpty())
         {
             // Metadata supplies a single column name, even if it contains dots.
-            const auto quoted = ReferenceRenderer::identifier({primaryKey}, traits.insertResultQuotes).compile();
+            const auto quoted = ReferenceRenderer::identifier({primaryKey}, traits.strictQuotes).compile();
             if (const auto* key = std::get_if<CompiledQuery>(&quoted))
                 returning = key->sql();
         }

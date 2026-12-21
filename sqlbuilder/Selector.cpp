@@ -6,6 +6,7 @@
 #include <QMetaEnum>
 #include <QSet>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -133,7 +134,12 @@ Selector Selector::offset(int offset) &&
 
 QSqlBuilder::CompilationResult Selector::build() const
 {
-    return build(m_context ? m_context->dialectTraits() : DialectTraits::standalone(Dialect::PostgreSQL));
+    if (!m_context)
+        return build(Dialect::PostgreSQL);
+
+    const bool rightJoin = std::any_of(impl->joins.cbegin(), impl->joins.cend(),
+        [](const SelectorPrivate::JoinPart& join) { return join.type == Join::RIGHT; });
+    return build(rightJoin ? m_context->versionedDialectTraits() : m_context->dialectTraits());
 }
 
 QSqlBuilder::CompilationResult Selector::build(Dialect dialect) const
@@ -201,15 +207,15 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN ").arg(QLatin1String(keyword))))
             .append(ReferenceRenderer::table(join.table, traits.quotes));
         if (join.on)
-            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" ON "))).append(join.on->render(traits.quotes));
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" ON "))).append(join.on->render(traits.strictQuotes));
     }
 
     if (impl->where)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.quotes));
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.strictQuotes));
 
     sql.append(SqlFragment::trustedSyntax(impl->groupBy));
     if (impl->having)
-        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render(traits.quotes));
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render(traits.strictQuotes));
     sql.append(SqlFragment::trustedSyntax(impl->order));
     if (traits.pagination == Pagination::Unsupported && (impl->limit > 0 || impl->offset))
         return CompileError{QStringLiteral("SQL Server pagination is not implemented")};

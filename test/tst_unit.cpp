@@ -811,8 +811,8 @@ void sqlbuilder_unit_test::test_crud_bindings()
         .where(OP::EQ(QStringLiteral("label"), secondLabel)
                && !(OP::EQ(table + QStringLiteral(".id"), 1) || OP::IS_NULL(QStringLiteral("label"))));
     compareStatement(joined.build(), QStringLiteral(
-        "SELECT \"crud_sample\".\"id\", \"label\" FROM \"crud_sample\" INNER JOIN \"r\" ON \"crud_sample\".\"id\" = \"r\".\"id\" "
-        "WHERE (\"label\" = ?) AND (NOT ((\"crud_sample\".\"id\" = ?) OR (\"label\" IS NULL)));"),
+        "SELECT \"crud_sample\".\"id\", \"label\" FROM \"crud_sample\" INNER JOIN \"r\" ON `crud_sample`.`id` = `r`.`id` "
+        "WHERE (`label` = ?) AND (NOT ((`crud_sample`.`id` = ?) OR (`label` IS NULL)));"),
         {secondLabel, 1});
     const auto joinedRows = std::move(joined).perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
@@ -1150,10 +1150,6 @@ void sqlbuilder_unit_test::test_transaction_rollback()
 
     Query query(TARGET_TABLE);
 
-    // SQLite treats an unknown double-quoted identifier in a WHERE clause as
-    // a string literal instead of an error (double-quoted string misfeature),
-    // so a NOT NULL violation is used to force a failing statement here;
-    // the unknown-column error path is covered by the PostgreSQL integration suite
     const bool ok = query.transact([&]{
         query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                         "(56, 'GUID_TR2', 'TRX_ROLLBACK')"));
@@ -1359,9 +1355,9 @@ void sqlbuilder_unit_test::test_omitted_projection_with_join()
     compareStatement(select.build(), QStringLiteral(
         "SELECT \"other_table\".\"_id\", \"other_table\".\"some_text\", \"other_table\".\"some_fkey\", "
         "\"other_table\".\"date_fkey\" FROM \"other_table\" "
-        "INNER JOIN \"some_object\" ON \"other_table\".\"some_fkey\" = \"some_object\".\"_id\" "
-        "INNER JOIN \"third_table\" ON \"other_table\".\"date_fkey\" = \"third_table\".\"_id\" "
-        "WHERE \"other_table\".\"_id\" IN (?, ?, ?) ORDER BY some_text ASC;"), {1, 2, 3});
+        "INNER JOIN \"some_object\" ON `other_table`.`some_fkey` = `some_object`.`_id` "
+        "INNER JOIN \"third_table\" ON `other_table`.`date_fkey` = `third_table`.`_id` "
+        "WHERE `other_table`.`_id` IN (?, ?, ?) ORDER BY some_text ASC;"), {1, 2, 3});
     const auto rows = std::move(select).perform();
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 3);
@@ -1388,7 +1384,7 @@ void sqlbuilder_unit_test::test_join_without_metadata()
         const auto objects = TableRef(TARGET_TABLE);
         const auto on = entries["some_fkey"] == objects["_id"];
         const QString from = QStringLiteral(
-            "FROM \"other_table\" INNER JOIN \"some_object\" ON \"other_table\".\"some_fkey\" = \"some_object\".\"_id\";");
+            "FROM \"other_table\" INNER JOIN \"some_object\" ON `other_table`.`some_fkey` = `some_object`.`_id`;");
 
         db.close();
         compareStatement(query.select(entries, {entries["some_text"]}).join(objects, on).build(),
@@ -1558,11 +1554,6 @@ void sqlbuilder_unit_test::test_error_reporting()
 {
     SKIP_WITHOUT_SQLITE();
 
-    // SQLite specifics: unknown double-quoted identifiers in WHERE/ON are
-    // treated as string literals (no error), while missing tables, unknown
-    // SET columns and arity mismatches are reported; PostgreSQL error
-    // semantics for the string-literal cases are asserted by the opt-in
-    // integration suite
     Query noQuery(QStringLiteral("no_table"));
 
     noQuery.select().perform();
@@ -1583,7 +1574,7 @@ void sqlbuilder_unit_test::test_error_reporting()
     Query query(TARGET_TABLE);
 
     query.select().where(OP::EQ(QStringLiteral("fuubar"), QStringLiteral("sOmEcRaZy_sTuFf"))).perform();
-    QVERIFY(!query.lastError().isValid());
+    QVERIFY(query.lastError().isValid());
 
     query.select({QStringLiteral("_id")}).limit(1).perform();
     QVERIFY(!query.lastError().isValid());
@@ -1596,7 +1587,7 @@ void sqlbuilder_unit_test::test_error_reporting()
     QVERIFY(query.lastError().isValid());
 
     query.delete_(OP::EQ(QStringLiteral("sdfgsdg"), 3333)).perform();
-    QVERIFY(!query.lastError().isValid());
+    QVERIFY(query.lastError().isValid());
 
     const bool noRows = query.delete_(OP::EQ(QStringLiteral("_id"), -11)).perform();
     QVERIFY(!noRows);

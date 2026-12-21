@@ -11,9 +11,9 @@ enum class InsertResultSyntax { Unsupported, Returning, OutputInserted };
 struct DialectTraits
 {
     IdentifierQuotes quotes;
+    IdentifierQuotes strictQuotes;
     Pagination pagination;
     InsertResultSyntax insertResult;
-    IdentifierQuotes insertResultQuotes;
     bool rightJoin;
 
     static DialectTraits standalone(QSqlBuilder::Dialect dialect);

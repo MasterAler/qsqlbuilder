@@ -43,7 +43,7 @@ QSqlBuilder::CompilationResult Deleter::build(const DialectTraits& traits) const
         return QSqlBuilder::CompileError{QStringLiteral("DELETE requires a target table")};
 
     return SqlFragment::trustedSyntax(QStringLiteral("DELETE FROM %1 WHERE ").arg(impl->table))
-        .append(impl->where.render(traits.quotes))
+        .append(impl->where.render(traits.strictQuotes))
         .append(SqlFragment::trustedSyntax(QStringLiteral(";")))
         .compile();
 }

@@ -88,7 +88,7 @@ auto rows = Query(db)
 In #8, `TableRef`, `ColumnRef` and `Projection` own their names, qualifiers
 and aliases. `OP::Clause` owns its expression tree and keeps columns, bound
 QVariants and `RawSql` distinct. Predicate and projection rendering share the
-same reference renderer. It uses ANSI double quoting without a connection.
+same reference renderer. Offline compilation defaults to ANSI double quoting.
 The explicit-source overload is `Query(db).select(table, projections)`, and
 the standalone equivalent is `Selector(table, projections)`. SELECT rejects
 duplicate result keys at compile time for known names and before mapping rows
@@ -109,11 +109,11 @@ qualifies a reference only when there is nothing to guess:
 projection discovered from the base table when `select()` omits it. The
 column-pair `join()` overload and its `QSqlDatabase::record()` lookups are
 gone; there is no PreferBaseTable, Strict, schema cache or automatic
-disambiguation. An ambiguous or unknown reference is an error from the
-database. The one silent case, SQLite accepting an unresolved double-quoted
-name as a string literal, is closed by qualifying the reference, not by
-validating against metadata. Qualifying single-table WHERE columns the same
-way is a separate follow-up.
+disambiguation. The database reports ambiguous or unknown references.
+SQLite can treat an unresolved double-quoted name as a string literal.
+Single-source projections avoid that fallback through qualification.
+Generated predicates and explicit INSERT result columns use SQLite's
+backtick quoting to require identifier resolution.
 
 ## 5. Declared columns (decided in #11)
 
@@ -139,8 +139,9 @@ In #12 the Query context resolves the dialect from the open driver's DBMS
 type or the caller's override. The renderer takes quoting, pagination, JOIN
 and INSERT-result capabilities as plain values. SQLite versions before 3.35
 reject an INSERT with a requested result. Versions before 3.39 reject RIGHT
-JOIN. Offline compilation defaults to PostgreSQL and can take an explicit
-dialect.
+JOIN. The context probes and caches the SQLite version when it first builds
+a statement that needs either capability. Offline compilation defaults to
+PostgreSQL and can take an explicit dialect.
 
 An ordinary INSERT succeeds without requesting or discovering a key. The
 explicit result preserves Qt's types in a map keyed by the requested column

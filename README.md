@@ -145,14 +145,16 @@ driver name alone does not select SQL Server.
 | Feature | PostgreSQL | SQLite | SQL Server |
 |---|---|---|---|
 | Plain INSERT | Yes | Yes | Common SQL compiles |
-| Explicit returned columns | `RETURNING` | `RETURNING` since 3.35 | Tracked in #13 |
-| SELECT pagination | `LIMIT` / `OFFSET` | `LIMIT` / `OFFSET`, with `LIMIT -1` for offset alone | Tracked in #13 |
+| Explicit returned columns | `RETURNING` | `RETURNING` since 3.35 | Unavailable |
+| SELECT pagination | `LIMIT` / `OFFSET` | `LIMIT` / `OFFSET`, with `LIMIT -1` for offset alone | Unavailable |
 | RIGHT JOIN | Yes | Since 3.39 | Common SQL compiles |
 
-SQLite checks its runtime version before compiling connected statements that
-use version-dependent features. SQL Server currently uses bracket quoting for
-structured identifiers. SQL Server pagination and returned columns fail
-compilation. Live QODBC verification belongs to [issue #13](https://github.com/MasterAler/qsqlbuilder/issues/13).
+The SQLite runtime version is queried on the first connected build that
+requests returned columns or a RIGHT JOIN, then cached in the query context.
+SQLite predicate column names and returned column names use backticks so
+that an unknown identifier raises an error. SQL Server uses bracket quoting
+for structured identifiers. SQL Server pagination and returned columns fail
+compilation.
 
 ### Structured SELECT references
 
@@ -497,8 +499,8 @@ calls are arranged differently: JOIN … ON, WHERE, HAVING, then pagination.
 `having(OP::Clause)` accepts the same predicates as WHERE and ON. Repeated
 `having()` calls replace the predicate, including its bindings.
 
-`Join::RIGHT` emits RIGHT JOIN and lets the driver report unsupported syntax.
-SQLite supports RIGHT JOIN starting with [3.39.0](https://sqlite.org/releaselog/3_39_0.html).
+On a connected SQLite database, `Join::RIGHT` fails compilation before
+[SQLite 3.39.0](https://sqlite.org/releaselog/3_39_0.html).
 For FULL JOIN, use `performSQL()` or `QSqlQuery` with a database that supports it.
 
 The column-pair overload `join("table", {"a", "b"}, type)` is gone: it picked a

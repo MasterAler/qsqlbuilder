@@ -79,6 +79,7 @@ struct QueryContext
     static QueryContext& forExecution(QueryContext* context);
 
     QSqlBuilderInternal::DialectTraits dialectTraits() const;
+    QSqlBuilderInternal::DialectTraits versionedDialectTraits() const;
 
     /*!
      * \brief transactionActive -- whether this thread runs a Query::withTransaction()

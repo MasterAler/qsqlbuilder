@@ -768,6 +768,7 @@ private slots:
 
     void dialectCompilation();
     void connectedDialectSelection();
+    void sqliteRejectsUnknownWriteColumns();
     void unknownDbms();
     void insertResults_data();
     void insertResults();
@@ -941,7 +942,7 @@ void RegressionTest::dialectCompilation()
         "SELECT \"reg\".\"id\" FROM \"reg\" WHERE \"amount\" = ? OFFSET ?;"), {amount, 2}, &why),
         qPrintable(why));
     QVERIFY2(matchesStatement(select.build(Dialect::SQLite), QStringLiteral(
-        "SELECT \"reg\".\"id\" FROM \"reg\" WHERE \"amount\" = ? LIMIT -1 OFFSET ?;"), {amount, 2}, &why),
+        "SELECT \"reg\".\"id\" FROM \"reg\" WHERE `amount` = ? LIMIT -1 OFFSET ?;"), {amount, 2}, &why),
         qPrintable(why));
     QVERIFY(std::holds_alternative<CompileError>(select.build(Dialect::SqlServer)));
     const auto table = TableRef("reg").as("r");
@@ -966,21 +967,25 @@ void RegressionTest::dialectCompilation()
     QVERIFY(std::holds_alternative<CompileError>(
         Inserter("reg", {"label"}).values({null}).returning({"label", "label"}).build()));
 
-    const auto update = Updater("reg", {{"a]b", null}}).where(OP::EQ(column, amount));
-    const auto remove = Deleter("reg", OP::EQ(column, amount));
-    const auto updateSql = QStringLiteral("UPDATE reg SET \"a]b\" = ? WHERE \"r\".\"a]b\" = ?;");
-    const auto deleteSql = QStringLiteral("DELETE FROM reg WHERE \"r\".\"a]b\" = ?;");
+    const ColumnRef writeColumn("a]b");
+    const auto update = Updater("reg", {{"a]b", null}}).where(writeColumn == amount);
+    const auto remove = Deleter("reg", (writeColumn == ColumnRef("guard")) && !OP::EQ("label", amount));
+    const auto updateSql = QStringLiteral("UPDATE reg SET \"a]b\" = ? WHERE \"a]b\" = ?;");
+    const auto deleteSql = QStringLiteral("DELETE FROM reg WHERE (\"a]b\" = \"guard\") AND (NOT (\"label\" = ?));");
     QVERIFY2(matchesStatement(update.build(), updateSql, {null, amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(remove.build(), deleteSql, {amount}, &why), qPrintable(why));
-    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite})
-    {
-        QVERIFY2(matchesStatement(update.build(dialect), updateSql, {null, amount}, &why), qPrintable(why));
-        QVERIFY2(matchesStatement(remove.build(dialect), deleteSql, {amount}, &why), qPrintable(why));
-    }
+    QVERIFY2(matchesStatement(update.build(Dialect::PostgreSQL), updateSql, {null, amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(Dialect::PostgreSQL), deleteSql, {amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(update.build(Dialect::SQLite), QStringLiteral(
+        "UPDATE reg SET \"a]b\" = ? WHERE `a]b` = ?;"), {null, amount}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(Dialect::SQLite), QStringLiteral(
+        "DELETE FROM reg WHERE (`a]b` = `guard`) AND (NOT (`label` = ?));"), {amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(update.build(Dialect::SqlServer), QStringLiteral(
-        "UPDATE reg SET [a]]b] = ? WHERE [r].[a]]b] = ?;"), {null, amount}, &why), qPrintable(why));
+        "UPDATE reg SET [a]]b] = ? WHERE [a]]b] = ?;"), {null, amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(remove.build(Dialect::SqlServer), QStringLiteral(
-        "DELETE FROM reg WHERE [r].[a]]b] = ?;"), {amount}, &why), qPrintable(why));
+        "DELETE FROM reg WHERE ([a]]b] = [guard]) AND (NOT ([label] = ?));"), {amount}, &why), qPrintable(why));
+    const auto raw = Deleter("reg", OP::Clause::trustedSql(QStringLiteral("\"id\" > 0"))).build(Dialect::SQLite);
+    QVERIFY2(matchesStatement(raw, QStringLiteral("DELETE FROM reg WHERE \"id\" > 0;"), {}, &why), qPrintable(why));
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -1016,6 +1021,35 @@ void RegressionTest::connectedDialectSelection()
     QVERIFY(refused.error.databaseText().contains(QStringLiteral("SQL Server")));
     QVERIFY(sqlite.select({"id"}).perform().isEmpty());
     QVERIFY2(!sqlite.hasError(), qPrintable(sqlite.lastError().text()));
+}
+
+void RegressionTest::sqliteRejectsUnknownWriteColumns()
+{
+    using namespace QSqlBuilder;
+    EngineFixture fixture(QStringLiteral("sqlite"), m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    Query query(fixture.connection(), fixture.table());
+    const auto inserted = query.insert({"id", "k", "label"})
+        .values({1, "first", "alpha"}).values({2, "second", "beta"}).execute();
+    QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
+
+    const auto updated = query.update({{"label", "changed"}})
+        .where(OP::EQ("id", 1) || OP::NEQ("misspelled", "alpha")).execute();
+    QCOMPARE(updated.status, ExecutionResult::Status::PrepareError);
+    QVERIFY2(updated.error.databaseText().contains(QStringLiteral("misspelled")), qPrintable(updated.error.text()));
+
+    const auto deleted = query.delete_(OP::EQ("misspelled", "misspelled")).execute();
+    QCOMPARE(deleted.status, ExecutionResult::Status::PrepareError);
+    QVERIFY2(deleted.error.databaseText().contains(QStringLiteral("misspelled")), qPrintable(deleted.error.text()));
+
+    const auto rows = query.select({"id", "k", "label"}).orderBy("id", Order::ASC).perform();
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows.at(0).toMap(), (QVariantMap{{"id", 1}, {"k", "first"}, {"label", "alpha"}}));
+    QCOMPARE(rows.at(1).toMap(), (QVariantMap{{"id", 2}, {"k", "second"}, {"label", "beta"}}));
 }
 
 void RegressionTest::unknownDbms()

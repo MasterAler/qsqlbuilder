@@ -160,8 +160,13 @@ void QueryContext::resolveDialect(std::optional<QSqlBuilder::Dialect> dialect)
 
 QSqlBuilderInternal::DialectTraits QueryContext::dialectTraits() const
 {
+    return QSqlBuilderInternal::DialectTraits::standalone(m_dialect);
+}
+
+QSqlBuilderInternal::DialectTraits QueryContext::versionedDialectTraits() const
+{
     using namespace QSqlBuilderInternal;
-    auto traits = DialectTraits::standalone(m_dialect);
+    auto traits = dialectTraits();
     if (m_dialect == QSqlBuilder::Dialect::SQLite && !connectionError().isValid())
     {
         QVersionNumber version;
