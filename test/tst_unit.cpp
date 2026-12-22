@@ -760,10 +760,14 @@ void sqlbuilder_unit_test::test_compile_typed_writes()
     compareStatement(twice.build(), QStringLiteral("UPDATE \"users\" SET \"name\" = ?, \"NAME\" = ?;"), both);
     compareStatement(twice.build(QSqlBuilder::Dialect::SqlServer),
                      QStringLiteral("UPDATE [users] SET [name] = ?, [NAME] = ?;"), both);
-    // \u0438\u043C\u044F and \u0418\u043C\u044F differ beyond ASCII: two columns on SQLite too
-    compareStatement(Updater(u).set(u.table["\u0438\u043C\u044F"], "first").set(u.table["\u0418\u043C\u044F"], "second").allRows()
+    // The folding stops at ASCII: the Cyrillic names below differ in their first letter
+    // alone and are two columns on SQLite too. Built from code points, as literals lose
+    // them where the compiler's code page has no Cyrillic
+    const QString lowerName = QString(QChar(0x0438)) + QChar(0x043C) + QChar(0x044F);
+    const QString upperName = QString(QChar(0x0418)) + QChar(0x043C) + QChar(0x044F);
+    compareStatement(Updater(u).set(u.table[lowerName], "first").set(u.table[upperName], "second").allRows()
                          .build(QSqlBuilder::Dialect::SQLite),
-                     QStringLiteral("UPDATE \"users\" SET \"\u0438\u043C\u044F\" = ?, \"\u0418\u043C\u044F\" = ?;"), both);
+                     QStringLiteral("UPDATE \"users\" SET \"") + lowerName + "\" = ?, \"" + upperName + "\" = ?;", both);
     QVERIFY2(refusal(Updater(u).set(u.name, "a").set(ColumnRef("NAME"), "b").where(u.id == 1)
                           .build(QSqlBuilder::Dialect::SQLite),
                      QStringLiteral("Duplicate SET column: NAME")),
