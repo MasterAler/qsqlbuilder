@@ -4,16 +4,29 @@
 #include "CompiledQuery.h"
 #include "Dialect.h"
 #include "InsertResult.h"
+#include "SqlReferences.h"
 
 QT_FORWARD_DECLARE_CLASS(Query)
 QT_FORWARD_DECLARE_CLASS(InserterPerformer)
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
+namespace QSqlBuilder
+{
+template <typename... Types> class TypedInserter;
+template <typename... Types> class TypedInserterPerformer;
+}
 
 /*!
  * \brief The Inserter class
  * is a INSERT SQL query generator. Two classes are
  * used, so that performing a query without providing values is not possible.
+ *
+ * Two forms share the class:
+ * - the legacy one, \c insert(fields) or \c Inserter(table, fields): a trusted SQL
+ *   target string and field names rendered as given;
+ * - the structured one behind the typed \c insert(table, columns...) of
+ *   TypedInserter.h: a quoted table reference and column references, checked
+ *   at build like UPDATE.
  */
 class Inserter
 {
@@ -43,6 +56,10 @@ public:
     InserterPerformer values(const QVariantList& data) &&;
 
 private:
+    template <typename... Types> friend class QSqlBuilder::TypedInserter;
+    // The structured form for the typed insert(): a null context compiles offline
+    Inserter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields);
+
     struct InserterPrivate;
     std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<InserterPrivate> impl;
@@ -93,6 +110,9 @@ public:
     QList<int> perform() &&;
 
 private:
+    template <typename... Types> friend class QSqlBuilder::TypedInserterPerformer;
+    // returning() of the typed insert(): references of the target, checked at build like the fields
+    void returningColumns(QList<QSqlBuilder::ColumnRef> columns);
     QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits,
                                           const std::optional<QString>& legacyReturning) const;
 

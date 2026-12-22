@@ -81,6 +81,18 @@ collation. Identifiers are quoted component by component, assignment names
 unqualified. The target and ownership checks are shared helpers for the INSERT
 of #41.
 
+Typed INSERT (#41): `insert(table, columns...)` returns `TypedInserter<Types...>`,
+the columns' types being its template parameters, so every later `values()` is
+checked against them: arity and value rules select one of three overloads
+written once for both builder states, the refusals instantiating a tag that
+names the problem, `Counts<columns, values>` or
+`ValueMismatch<position, expected, actual>`. Nothing can be built or executed
+before a row is in, the two states wrapping `Inserter` and `InserterPerformer`
+rather than keeping a statement of their own: rows are appended through the
+existing `values(QVariantList)`, and the SQL, dialects, limits and execution
+stay non-template. Fields and returned columns are references validated like
+the UPDATE's, and the string-list `insert()` is untouched.
+
 ## 3. Identifiers, values and trusted expressions
 
 Identifiers cannot be bound as SQL parameters. Model references structurally; qualify and quote each component using database-appropriate rules. Legacy plain names and qualified strings can be supported with a documented parser/validation strategy. Distinguish:

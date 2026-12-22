@@ -22,6 +22,7 @@
 #include "Query.h"
 #include "Selector.h"
 #include "Inserter.h"
+#include "TypedInserter.h"
 #include "Deleter.h"
 #include "Updater.h"
 
@@ -58,6 +59,7 @@ private slots:
     void test_compile_references();
     void test_compile_declared_columns();
     void test_compile_typed_writes();
+    void test_compile_typed_insert();
     void test_compile_projection_validation();
     void test_compile_joins();
     void test_compile_join_validation();
@@ -98,6 +100,7 @@ private slots:
     void test_structured_having();
     void test_declared_columns();
     void test_typed_writes();
+    void test_typed_insert();
     void test_error_reporting();
     void test_column_getter();
 
@@ -341,6 +344,83 @@ struct Members
 
     operator QSqlBuilder::TableRef() const { return table; }
 };
+
+// The same for a typed insert: what insert(), values(), returning(), build() and execute()
+// return, decided without instantiating a body. A refused values() is Rejected; a builder
+// without a row has no build(), execute() or returning() to find.
+struct Inserts
+{
+    template <typename Query, typename Table, typename... Columns>
+    auto operator()(const Query& query, const Table& table, const Columns&... columns) const
+        -> decltype(query.insert(table, columns...));
+};
+
+struct Values
+{
+    template <typename Builder, typename... Args>
+    auto operator()(Builder&& builder, Args&&... args) const
+        -> decltype(std::move(builder).values(std::forward<Args>(args)...));
+};
+
+struct ValuesInPlace
+{
+    template <typename Builder, typename... Args>
+    auto operator()(Builder& builder, Args&&... args) const -> decltype(builder.values(std::forward<Args>(args)...));
+};
+
+struct Returns
+{
+    template <typename Builder, typename Columns>
+    auto operator()(Builder&& builder, Columns&& columns) const
+        -> decltype(std::move(builder).returning(std::forward<Columns>(columns)));
+};
+
+struct Builds
+{
+    template <typename Builder>
+    auto operator()(const Builder& builder) const -> decltype(builder.build());
+};
+
+struct Executes
+{
+    template <typename Builder>
+    auto operator()(Builder&& builder) const -> decltype(std::move(builder).execute());
+};
+
+struct Performs
+{
+    template <typename Builder>
+    auto operator()(Builder&& builder) const -> decltype(std::move(builder).perform());
+};
+
+// A refused typed insert: build() says why, execute() reports the same as a compile error,
+// and nothing reaches the driver
+template <typename Builder>
+bool refusedInsert(Builder& builder, const QString& expected)
+{
+    const auto built = builder.build();
+    const auto* error = std::get_if<QSqlBuilder::CompileError>(&built);
+    const auto result = std::move(builder).execute();
+    return error && error->message.contains(expected)
+        && result.status == QSqlBuilder::ExecutionResult::Status::CompileError
+        && result.rowsAffected == -1
+        && result.error.databaseText().contains(expected);
+}
+
+// A table for the typed insert, with the columns it uses
+struct Accounts
+{
+    explicit Accounts(QString alias = {})
+        : table(QSqlBuilder::aliased(QStringLiteral("accounts"), alias)) {}
+
+    QSqlBuilder::TableRef table;
+    QSqlBuilder::Column<qlonglong> id     {table, "id"};
+    QSqlBuilder::Column<QString>   name   {table, "name"};
+    QSqlBuilder::Column<qlonglong> roleId {table, "role_id"};
+    QSqlBuilder::Column<bool>      active {table, "active"};
+
+    operator QSqlBuilder::TableRef() const { return table; }
+};
 }
 
 void sqlbuilder_unit_test::test_compile_predicates()
@@ -401,6 +481,117 @@ void sqlbuilder_unit_test::test_compile_references()
                      {QStringLiteral("r.id")});
     compareStatement(Selector("main.users", {"*"}).build(),
                      QStringLiteral("SELECT * FROM \"main\".\"users\";"), {});
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void sqlbuilder_unit_test::test_compile_typed_insert()
+{
+    using namespace QSqlBuilder;
+    using QSqlBuilderInternal::Rejected;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+
+    // The columns fix the type of the builder, and so of every later row: the arity and each
+    // value are checked before anything is bound, and a refused call is named, never untyped
+    using Full = TypedInserter<QString, bool, qlonglong>;
+    using Rows = TypedInserterPerformer<QString, bool, qlonglong>;
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users, Column<QString>, Column<bool>, Column<qlonglong>>, Full>);
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, TableRef, Column<QString>>, TypedInserter<QString>>);
+    // The string-list form keeps its callers on either Qt: a QList<QString> is a QStringList on
+    // Qt 6 and converts to one on Qt 5
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QStringList>, Inserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QList<QString>>, Inserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Full, const char*, bool, int>, Rows>);        // widened
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Full, QString, bool, SqlNull>, Rows>);         // typed NULL
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Rows, const char*, bool, int>, Rows>);         // a later row
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Full, const char*, bool>, Rejected>);          // too few
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Full, const char*, bool, int, int>, Rejected>);// too many
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Full, int, bool, int>, Rejected>);             // a number for the text column
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Rows, const char*, int, bool>, Rejected>);     // the second row swapped
+    static_assert(std::is_same_v<std::invoke_result_t<Values, TypedInserter<int>, qlonglong>, Rejected>);    // narrowing
+    static_assert(std::is_same_v<std::invoke_result_t<Values, TypedInserter<double>, qlonglong>, Rejected>);
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Full, QVariant, bool, int>, Rejected>);        // QVariant included
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Full, QString, bool, Column<qlonglong>>, Rejected>); // a column is no value
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users>, Rejected>);                    // no column
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users, const char*>, Rejected>);       // a name where a column goes
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QString, Column<QString>>, Rejected>); // a table name string
+
+    // Two states: nothing is built, run or returned before a row is in; the row state takes
+    // no legacy perform(); both are rvalue-only
+    static_assert(!std::is_invocable_v<Builds, Full>);
+    static_assert(!std::is_invocable_v<Executes, Full>);
+    static_assert(!std::is_invocable_v<Returns, Full, std::initializer_list<ColumnRef>>);
+    static_assert(std::is_invocable_r_v<Rows, Returns, Rows, std::initializer_list<ColumnRef>>);
+    static_assert(std::is_invocable_v<Builds, Rows>);
+    static_assert(std::is_invocable_v<Executes, Rows>);
+    static_assert(!std::is_invocable_v<Performs, Rows>);
+    static_assert(!std::is_invocable_v<ValuesInPlace, Full, const char*, bool, int>);
+
+    const Users u;
+    const Roles r;
+    const auto nullRole = QSqlBuilderInternal::AssignmentBinding<Column<qlonglong>>::bind(SqlNull{});
+
+    // The README shape, compiled offline: fields in the order given, which is not alphabetical
+    // here, rows in the order of the calls, the integers widened to the column's type and the
+    // NULL typed by the column
+    auto insert = TypedInserter(u, u.name, u.active, u.roleId).values("Alice", true, 42).values("Bob", false, sqlNull);
+    const QVariantList rows{QStringLiteral("Alice"), true, QVariant::fromValue(qlonglong{42}),
+                            QStringLiteral("Bob"), false, nullRole};
+    compareStatement(insert.build(), QStringLiteral(
+        "INSERT INTO \"users\" (\"name\", \"active\", \"role_id\") VALUES (?, ?, ?), (?, ?, ?);"), rows);
+    compareStatement(insert.build(Dialect::PostgreSQL), QStringLiteral(
+        "INSERT INTO \"users\" (\"name\", \"active\", \"role_id\") VALUES (?, ?, ?), (?, ?, ?);"), rows);
+    compareStatement(insert.build(Dialect::SQLite), QStringLiteral(
+        "INSERT INTO \"users\" (\"name\", \"active\", \"role_id\") VALUES (?, ?, ?), (?, ?, ?);"), rows);
+    compareStatement(insert.build(Dialect::SqlServer), QStringLiteral(
+        "INSERT INTO [users] ([name], [active], [role_id]) VALUES (?, ?, ?), (?, ?, ?);"), rows);
+
+    // returning(): references of the target, rendered by each dialect as the string form is
+    auto returned = TypedInserter(u, u.name, u.active, u.roleId).values("Alice", true, 42).returning({u.id, u.name});
+    const QVariantList first{QStringLiteral("Alice"), true, QVariant::fromValue(qlonglong{42})};
+    compareStatement(returned.build(), QStringLiteral(
+        "INSERT INTO \"users\" (\"name\", \"active\", \"role_id\") VALUES (?, ?, ?) RETURNING \"id\", \"name\";"), first);
+    compareStatement(returned.build(Dialect::SQLite), QStringLiteral(
+        "INSERT INTO \"users\" (\"name\", \"active\", \"role_id\") VALUES (?, ?, ?) RETURNING `id`, `name`;"), first);
+    compareStatement(returned.build(Dialect::SqlServer), QStringLiteral(
+        "INSERT INTO [users] ([name], [active], [role_id]) OUTPUT INSERTED.[id], INSERTED.[name] VALUES (?, ?, ?);"), first);
+
+    // Each identifier component is quoted on its own, in the target as in the fields
+    const auto app = TableRef::qualified({"app", "us\"ers"});
+    compareStatement(TypedInserter(app, Column<QString>(app, "na.me")).values("x").build(),
+                     QStringLiteral("INSERT INTO \"app\".\"us\"\"ers\" (\"na.me\") VALUES (?);"), {QStringLiteral("x")});
+    compareStatement(TypedInserter(app, Column<QString>(app, "na.me")).values("x").build(Dialect::SqlServer),
+                     QStringLiteral("INSERT INTO [app].[us\"ers] ([na.me]) VALUES (?);"), {QStringLiteral("x")});
+
+    // What a build refuses
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+        QVERIFY2(refusal(TypedInserter(Users("u"), u.name).values("x").build(dialect), QStringLiteral("aliased")),
+                 "an aliased INSERT target compiled");
+    QVERIFY2(refusal(TypedInserter(u, r.title).values("x").build(), QStringLiteral("roles.title")),
+             "a column of another table reference compiled into the fields");
+    QVERIFY2(refusal(TypedInserter(u, Roles("users").title).values("x").build(), QStringLiteral("users.title")),
+             "a column of an aliased reference spelled like the target compiled into the fields");
+    QVERIFY2(refusal(TypedInserter(u, u.name, u.name).values("a", "b").build(), QStringLiteral("Duplicate INSERT column: name")),
+             "the same field twice compiled");
+    const Column<QString> upper(u.table, "NAME");
+    QVERIFY2(refusal(TypedInserter(u, u.name, upper).values("a", "b").build(Dialect::SQLite),
+                     QStringLiteral("Duplicate INSERT column: NAME")),
+             "name and NAME compiled as two fields for SQLite");
+    compareStatement(TypedInserter(u, u.name, upper).values("a", "b").build(),
+                     QStringLiteral("INSERT INTO \"users\" (\"name\", \"NAME\") VALUES (?, ?);"),
+                     {QStringLiteral("a"), QStringLiteral("b")});
+    // ...and in the returned columns: another reference, the same one twice, none at all
+    QVERIFY2(refusal(TypedInserter(u, u.name).values("a").returning({u.id, r.title}).build(), QStringLiteral("roles.title")),
+             "a returned column of another table reference compiled");
+    QVERIFY2(refusal(TypedInserter(u, u.name).values("a").returning({u.id, u.id}).build(),
+                     QStringLiteral("Duplicate INSERT result column: id")),
+             "the same returned column twice compiled");
+    QVERIFY2(refusal(TypedInserter(u, u.name).values("a").returning({}).build(),
+                     QStringLiteral("returning() requires at least one column")),
+             "an empty returning() compiled");
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -1909,6 +2100,142 @@ void sqlbuilder_unit_test::test_typed_writes()
     QCOMPARE(table(), (QStringList{"1|Ann|10|0|a", "3|Cy|7|0|retitled"}));
     QVERIFY(query.delete_(m).allRows().perform());
     QCOMPARE(table(), QStringList());
+}
+
+void sqlbuilder_unit_test::test_typed_insert()
+{
+    using namespace QSqlBuilder;
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                                "name TEXT NOT NULL, role_id INTEGER, active INTEGER)")));
+
+    Query query(QStringLiteral("accounts"));
+    const Accounts a;
+    const Roles r;
+
+    // The table as text, in id order, a NULL spelled out
+    const auto table = [&] {
+        QStringList rows;
+        const auto stored = query.select({"id", "name", "role_id", "active"})
+                                 .orderBy(QStringLiteral("id"), Order::ASC)
+                                 .perform();
+        for (const QVariant& row : stored)
+        {
+            const QVariantMap fields = row.toMap();
+            const auto cell = [&fields](const QString& column, auto show) {
+                const QVariant value = fields.value(column);
+                return value.isNull() ? QStringLiteral("NULL") : show(value);
+            };
+            rows.append(QStringLiteral("%1|%2|%3|%4").arg(
+                cell(QStringLiteral("id"), [](const QVariant& value) { return QString::number(value.toInt()); }),
+                cell(QStringLiteral("name"), [](const QVariant& value) { return value.toString(); }),
+                cell(QStringLiteral("role_id"), [](const QVariant& value) { return QString::number(value.toLongLong()); }),
+                cell(QStringLiteral("active"), [](const QVariant& value) { return QString::number(value.toBool()); })));
+        }
+        return rows;
+    };
+    QCOMPARE(table(), QStringList());
+
+    // The README shape on the connection's dialect: a plain row, then a bulk one with a
+    // widened integer and a typed NULL
+    auto built = query.insert(a, a.name, a.active, a.roleId).values("Ann", true, 7);
+    compareStatement(built.build(), QStringLiteral(
+        "INSERT INTO \"accounts\" (\"name\", \"active\", \"role_id\") VALUES (?, ?, ?);"),
+        {QStringLiteral("Ann"), true, QVariant::fromValue(qlonglong{7})});
+    const auto first = std::move(built).execute();
+    QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+    QCOMPARE(first.rowsAffected, 1);
+    QVERIFY(first.rows.isEmpty());
+    const auto bulk = query.insert(a, a.name, a.active, a.roleId)
+                          .values("Bob", false, sqlNull)
+                          .values("Cy", true, 9)
+                          .execute();
+    QVERIFY2(bulk.succeeded(), qPrintable(bulk.error.text()));
+    QCOMPARE(bulk.rowsAffected, 2);
+    QCOMPARE(table(), (QStringList{"1|Ann|7|1", "2|Bob|NULL|0", "3|Cy|9|1"}));
+
+    // NOT NULL is the database's call: the typed NULL reaches it and comes back as its error
+    const auto nullName = query.insert(a, a.name, a.active).values(sqlNull, true).execute();
+    QCOMPARE(nullName.status, ExecutionResult::Status::ExecError);
+    QVERIFY2(nullName.error.databaseText().contains(QStringLiteral("NOT NULL")), qPrintable(nullName.error.text()));
+    QCOMPARE(table().count(), 3);
+
+    // returning(): the rows keyed by the requested names, found by value and by key
+    auto returned = query.insert(a, a.name, a.active, a.roleId).values("Dee", true, sqlNull).returning({a.id, a.name});
+    if (!m_returningSupported)
+    {
+        QVERIFY(std::holds_alternative<CompileError>(returned.build()));
+    }
+    else
+    {
+        const auto result = std::move(returned).execute();
+        QVERIFY2(result.succeeded(), qPrintable(result.error.text()));
+        QCOMPARE(result.rows.size(), 1);
+        QCOMPARE(result.rows.constFirst().value(QStringLiteral("name")).toString(), QStringLiteral("Dee"));
+        const QVariantList dee = query.select({"id"}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("Dee"))).perform();
+        QCOMPARE(dee.size(), 1);
+        QCOMPARE(result.rows.constFirst().value(QStringLiteral("id")).toLongLong(),
+                 dee.constFirst().toMap().value(QStringLiteral("id")).toLongLong());
+    }
+
+    // The legacy form still resolves beside the template: a braced list, a named list, and on
+    // either Qt a QList<QString>, which is a QStringList on Qt 6 and converts to one on Qt 5
+    QStringList fields{"name", "active"};
+    QVERIFY(query.insert(fields).values({QStringLiteral("Hank"), true}).execute());
+    QVERIFY(query.insert({"name"}).values({QStringLiteral("Ivy")}).execute());
+    QList<QString> list{"name", "active"};
+    auto fromList = query.insert(list).values({QStringLiteral("Gus"), false});
+    compareStatement(fromList.build(), QStringLiteral("INSERT INTO accounts (name, active) VALUES (?, ?);"),
+                     {QStringLiteral("Gus"), false});
+    QVERIFY(std::move(fromList).execute());
+    const QList<QString> constList{"name"};
+    QVERIFY(query.insert(constList).values({QStringLiteral("Hal")}).execute());
+    QCOMPARE(table().count(), m_returningSupported ? 8 : 7);
+
+    // A builder retained from a temporary Query outlives it: the statement keeps the context
+    auto pending = Query(QStringLiteral("accounts")).insert(a, a.name, a.active).values("Eve", true);
+    const auto eve = std::move(pending).execute();
+    QVERIFY2(eve.succeeded(), qPrintable(eve.error.text()));
+    QCOMPARE(query.select({"id"}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("Eve"))).perform().count(), 1);
+
+    // What the build refuses leaves the data intact
+    const QStringList before = table();
+    auto aliased = query.insert(Accounts("a"), a.name).values("Ghost");
+    QVERIFY2(refusedInsert(aliased, QStringLiteral("aliased")), qPrintable(query.lastError().text()));
+    auto foreign = query.insert(a, r.title).values("Ghost");
+    QVERIFY2(refusedInsert(foreign, QStringLiteral("another table reference")), qPrintable(query.lastError().text()));
+    auto disguised = query.insert(a, Roles("accounts").title).values("Ghost");
+    QVERIFY2(refusedInsert(disguised, QStringLiteral("another table reference")), qPrintable(query.lastError().text()));
+    auto twice = query.insert(a, a.name, a.name).values("Ghost", "Twice");
+    QVERIFY2(refusedInsert(twice, QStringLiteral("Duplicate INSERT column: name")), qPrintable(query.lastError().text()));
+    const Column<QString> upper(a.table, "NAME");
+    auto otherCase = query.insert(a, a.name, upper).values("Ghost", "Twice");
+    QVERIFY2(refusedInsert(otherCase, QStringLiteral("Duplicate INSERT column: NAME")), qPrintable(query.lastError().text()));
+    auto returnsForeign = query.insert(a, a.name).values("Ghost").returning({a.id, r.title});
+    auto returnsNothing = query.insert(a, a.name).values("Ghost").returning({});
+    if (m_returningSupported)
+    {
+        QVERIFY2(refusedInsert(returnsForeign, QStringLiteral("another table reference")), qPrintable(query.lastError().text()));
+        QVERIFY2(refusedInsert(returnsNothing, QStringLiteral("returning() requires at least one column")),
+                 qPrintable(query.lastError().text()));
+    }
+    // ...where the engine cannot return columns at all, that is what the build says first
+    else
+    {
+        QVERIFY2(refusedInsert(returnsForeign, QStringLiteral("3.35")), qPrintable(query.lastError().text()));
+        QVERIFY2(refusedInsert(returnsNothing, QStringLiteral("3.35")), qPrintable(query.lastError().text()));
+    }
+    QCOMPARE(table(), before);
+
+    // ...and inside a transaction a refused insert is a failure like any other
+    const auto tx = query.withTransaction([&] {
+        QVERIFY(query.insert(a, a.name).values("Ghost").execute());
+        auto repeat = query.insert(a, a.name, a.name).values("Ghost", "Twice");
+        QVERIFY(refusedInsert(repeat, QStringLiteral("Duplicate INSERT column: name")));
+    });
+    QCOMPARE(tx.status, TransactionStatus::RolledBack);
+    QCOMPARE(table(), before);
 }
 
 void sqlbuilder_unit_test::test_error_reporting()

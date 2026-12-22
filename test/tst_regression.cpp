@@ -54,6 +54,9 @@
  * 5. The typed writes (issue #33): the exact SQL of UPDATE set() and DELETE
  *    over a declared table per dialect, and on every engine the round-trip
  *    with a typed NULL and what a refused write leaves behind.
+ * 6. The typed insert (issue #41): the exact SQL per dialect, fields quoted and
+ *    row-major bindings, and on every engine single and bulk inserts with and
+ *    without returned columns, typed NULLs, and what a refused build leaves.
  *
  * Engines: a disposable SQLite file in a temporary directory runs by
  * default. The PostgreSQL and SQL Server rows are opt-in: they skip with a
@@ -583,6 +586,19 @@ bool refusedWrite(Builder&& builder, const QString& expected, QSqlBuilder::Execu
         && result->error.databaseText().contains(expected);
 }
 
+// The same for a typed insert, whose builder is moved into execute()
+template <typename Builder>
+bool refusedTypedInsert(Builder&& builder, const QString& expected)
+{
+    const auto built = builder.build();
+    const auto* error = std::get_if<QSqlBuilder::CompileError>(&built);
+    const auto result = std::move(builder).execute();
+    return error && error->message.contains(expected)
+        && result.status == QSqlBuilder::ExecutionResult::Status::CompileError
+        && result.rowsAffected == -1
+        && result.error.databaseText().contains(expected);
+}
+
 // A regular table on the fixture connection. Only the instance that created
 // it drops it, and a failed drop is reported: a silent leftover or a DROP of
 // something that was never created would both hide a problem.
@@ -1006,6 +1022,12 @@ private slots:
     void typedWriteCompilation();
     void typed_write_roundtrip_data();
     void typed_write_roundtrip();
+
+    // The typed insert (issue #41): the exact SQL per dialect without a database, then
+    // the round-trip on every configured engine
+    void typedInsertCompilation();
+    void typed_insert_roundtrip_data();
+    void typed_insert_roundtrip();
 
     // SQL Server (issue #13): the generated T-SQL and its refusals need no
     // database; the smoke tests below run on the configured server only
@@ -2162,6 +2184,215 @@ void RegressionTest::typed_write_roundtrip()
     QVERIFY2(purged.succeeded(), qPrintable(tag + purged.error.text()));
     QCOMPARE(purged.rowsAffected, 1);
     QCOMPARE(table(), QStringList());
+}
+
+/***************************************************************************************/
+// The typed insert (issue #41). Compilation only: no connection, no driver.
+
+void RegressionTest::typedInsertCompilation()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+    const RegValues t(QStringLiteral("reg"));
+    const RegValues aliased(QStringLiteral("reg"), QStringLiteral("r"));
+    const RegValues disguised(QStringLiteral("reg"), QStringLiteral("reg"));
+    QString why;
+
+    // Fields in the order given, k, label, amount, flag, which is not alphabetical; rows
+    // in the order of the calls; the 7 widened to the column's qlonglong, the NULLs typed by
+    // their columns
+    auto insert = TypedInserter(t, t.k, t.label, t.amount, t.flag)
+                      .values(QStringLiteral("m1"), QStringLiteral("O'Brien"), 7, true)
+                      .values(QStringLiteral("m2"), QStringLiteral("r.id"), sqlNull, false);
+    const QVariantList bindings{QStringLiteral("m1"), QStringLiteral("O'Brien"), QVariant::fromValue(qlonglong{7}), true,
+                                QStringLiteral("m2"), QStringLiteral("r.id"), nullLongLong(), false};
+    const QString sql = QStringLiteral(
+        "INSERT INTO \"reg\" (\"k\", \"label\", \"amount\", \"flag\") VALUES (?, ?, ?, ?), (?, ?, ?, ?);");
+    QVERIFY2(matchesStatement(insert.build(), sql, bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(insert.build(Dialect::SQLite), sql, bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(insert.build(Dialect::SqlServer), QStringLiteral(
+        "INSERT INTO [reg] ([k], [label], [amount], [flag]) VALUES (?, ?, ?, ?), (?, ?, ?, ?);"),
+                               bindings, &why), qPrintable(why));
+
+    // The exact-order check means what it says here too: a value of one row swapped with
+    // one of another, across rows, is caught
+    auto swapped = bindings;
+    std::swap(swapped[2], swapped[5]);
+    QVERIFY2(!matchesStatement(insert.build(), sql, swapped, &why),
+             qPrintable(QStringLiteral("a value swapped across rows was accepted: %1").arg(why)));
+
+    // returning(): the dialect's syntax, as the string form gets it
+    auto returned = TypedInserter(t, t.k, t.label).values(QStringLiteral("m1"), QStringLiteral("x")).returning({t.id, t.k});
+    const QVariantList row{QStringLiteral("m1"), QStringLiteral("x")};
+    QVERIFY2(matchesStatement(returned.build(), QStringLiteral(
+        "INSERT INTO \"reg\" (\"k\", \"label\") VALUES (?, ?) RETURNING \"id\", \"k\";"), row, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(returned.build(Dialect::SQLite), QStringLiteral(
+        "INSERT INTO \"reg\" (\"k\", \"label\") VALUES (?, ?) RETURNING `id`, `k`;"), row, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(returned.build(Dialect::SqlServer), QStringLiteral(
+        "INSERT INTO [reg] ([k], [label]) OUTPUT INSERTED.[id], INSERTED.[k] VALUES (?, ?);"), row, &why),
+             qPrintable(why));
+
+    // The refusals that are the same on every dialect
+    const auto refusal = [](const CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+        QVERIFY2(refusal(TypedInserter(aliased, aliased.k).values(QStringLiteral("x")).build(dialect), QStringLiteral("aliased")),
+                 "an aliased INSERT target compiled");
+    QVERIFY2(refusal(TypedInserter(t, disguised.label).values(QStringLiteral("x")).build(), QStringLiteral("reg.label")),
+             "a column of an aliased reference spelled like the target compiled into the fields");
+    // the same field twice: on SQLite by its ASCII case too, elsewhere by the exact name
+    QVERIFY2(refusal(TypedInserter(t, t.k, t.k).values(QStringLiteral("a"), QStringLiteral("b")).build(),
+                     QStringLiteral("Duplicate INSERT column: k")),
+             "the same field twice compiled");
+    const Column<QString> upper(t.table, QStringLiteral("LABEL"));
+    QVERIFY2(refusal(TypedInserter(t, t.label, upper).values(QStringLiteral("a"), QStringLiteral("b")).build(Dialect::SQLite),
+                     QStringLiteral("Duplicate INSERT column: LABEL")),
+             "label and LABEL compiled as two fields for SQLite");
+    QVERIFY2(matchesStatement(TypedInserter(t, t.label, upper).values(QStringLiteral("a"), QStringLiteral("b")).build(),
+                               QStringLiteral("INSERT INTO \"reg\" (\"label\", \"LABEL\") VALUES (?, ?);"),
+                               QVariantList{QStringLiteral("a"), QStringLiteral("b")}, &why), qPrintable(why));
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void RegressionTest::typed_insert_roundtrip_data()
+{
+    addEngineRows();
+}
+
+void RegressionTest::typed_insert_roundtrip()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    Query query(db, fixture.table(), QStringLiteral("id"));
+    const RegValues t(fixture.table());
+    const RegValues disguised(fixture.table(), fixture.table());
+    const RegValues aliased(fixture.table(), QStringLiteral("w"));
+    const QString tag = QStringLiteral("[%1] ").arg(engine);
+
+    // A stored row by key, label, amount and flag as text, a NULL spelled out; the fixture
+    // table holds this test's rows alone
+    const auto stored = [&](const QString& k) {
+        const QVariantList rows = query.select({"label", "amount", "flag"}).where(OP::EQ(QStringLiteral("k"), k)).perform();
+        if (rows.size() != 1)
+            return QStringLiteral("<%1 rows>").arg(rows.size());
+        const QVariantMap fields = rows.constFirst().toMap();
+        const auto cell = [&fields](const QString& column, auto show) {
+            const QVariant value = fields.value(column);
+            return value.isNull() ? QStringLiteral("NULL") : show(value);
+        };
+        return QStringLiteral("%1|%2|%3").arg(
+            cell(QStringLiteral("label"), [](const QVariant& value) { return value.toString(); }),
+            cell(QStringLiteral("amount"), [](const QVariant& value) { return QString::number(value.toLongLong()); }),
+            cell(QStringLiteral("flag"), [](const QVariant& value) { return QString::number(value.toBool()); }));
+    };
+    const auto count = [&] { return query.select({"k"}).perform().size(); };
+
+    // A plain row, then a bulk one with a widened integer, an empty string and typed NULLs
+    const auto first = query.insert(t, t.k, t.label, t.amount, t.flag)
+                           .values(QStringLiteral("x1"), QStringLiteral("typed"), 7, true)
+                           .execute();
+    QVERIFY2(first.succeeded(), qPrintable(tag + first.error.text()));
+    QCOMPARE(first.rowsAffected, 1);
+    QVERIFY(first.rows.isEmpty());
+    const auto bulk = query.insert(t, t.k, t.label, t.amount, t.flag)
+                          .values(QStringLiteral("x2"), sqlNull, sqlNull, false)
+                          .values(QStringLiteral("x3"), QStringLiteral(""), 9, true)
+                          .execute();
+    QVERIFY2(bulk.succeeded(), qPrintable(tag + bulk.error.text()));
+    QCOMPARE(bulk.rowsAffected, 2);
+    QCOMPARE(stored(QStringLiteral("x1")), QStringLiteral("typed|7|1"));
+    QCOMPARE(stored(QStringLiteral("x2")), QStringLiteral("NULL|NULL|0"));
+    QCOMPARE(stored(QStringLiteral("x3")), QStringLiteral("|9|1"));
+
+    // NOT NULL is the database's call: the typed NULL reaches it and comes back as its error
+    const auto nullKey = query.insert(t, t.k, t.label).values(sqlNull, QStringLiteral("x")).execute();
+    QCOMPARE(nullKey.status, ExecutionResult::Status::ExecError);
+    QVERIFY2(!nullKey.error.databaseText().isEmpty(), qPrintable(tag + nullKey.error.text()));
+    QCOMPARE(count(), 3);
+
+    // returning(): by key and by value, without assuming the order; a typed NULL comes back
+    // as one, and the count is the driver's to report for an INSERT ... OUTPUT
+    auto pendingReturn = query.insert(t, t.k, t.label).values(QStringLiteral("x4"), QStringLiteral("returned")).returning({t.id, t.k});
+    if (!fixture.supportsInsertResults())
+    {
+        QVERIFY(std::holds_alternative<CompileError>(pendingReturn.build()));
+        QCOMPARE(count(), 3);
+    }
+    else
+    {
+        const auto single = std::move(pendingReturn).execute();
+        QVERIFY2(single.succeeded(), qPrintable(tag + single.error.text()));
+        QCOMPARE(single.rowsAffected, fixture.reportsAffectedRowsWithOutput() ? 1 : -1);
+        QCOMPARE(single.rows.size(), 1);
+        QCOMPARE(single.rows.constFirst().value(QStringLiteral("k")).toString(), QStringLiteral("x4"));
+        const QVariantList byKey = query.select({"id"}).where(OP::EQ(QStringLiteral("k"), QStringLiteral("x4"))).perform();
+        QCOMPARE(single.rows.constFirst().value(QStringLiteral("id")).toLongLong(),
+                 byKey.constFirst().toMap().value(QStringLiteral("id")).toLongLong());
+
+        const auto many = query.insert(t, t.k, t.label)
+                              .values(QStringLiteral("x5"), QStringLiteral("a"))
+                              .values(QStringLiteral("x6"), sqlNull)
+                              .returning({t.k, t.label})
+                              .execute();
+        QVERIFY2(many.succeeded(), qPrintable(tag + many.error.text()));
+        QCOMPARE(many.rows.size(), 2);
+        QVariantMap byName;
+        for (const QVariantMap& row : many.rows)
+            byName.insert(row.value(QStringLiteral("k")).toString(), row.value(QStringLiteral("label")));
+        QCOMPARE(byName.value(QStringLiteral("x5")).toString(), QStringLiteral("a"));
+        QVERIFY(byName.value(QStringLiteral("x6")).isNull());
+        QCOMPARE(stored(QStringLiteral("x6")), QStringLiteral("NULL|NULL|NULL"));
+
+        const auto none = query.insert(t, t.k, t.label).values(QStringLiteral("x4"), QStringLiteral("again")).execute();
+        QVERIFY2(none.succeeded(), qPrintable(tag + none.error.text()));
+    }
+    QCOMPARE(count(), fixture.supportsInsertResults() ? 7 : 3);
+
+    // A builder retained from a temporary Query outlives it: the statement keeps the context
+    auto pending = Query(db, fixture.table()).insert(t, t.k, t.label).values(QStringLiteral("x7"), QStringLiteral("retained"));
+    const auto retained = std::move(pending).execute();
+    QVERIFY2(retained.succeeded(), qPrintable(tag + retained.error.text()));
+    QCOMPARE(stored(QStringLiteral("x7")), QStringLiteral("retained|NULL|NULL"));
+
+    // What the build refuses leaves the data intact
+    const int before = count();
+    QVERIFY2(refusedTypedInsert(query.insert(aliased, aliased.k).values(QStringLiteral("Ghost")), QStringLiteral("aliased")),
+             qPrintable(tag + query.lastError().text()));
+    QVERIFY2(refusedTypedInsert(query.insert(t, disguised.label).values(QStringLiteral("Ghost")),
+                                QStringLiteral("another table reference")),
+             qPrintable(tag + query.lastError().text()));
+    QVERIFY2(refusedTypedInsert(query.insert(t, t.k, t.k).values(QStringLiteral("Ghost"), QStringLiteral("Twice")),
+                                QStringLiteral("Duplicate INSERT column: k")),
+             qPrintable(tag + query.lastError().text()));
+    // ...and in the returned columns; where the engine cannot return columns at all, that is
+    // what the build says first
+    const bool returnsRows = fixture.supportsInsertResults();
+    QVERIFY2(refusedTypedInsert(query.insert(t, t.k).values(QStringLiteral("Ghost")).returning({t.id, disguised.label}),
+                                returnsRows ? QStringLiteral("another table reference") : QStringLiteral("3.35")),
+             qPrintable(tag + query.lastError().text()));
+    QVERIFY2(refusedTypedInsert(query.insert(t, t.k).values(QStringLiteral("Ghost")).returning({}),
+                                returnsRows ? QStringLiteral("returning() requires at least one column")
+                                            : QStringLiteral("3.35")),
+             qPrintable(tag + query.lastError().text()));
+    QCOMPARE(count(), before);
+
+    // ...and inside a transaction a refused insert is a failure like any other
+    const auto tx = query.withTransaction([&] {
+        QVERIFY(query.insert(t, t.k).values(QStringLiteral("Ghost")).execute());
+        QVERIFY(refusedTypedInsert(query.insert(t, t.k, t.k).values(QStringLiteral("Ghost"), QStringLiteral("Twice")),
+                                   QStringLiteral("Duplicate INSERT column: k")));
+    });
+    QCOMPARE(tx.status, TransactionStatus::RolledBack);
+    QCOMPARE(count(), before);
 }
 
 /***************************************************************************************/

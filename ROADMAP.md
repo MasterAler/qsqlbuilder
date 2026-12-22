@@ -14,7 +14,7 @@ Initial supported targets after verification: Qt 5.15 / Qt 6, C++17, PostgreSQL,
 |---|---|---|
 | Baseline | #3 | Reproducible CMake/CTest build; isolated tests and CI. |
 | Safe query core | #4, #5, #6, #7 | Explicit database ownership; compiled SQL + typed bindings; prepared CRUD; safe transaction outcomes and explicit full-table writes. |
-| Modern DSL | #8, #9, #10, #11 | Structured identifiers, aliases, reusable expressions and arbitrary ON clauses without editing already-generated SQL; native name resolution only; optional declared typed columns. |
+| Modern DSL | #8, #9, #10, #11, #33, #41 | Structured identifiers, aliases, reusable expressions and arbitrary ON clauses without editing already-generated SQL; native name resolution only; optional declared typed columns, with typed UPDATE, DELETE and INSERT through them. |
 | Dialect support | #12, #13 | Verified PostgreSQL, SQLite, SQL Server/QODBC CRUD/transactions and capability matrix; no silent integer-only insert results. SQL Server binary report #1 verified on actual driver. |
 | Regression and docs | #15, #16 | Reproducible binding regression tests and working consumer examples; documentation of compatibility decisions. |
 | CMake and release | #17 | Build the #16 example with an existing Qt SDK via both a relocatable CMake install and FetchContent. Verify the versioned source archive. |
@@ -22,7 +22,6 @@ Initial supported targets after verification: Qt 5.15 / Qt 6, C++17, PostgreSQL,
 
 Potential follow-ups, deliberately not required to ship a useful first version:
 - #14: additional commonly used predicates and subqueries, split into small PRs based on real usage.
-- #33, #41: typed writes over declared tables: `TableRef` targets with `set(column, value)` and `sqlNull` for UPDATE/DELETE, then the variadic typed INSERT.
 
 Candidate releases: 0.2 (safe core), 0.3 (modern DSL/build), 0.4 (dialect coverage), 1.0 (documented stable API/package). These are proposed planning labels, not committed dates or tags.
 

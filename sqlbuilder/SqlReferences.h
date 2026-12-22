@@ -83,8 +83,8 @@ private:
 
 namespace QSqlBuilderInternal {
 
-// False for every T, and dependent on it, so that a static_assert waits for instantiation.
-template <typename T>
+// False for every T, and dependent on them, so that a static_assert waits for instantiation.
+template <typename... Ts>
 struct AlwaysFalse : std::false_type {};
 
 // What set() refuses a column and a value with: the call does not compile. The
