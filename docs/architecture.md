@@ -64,11 +64,26 @@ DELETE return the affected-row count or the error from `execute()`; `perform()`
 keeps its "affected rows > 0" meaning. INSERT returns its own status, count and
 any requested columns through the same prepared execution path.
 
+Typed writes (#33): `update(table)` and `delete_(table)` take a `TableRef`, a
+declared struct included by its conversion, and compile offline. `set(column,
+value)` keeps assignments in call order and binds SET before WHERE. A
+`Column<T>` applies the #11 value rules at compile time, then converts to `T`
+for binding; `sqlNull` becomes a NULL `QVariant` of `T` on Qt 5 and Qt 6,
+never an invalid `QVariant`, and NOT NULL stays with the database. A plain
+`ColumnRef` keeps the dynamic `QVariant` path, never takes over a `Column<T>`
+and takes no `sqlNull`. The build refuses, on every dialect, an aliased
+target, an assignment from another reference, a duplicate or empty SET and a
+missing predicate without `allRows()`; DELETE takes `where()` or `allRows()`
+the same way. Identifiers are quoted component by component, assignment names
+unqualified. The target and ownership checks are shared helpers for the INSERT
+of #41.
+
 ## 3. Identifiers, values and trusted expressions
 
 Identifiers cannot be bound as SQL parameters. Model references structurally; qualify and quote each component using database-appropriate rules. Legacy plain names and qualified strings can be supported with a documented parser/validation strategy. Distinguish:
 - identifier reference (a column/table/alias, not arbitrary SQL),
 - bound value,
+- `sqlNull`, a NULL typed by the declared column it is assigned to (#33),
 - explicit trusted SQL expression (e.g. dialect-specific expression or function).
 
 The small expression representation retains structure for composition and alias resolution. Render each identifier and bound value from its operand. Typical query example:
@@ -126,9 +141,10 @@ The compiler checks member names and value types: an integer column takes the
 integers it can hold, `bool` takes `bool`, a text column strings, and two
 columns compare when their types match or both are integers. Whether the
 database has the column and agrees with the type stays with the database. No
-macros, ORM mapping, migrations or code generation; typed writes,
-`orderBy`/`groupBy` overloads and result mapping are deliberately not part of
-it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
+macros, ORM mapping, migrations or code generation; typed writes are separate
+issues on the same references, UPDATE and DELETE with `sqlNull` in #33 and the
+variadic INSERT in #41, and `orderBy`/`groupBy` overloads and result mapping
+are deliberately not part of it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
 measurements, is in the [ADR on the issue](https://github.com/MasterAler/qsqlbuilder/issues/11#issuecomment-7896124718).
 
 ## 6. Target SQL dialects
