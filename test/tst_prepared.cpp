@@ -24,6 +24,7 @@ private slots:
     void nestedFragmentsWithoutDatabase();
     void roundTripAfterCompilation();
     void operationOutcomes();
+    void rawBindingsOutcomes();
 };
 
 static QVariant typedNullString()
@@ -193,6 +194,74 @@ void PreparedTest::operationOutcomes()
     QVERIFY(execFailure.error.isValid());
     QVERIFY(connectionFailure.error.isValid());
     QVERIFY(compileFailure.error.isValid());
+}
+
+// Raw SQL with bound values (issue #37) through the context: the driver's own
+// error at prepare() and at exec(), a success clearing it, and a closed
+// connection refused before the driver
+void PreparedTest::rawBindingsOutcomes()
+{
+    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
+        QSKIP("QSQLITE is unavailable");
+
+    Config::setConnectionParams(QStringLiteral("QSQLITE"), QString(), QStringLiteral(":memory:"),
+                                QString(), QString());
+    auto context = QueryContext::owned();
+    QVERIFY(context->performSQL(QStringLiteral(
+        "CREATE TABLE sample (id INTEGER PRIMARY KEY, k TEXT NOT NULL)")).isActive());
+
+    // What the driver tells a caller that prepares and executes the same statement itself
+    const auto directError = [&context](const QString& sql, const QVariantList& bindings) {
+        QSqlQuery query(context->m_DB);
+        if (!query.prepare(sql))
+            return query.lastError();
+        for (const QVariant& value : bindings)
+            query.addBindValue(value);
+        query.exec();
+        return query.lastError();
+    };
+
+    const auto badSql = QStringLiteral("INSERT INTO sample (no_such_column) VALUES (?)");
+    const auto prepareReference = directError(badSql, {QStringLiteral("x")});
+    const auto prepareFailure = context->performSQL(badSql, {QStringLiteral("x")});
+    QVERIFY(prepareReference.isValid());
+    QVERIFY(!prepareFailure.isActive());
+    QCOMPARE(prepareFailure.lastError().text(), context->m_lastError.text());
+    QCOMPARE(context->m_lastError.type(), prepareReference.type());
+    QCOMPARE(context->m_lastError.nativeErrorCode(), prepareReference.nativeErrorCode());
+    QCOMPARE(context->m_lastError.driverText(), prepareReference.driverText());
+    QCOMPARE(context->m_lastError.databaseText(), prepareReference.databaseText());
+
+    const auto insert = QStringLiteral("INSERT INTO sample (id, k) VALUES (?, ?)");
+    const QVariantList row{1, QStringLiteral("first")};
+    QVERIFY(context->performSQL(insert, row).isActive());
+    QVERIFY(!context->m_lastError.isValid());
+
+    // the same key again: prepared well, refused in execution
+    const auto execReference = directError(insert, row);
+    const auto execFailure = context->performSQL(insert, row);
+    QVERIFY(execReference.isValid());
+    QVERIFY(!execFailure.isActive());
+    QCOMPARE(context->m_lastError.type(), execReference.type());
+    QCOMPARE(context->m_lastError.nativeErrorCode(), execReference.nativeErrorCode());
+    QCOMPARE(context->m_lastError.driverText(), execReference.driverText());
+    QCOMPARE(context->m_lastError.databaseText(), execReference.databaseText());
+
+    // one value lands in its placeholder, and the error is gone with the next success
+    QSqlQuery selected = context->performSQL(QStringLiteral("SELECT k FROM sample WHERE id = ?"), {1});
+    QVERIFY(selected.isActive());
+    QVERIFY(!context->m_lastError.isValid());
+    QVERIFY(selected.next());
+    QCOMPARE(selected.value(0).toString(), QStringLiteral("first"));
+    QVERIFY(!selected.next());
+
+    context->m_DB.close();
+    const auto refused = context->performSQL(QStringLiteral("SELECT 1"), {1});
+    QVERIFY(!refused.isActive());
+    QVERIFY(refused.driver() != context->m_DB.driver());
+    QCOMPARE(context->m_lastError.type(), QSqlError::ConnectionError);
+
+    context.reset();
 }
 
 QTEST_GUILESS_MAIN(PreparedTest)

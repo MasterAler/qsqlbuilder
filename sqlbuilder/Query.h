@@ -3,6 +3,7 @@
 #include <memory>
 #include <functional>
 #include <QStringList>
+#include <QVariantList>
 #include <type_traits>
 #include <utility>
 
@@ -230,6 +231,24 @@ public:
      */
     QSqlQuery performSQL(const QString& sql) const &;
     QSqlQuery performSQL(const QString& sql) const && = delete;
+
+    /*!
+     * \brief performSQL -- the same, with the values bound instead of being part
+     *  of the SQL: the statement is prepared, each QVariant is bound, in order, to
+     *  one of its positional placeholders (`?`, as the compiled statements get
+     *  them), and it is executed. The connection, the transaction and the
+     *  lifetime of the returned query are those of the overload above. The SQL is
+     *  trusted and not parsed, as there, and should be one statement; a NULL is
+     *  bound as the QVariant says, so give it the type of its column. A failed
+     *  prepare() or exec() is recorded like any other failure: lastError() has
+     *  it, a transaction takes it as a failure, and the returned query is not
+     *  active.
+     * \param sql        -- string with SQL query to be executed
+     * \param bindings   -- one value per placeholder, in placeholder order
+     * \return           -- Qt's query object with the state of the query
+     */
+    QSqlQuery performSQL(const QString& sql, const QVariantList& bindings) const &;
+    QSqlQuery performSQL(const QString& sql, const QVariantList& bindings) const && = delete;
 
     /*!
      * \brief lastError -- wrapper method for obtaining last error of the last query
