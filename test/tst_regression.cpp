@@ -66,6 +66,8 @@
  * 8. The everyday predicates (issue #45): LIKE, BETWEEN, NOT IN and IS NOT NULL,
  *    exact SQL and binding order per dialect, and on every engine the patterns,
  *    the bounds, the empty lists and the NULL rules against stored rows.
+ * 9. Grouping, ordering and DISTINCT (issue #46): exact SQL and binding order per
+ *    dialect, and on every engine sorts with tied keys, groups and distinct rows.
  *
  * Engines: a disposable SQLite file in a temporary directory runs by
  * default. The PostgreSQL and SQL Server rows are opt-in: they skip with a
@@ -1043,6 +1045,12 @@ private slots:
     void predicateCompilation();
     void predicate_roundtrip_data();
     void predicate_roundtrip();
+
+    // Grouping, ordering and DISTINCT (issue #46): the exact SQL and binding order per
+    // dialect without a database, then the round-trip on every configured engine
+    void orderGroupCompilation();
+    void order_group_distinct_roundtrip_data();
+    void order_group_distinct_roundtrip();
 
     // Raw SQL with bound values (issue #37): the CTE and the bound values on every
     // configured engine, the failed statement in a transaction on every engine too
@@ -2624,6 +2632,223 @@ void RegressionTest::predicate_roundtrip()
              qPrintable(problem));
     QVERIFY2(selects(t.amount.between(-5000000000, 5000000000),
                      {QStringLiteral("p1"), QStringLiteral("p3"), QStringLiteral("p5")}), qPrintable(problem));
+}
+
+/***************************************************************************************/
+// Grouping, ordering and DISTINCT (issue #46). Compilation only: no connection, no driver.
+
+void RegressionTest::orderGroupCompilation()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+    const RegValues t(QStringLiteral("reg"));
+    const RegValues aliased(QStringLiteral("reg"), QStringLiteral("r"));
+    const RegValues other(QStringLiteral("reg"), QStringLiteral("o"));
+    QString why;
+
+    // Each call appending its term, by declared and dynamic references and by a trusted string,
+    // with a WHERE and a HAVING whose bindings the terms leave in place
+    auto select = Selector(aliased, {aliased.flag, RawSql("COUNT(*)").as("total")})
+                      .where(aliased.label.like("O'B%") && aliased.amount.between(7, 7000000000))
+                      .groupBy(aliased.flag)
+                      .groupBy(aliased.table["k"])
+                      .having(OP::GT(aliased.table["amount"], 1))
+                      .orderBy(QStringLiteral("total"), Order::DESC)
+                      .orderBy(aliased.flag, Order::ASC);
+    const QVariantList bindings{QStringLiteral("O'B%"), QVariant::fromValue(qlonglong{7}),
+                                QVariant::fromValue(qlonglong{7000000000}), 1};
+    const QString postgres = QStringLiteral(
+        "SELECT \"r\".\"flag\", COUNT(*) AS \"total\" FROM \"reg\" AS \"r\" "
+        "WHERE (\"r\".\"label\" LIKE ?) AND (\"r\".\"amount\" BETWEEN ? AND ?) "
+        "GROUP BY \"r\".\"flag\", \"r\".\"k\" HAVING \"r\".\"amount\" > ? ORDER BY total DESC, \"r\".\"flag\" ASC;");
+    QVERIFY2(matchesStatement(select.build(), postgres, bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(select.build(Dialect::PostgreSQL), postgres, bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(select.build(Dialect::SQLite), QStringLiteral(
+        "SELECT \"r\".\"flag\", COUNT(*) AS \"total\" FROM \"reg\" AS \"r\" "
+        "WHERE (`r`.`label` LIKE ?) AND (`r`.`amount` BETWEEN ? AND ?) "
+        "GROUP BY \"r\".\"flag\", \"r\".\"k\" HAVING `r`.`amount` > ? ORDER BY total DESC, \"r\".\"flag\" ASC;"),
+                              bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(select.build(Dialect::SqlServer), QStringLiteral(
+        "SELECT [r].[flag], COUNT(*) AS [total] FROM [reg] AS [r] "
+        "WHERE ([r].[label] LIKE ?) AND ([r].[amount] BETWEEN ? AND ?) "
+        "GROUP BY [r].[flag], [r].[k] HAVING [r].[amount] > ? ORDER BY total DESC, [r].[flag] ASC;"),
+                              bindings, &why), qPrintable(why));
+
+    // The exact-order check means what it says here too: the pattern where the HAVING value
+    // goes is caught, and so is a binding the terms would add
+    auto swapped = bindings;
+    std::swap(swapped[0], swapped[3]);
+    QVERIFY2(!matchesStatement(select.build(), postgres, swapped, &why),
+             qPrintable(QStringLiteral("a WHERE binding swapped with the HAVING one was accepted: %1").arg(why)));
+    auto extra = bindings;
+    extra.append(0);
+    QVERIFY2(!matchesStatement(select.build(), postgres, extra, &why),
+             qPrintable(QStringLiteral("a fifth binding was accepted: %1").arg(why)));
+
+    // DISTINCT, a second call changing nothing; two aliases of one table, each by its own
+    // references; and the SQL Server page after the terms, binding the page's values alone
+    QVERIFY2(matchesStatement(Selector(aliased, {aliased.k}).distinct().distinct().orderBy(aliased.k, Order::ASC)
+                                  .build(Dialect::SqlServer),
+                              QStringLiteral("SELECT DISTINCT [r].[k] FROM [reg] AS [r] ORDER BY [r].[k] ASC;"),
+                              {}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(Selector(aliased, {aliased.k, other.label})
+                                  .join(other, other.id == aliased.id)
+                                  .groupBy(other.label)
+                                  .orderBy(other.label, Order::DESC)
+                                  .orderBy(aliased.k, Order::ASC)
+                                  .build(Dialect::SqlServer),
+                              QStringLiteral("SELECT [r].[k], [o].[label] FROM [reg] AS [r] "
+                                             "INNER JOIN [reg] AS [o] ON [o].[id] = [r].[id] "
+                                             "GROUP BY [o].[label] ORDER BY [o].[label] DESC, [r].[k] ASC;"),
+                              {}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(Selector(t, {t.k})
+                                  .orderBy(t.amount, Order::ASC)
+                                  .orderBy(QStringLiteral("k"), Order::DESC)
+                                  .offset(3)
+                                  .limit(4)
+                                  .build(Dialect::SqlServer),
+                              QStringLiteral("SELECT [reg].[k] FROM [reg] ORDER BY [reg].[amount] ASC, k DESC "
+                                             "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;"),
+                              QVariantList{3, 4}, &why), qPrintable(why));
+
+    // What the build refuses on every dialect
+    const auto refusal = [](const CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+    {
+        QVERIFY2(refusal(Selector(t, {t.k}).orderBy(t.k, Order::ASC).orderBy("", Order::DESC).build(dialect),
+                         QStringLiteral("sort expression")),
+                 "a blank sort term after a good one compiled");
+        QVERIFY2(refusal(Selector(t, {t.k}).groupBy(t.flag).groupBy(" ").build(dialect),
+                         QStringLiteral("groupBy() requires")),
+                 "a blank group term after a good one compiled");
+    }
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void RegressionTest::order_group_distinct_roundtrip_data()
+{
+    addEngineRows();
+}
+
+void RegressionTest::order_group_distinct_roundtrip()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    QString seedError;
+    // labels and flags with duplicates, one label a NULL, and amounts that order the
+    // duplicates differently within each label
+    QVERIFY2(seedRows(db, fixture.table(), engine,
+                      {{"d1", QStringLiteral("Ann"), 10, true},
+                       {"d2", QStringLiteral("Ann"), 20, false},
+                       {"d3", QStringLiteral("Bob"), 30, true},
+                       {"d4", QStringLiteral("Ann"), 40, false},
+                       {"d5", QString(), 50, true},
+                       {"d6", QStringLiteral("Bob"), 60, true}},
+                      &seedError),
+            qPrintable(seedError));
+    Query query(db, fixture.table(), QStringLiteral("id"));
+    const RegValues t(fixture.table());
+    const RegValues other(fixture.table(), QStringLiteral("o"));
+    const QString tag = QStringLiteral("[%1] ").arg(engine);
+
+    // Each row as the named cells joined by |, the rows by "; ", in the order they come back,
+    // after a query that ran; a failed one or a different list is reported with what the engine
+    // said. A NULL is spelled out and a flag shown as 1 or 0, whatever type the engine hands
+    // back. Compared as text: a QStringList comparison trips STL4043 on Qt 5.15 with the
+    // current MSVC STL
+    QString problem;
+    const auto rows = [&](Selector selector, std::initializer_list<QString> keys, const QString& expected) {
+        const QVariantList stored = std::move(selector).perform();
+        QStringList got;
+        for (const QVariant& row : stored)
+        {
+            const QVariantMap fields = row.toMap();
+            QStringList cells;
+            for (const QString& key : keys)
+            {
+                const QVariant value = fields.value(key);
+                cells.append(value.isNull() ? QStringLiteral("NULL")
+                                            : key == QStringLiteral("flag") ? QString::number(value.toBool())
+                                                                            : value.toString());
+            }
+            got.append(cells.join(QLatin1Char('|')));
+        }
+        const QString shown = got.join(QStringLiteral("; "));
+        if (query.hasError() || shown != expected)
+            problem = tag + QStringLiteral("got %1, expected %2: %3").arg(shown, expected, query.lastError().text());
+        return !query.hasError() && shown == expected;
+    };
+
+    // Sorting with tied primary keys: the label alone leaves its duplicates in any order; the
+    // second term decides it, a reference or a trusted string alike, and a page comes out of it
+    QVERIFY2(rows(query.select(t, {t.k, t.label, t.amount}).where(t.label.isNotNull())
+                      .orderBy(t.label, Order::ASC)
+                      .orderBy(t.amount, Order::DESC),
+                  {QStringLiteral("k")}, QStringLiteral("d4; d2; d1; d6; d3")), qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.k, t.label}).where(t.label.isNotNull())
+                      .orderBy(t.label, Order::ASC)
+                      .orderBy(QStringLiteral("amount"), Order::DESC),
+                  {QStringLiteral("k")}, QStringLiteral("d4; d2; d1; d6; d3")), qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.k, t.label}).where(t.label.isNotNull())
+                      .orderBy(t.label, Order::ASC)
+                      .orderBy(t.amount, Order::ASC)
+                      .limit(2)
+                      .offset(1),
+                  {QStringLiteral("k")}, QStringLiteral("d2; d4")), qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.k}).orderBy(t.k, Order::ASC).offset(3).limit(2), {QStringLiteral("k")},
+                  QStringLiteral("d4; d5")), qPrintable(problem));
+
+    // Grouping by references: one row per group, counted, in the order asked for; HAVING over
+    // a grouped column; and two aliases of one table, every row grouped with a partner
+    QVERIFY2(rows(query.select(t, {t.flag, RawSql("COUNT(*)").as("total")}).groupBy(t.flag).orderBy(t.flag, Order::DESC),
+                  {QStringLiteral("flag"), QStringLiteral("total")}, QStringLiteral("1|4; 0|2")),
+             qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.label, t.flag, RawSql("COUNT(*)").as("total")}).where(t.label.isNotNull())
+                      .groupBy(t.label)
+                      .groupBy(t.flag)
+                      .orderBy(t.label, Order::ASC)
+                      .orderBy(t.flag, Order::DESC),
+                  {QStringLiteral("label"), QStringLiteral("flag"), QStringLiteral("total")},
+                  QStringLiteral("Ann|1|1; Ann|0|2; Bob|1|2")), qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.label}).groupBy(t.label).having(t.label == QStringLiteral("Bob")),
+                  {QStringLiteral("label")}, QStringLiteral("Bob")), qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.k})
+                      .join(other, other.flag == t.flag && other.id != t.id)
+                      .groupBy(t.k)
+                      .orderBy(t.k, Order::ASC),
+                  {QStringLiteral("k")}, QStringLiteral("d1; d2; d3; d4; d5; d6")), qPrintable(problem));
+
+    // DISTINCT over duplicated inputs: one row per distinct value, and a second call changes nothing
+    QVERIFY2(rows(query.select(t, {t.flag}).distinct().orderBy(t.flag, Order::DESC), {QStringLiteral("flag")},
+                  QStringLiteral("1; 0")), qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.label}).distinct().distinct().where(t.label.isNotNull()).orderBy(t.label, Order::ASC),
+                  {QStringLiteral("label")}, QStringLiteral("Ann; Bob")), qPrintable(problem));
+    QVERIFY2(rows(query.select(t, {t.label, t.flag}).distinct().where(t.label.isNotNull())
+                      .orderBy(t.label, Order::ASC)
+                      .orderBy(t.flag, Order::DESC),
+                  {QStringLiteral("label"), QStringLiteral("flag")}, QStringLiteral("Ann|1; Ann|0; Bob|1")),
+             qPrintable(problem));
+    // ...the NULL once among them, wherever the engine sorts it
+    const QVariantList labels = query.select(t, {t.label}).distinct().orderBy(t.label, Order::ASC).perform();
+    QSet<QString> distinct;
+    for (const QVariant& row : labels)
+    {
+        const QVariant label = row.toMap().value(QStringLiteral("label"));
+        distinct.insert(label.isNull() ? QStringLiteral("<NULL>") : label.toString());
+    }
+    QVERIFY2(!query.hasError() && labels.size() == 3 && distinct.contains(QStringLiteral("<NULL>"))
+                 && distinct.contains(QStringLiteral("Ann")) && distinct.contains(QStringLiteral("Bob")),
+             qPrintable(tag + query.lastError().text()));
 }
 
 /***************************************************************************************/

@@ -59,6 +59,7 @@ private slots:
     void test_compile_references();
     void test_compile_declared_columns();
     void test_compile_everyday_predicates();
+    void test_compile_order_group_distinct();
     void test_compile_typed_writes();
     void test_compile_typed_insert();
     void test_compile_projection_validation();
@@ -100,6 +101,7 @@ private slots:
     void test_cross_join();
     void test_right_join();
     void test_structured_having();
+    void test_group_order_distinct();
     void test_declared_columns();
     void test_everyday_predicates();
     void test_typed_writes();
@@ -976,6 +978,157 @@ void sqlbuilder_unit_test::test_compile_everyday_predicates()
     compareStatement(Deleter(p).where(p.name.like(pattern) && p.roleId.notIn({1})).build(Dialect::SQLite),
                      QStringLiteral("DELETE FROM \"people\" WHERE (`people`.`name` LIKE ?) AND (NOT (`people`.`role_id` IN (?)));"),
                      {pattern, qlonglong(1)});
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void sqlbuilder_unit_test::test_compile_order_group_distinct()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+
+    const Users u("u");
+    const Users manager("m");
+    const Users plain;
+
+    // The example of the issue: grouping and sorting by declared columns, each call appending
+    // its term with its own direction, on the three dialects, and no binding from either
+    auto grouped = Selector(u, {u.roleId, u.active, RawSql("COUNT(*)").as("total")})
+                       .groupBy(u.roleId)
+                       .groupBy(u.active)
+                       .orderBy(u.roleId, Order::ASC)
+                       .orderBy(u.active, Order::DESC);
+    const QString groupedSql = QStringLiteral(
+        "SELECT \"u\".\"role_id\", \"u\".\"active\", COUNT(*) AS \"total\" FROM \"users\" AS \"u\" "
+        "GROUP BY \"u\".\"role_id\", \"u\".\"active\" ORDER BY \"u\".\"role_id\" ASC, \"u\".\"active\" DESC;");
+    compareStatement(grouped.build(), groupedSql, {});
+    compareStatement(grouped.build(Dialect::PostgreSQL), groupedSql, {});
+    compareStatement(grouped.build(Dialect::SQLite), groupedSql, {});
+    compareStatement(grouped.build(Dialect::SqlServer), QStringLiteral(
+        "SELECT [u].[role_id], [u].[active], COUNT(*) AS [total] FROM [users] AS [u] "
+        "GROUP BY [u].[role_id], [u].[active] ORDER BY [u].[role_id] ASC, [u].[active] DESC;"), {});
+
+    // DISTINCT over the same projection; a second call changes nothing
+    compareStatement(Selector(u, {u.roleId}).distinct().build(),
+                     QStringLiteral("SELECT DISTINCT \"u\".\"role_id\" FROM \"users\" AS \"u\";"), {});
+    compareStatement(Selector(u, {u.roleId}).distinct().distinct().orderBy(u.roleId, Order::DESC).build(),
+                     QStringLiteral("SELECT DISTINCT \"u\".\"role_id\" FROM \"users\" AS \"u\" ORDER BY \"u\".\"role_id\" DESC;"),
+                     {});
+    compareStatement(Selector(u, {u.roleId}).distinct().build(Dialect::SqlServer),
+                     QStringLiteral("SELECT DISTINCT [u].[role_id] FROM [users] AS [u];"), {});
+
+    // Mixed terms: a trusted string, a dynamic reference and a declared one, each sort keeping
+    // its own direction; a reference without an alias is qualified by the table name
+    compareStatement(Selector(u, {u.id})
+                         .groupBy(QStringLiteral("u.role_id"))
+                         .groupBy(u.active)
+                         .groupBy(u.table["id"])
+                         .orderBy(QStringLiteral("total"), Order::DESC)
+                         .orderBy(u.id, Order::ASC)
+                         .orderBy(u.table["name"], Order::DESC)
+                         .build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" "
+                                    "GROUP BY u.role_id, \"u\".\"active\", \"u\".\"id\" "
+                                    "ORDER BY total DESC, \"u\".\"id\" ASC, \"u\".\"name\" DESC;"),
+                     {});
+    compareStatement(Selector(plain, {plain.id}).groupBy(plain.roleId).orderBy(plain.name, Order::ASC).build(),
+                     QStringLiteral("SELECT \"users\".\"id\" FROM \"users\" GROUP BY \"users\".\"role_id\" "
+                                    "ORDER BY \"users\".\"name\" ASC;"),
+                     {});
+
+    // Two aliases of one table: each reference keeps its own
+    compareStatement(Selector(u, {u.id, manager.name})
+                         .join(manager, u.roleId == manager.id)
+                         .groupBy(manager.name)
+                         .groupBy(u.id)
+                         .orderBy(manager.name, Order::ASC)
+                         .orderBy(u.id, Order::DESC)
+                         .build(),
+                     QStringLiteral("SELECT \"u\".\"id\", \"m\".\"name\" FROM \"users\" AS \"u\" "
+                                    "INNER JOIN \"users\" AS \"m\" ON \"u\".\"role_id\" = \"m\".\"id\" "
+                                    "GROUP BY \"m\".\"name\", \"u\".\"id\" ORDER BY \"m\".\"name\" ASC, \"u\".\"id\" DESC;"),
+                     {});
+
+    // A bare reference is qualified when nothing is joined, as a projection is, and left to
+    // the database otherwise
+    compareStatement(Selector(u, {u.id}).groupBy(ColumnRef("role_id")).orderBy(ColumnRef("name"), Order::ASC).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\" "
+                                    "ORDER BY \"u\".\"name\" ASC;"),
+                     {});
+    compareStatement(Selector(u, {u.id})
+                         .join(manager, u.roleId == manager.id)
+                         .groupBy(ColumnRef("role_id"))
+                         .orderBy(ColumnRef("id"), Order::ASC)
+                         .build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" "
+                                    "INNER JOIN \"users\" AS \"m\" ON \"u\".\"role_id\" = \"m\".\"id\" "
+                                    "GROUP BY \"role_id\" ORDER BY \"id\" ASC;"),
+                     {});
+
+    // Quoted components, each on its own
+    const auto odd = TableRef::qualified({"app", "us\"ers"}).as("u");
+    compareStatement(Selector(odd, {odd["id"]}).groupBy(odd["or\"der"]).orderBy(odd["na.me"], Order::DESC).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"app\".\"us\"\"ers\" AS \"u\" "
+                                    "GROUP BY \"u\".\"or\"\"der\" ORDER BY \"u\".\"na.me\" DESC;"),
+                     {});
+    compareStatement(Selector(odd, {odd["id"]}).groupBy(odd["or\"der"]).orderBy(odd["na.me"], Order::DESC)
+                         .build(Dialect::SqlServer),
+                     QStringLiteral("SELECT [u].[id] FROM [app].[us\"ers] AS [u] "
+                                    "GROUP BY [u].[or\"der] ORDER BY [u].[na.me] DESC;"),
+                     {});
+
+    // WHERE and HAVING keep their bindings and their rendering, the predicate on SQLite by the
+    // strict quotes and the terms by the ordinary ones; the terms bind nothing, before or after
+    const QString pattern = QStringLiteral("A%");
+    const QVariantList bindings{qlonglong(5), pattern, 1};
+    const auto filtered = Selector(u, {u.roleId})
+                              .where(u.id > 5 && u.name.like(pattern))
+                              .groupBy(u.roleId)
+                              .having(OP::GT(u.table["role_id"], 1))
+                              .orderBy(u.roleId, Order::ASC);
+    compareStatement(filtered.build(), QStringLiteral(
+        "SELECT \"u\".\"role_id\" FROM \"users\" AS \"u\" WHERE (\"u\".\"id\" > ?) AND (\"u\".\"name\" LIKE ?) "
+        "GROUP BY \"u\".\"role_id\" HAVING \"u\".\"role_id\" > ? ORDER BY \"u\".\"role_id\" ASC;"), bindings);
+    compareStatement(filtered.build(Dialect::SQLite), QStringLiteral(
+        "SELECT \"u\".\"role_id\" FROM \"users\" AS \"u\" WHERE (`u`.`id` > ?) AND (`u`.`name` LIKE ?) "
+        "GROUP BY \"u\".\"role_id\" HAVING `u`.`role_id` > ? ORDER BY \"u\".\"role_id\" ASC;"), bindings);
+    compareStatement(filtered.build(Dialect::SqlServer), QStringLiteral(
+        "SELECT [u].[role_id] FROM [users] AS [u] WHERE ([u].[id] > ?) AND ([u].[name] LIKE ?) "
+        "GROUP BY [u].[role_id] HAVING [u].[role_id] > ? ORDER BY [u].[role_id] ASC;"), bindings);
+
+    // Pagination after the terms: SQL Server needs a sort order, and binds the page's values alone
+    compareStatement(Selector(u, {u.id}).orderBy(u.id, Order::ASC).limit(9).offset(7).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" ORDER BY \"u\".\"id\" ASC LIMIT ? OFFSET ?;"),
+                     {9, 7});
+    compareStatement(Selector(u, {u.id}).distinct().orderBy(u.id, Order::ASC).offset(3).limit(4)
+                         .build(Dialect::SqlServer),
+                     QStringLiteral("SELECT DISTINCT [u].[id] FROM [users] AS [u] ORDER BY [u].[id] ASC "
+                                    "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;"),
+                     {3, 4});
+
+    // What the build refuses
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+    {
+        QVERIFY2(refusal(Selector(u, {u.id}).orderBy(u.id, Order::ASC).orderBy("   ", Order::DESC).build(dialect),
+                         QStringLiteral("sort expression")),
+                 "a blank sort term after a good one compiled");
+        QVERIFY2(refusal(Selector(u, {u.id}).groupBy(u.roleId).groupBy(QString()).build(dialect),
+                         QStringLiteral("groupBy() requires")),
+                 "a blank group term after a good one compiled");
+        QVERIFY2(refusal(Selector(u, {u.id}).groupBy(ColumnRef("")).build(dialect), QStringLiteral("identifier")),
+                 "a blank group reference compiled");
+        QVERIFY2(refusal(Selector(u, {u.id}).orderBy(ColumnRef(" "), Order::ASC).build(dialect),
+                         QStringLiteral("identifier")),
+                 "a blank sort reference compiled");
+    }
+    QVERIFY2(refusal(Selector(u, {u.id}).distinct().offset(3).build(Dialect::SqlServer), QStringLiteral("orderBy()")),
+             "a DISTINCT page without a sort order compiled for SQL Server");
+    QVERIFY2(refusal(Selector(u, {u.id}).groupBy(u.roleId).limit(9).build(Dialect::SqlServer), QStringLiteral("orderBy()")),
+             "a grouped page without a sort order compiled for SQL Server");
+    QVERIFY(std::holds_alternative<CompiledQuery>(Selector(u, {u.id}).groupBy(u.roleId).limit(9).build()));
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -2224,6 +2377,136 @@ void sqlbuilder_unit_test::test_structured_having()
     QCOMPARE(rows.size(), 1);
     QCOMPARE(rows.first().toMap().value("some_fkey").toInt(), 2);
     QCOMPARE(rows.first().toMap().value("total").toInt(), 1);
+}
+
+void sqlbuilder_unit_test::test_group_order_distinct()
+{
+    using namespace QSqlBuilder;
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE staff (id INTEGER PRIMARY KEY, role_id INTEGER NOT NULL, "
+                                "name TEXT NOT NULL, active INTEGER NOT NULL)")));
+    // role 1 three times, two of them active; role 2 three times, two active; role 3 once;
+    // the ids out of order, so that nothing in the table order helps a sort
+    QVERIFY(exec(QStringLiteral("INSERT INTO staff VALUES "
+                                "(5, 2, 'Cy', 0), (1, 1, 'Ann', 1), (4, 2, 'Bob', 1), "
+                                "(3, 1, 'Eve', 0), (6, 3, 'Gil', 1), (2, 1, 'Dan', 1), (7, 2, 'Fay', 1)")));
+
+    struct Staff
+    {
+        explicit Staff(QString alias = {})
+            : table(QSqlBuilder::aliased(QStringLiteral("staff"), alias)) {}
+
+        QSqlBuilder::TableRef table;
+        QSqlBuilder::Column<qlonglong> id     {table, "id"};
+        QSqlBuilder::Column<qlonglong> roleId {table, "role_id"};
+        QSqlBuilder::Column<QString>   name   {table, "name"};
+        QSqlBuilder::Column<qlonglong> active {table, "active"};
+
+        operator QSqlBuilder::TableRef() const { return table; }
+    };
+    const Staff s("s");
+    const Staff other("o");
+
+    Query query;
+    // Each row as the named cells joined by |, the rows by "; ", in the order they come back,
+    // after a query that ran; a failed one or a different list is reported with what the
+    // database said. Compared as text: a QStringList comparison trips STL4043 on Qt 5.15 with
+    // the current MSVC STL
+    QString problem;
+    const auto rows = [&](Selector selector, const QStringList& keys, const QStringList& expected) {
+        const QVariantList stored = std::move(selector).perform();
+        QStringList got;
+        for (const QVariant& row : stored)
+        {
+            QStringList cells;
+            for (const QString& key : keys)
+                cells.append(row.toMap().value(key).toString());
+            got.append(cells.join(QLatin1Char('|')));
+        }
+        const QString shown = got.join(QStringLiteral("; "));
+        const QString wanted = expected.join(QStringLiteral("; "));
+        if (query.hasError() || shown != wanted)
+            problem = QStringLiteral("got %1, expected %2: %3").arg(shown, wanted, query.lastError().text());
+        return !query.hasError() && shown == wanted;
+    };
+
+    // Sorting with tied primary keys: the role alone does not order the rows, the second term
+    // does, in its own direction; one term replacing the other would give another order
+    QVERIFY2(rows(query.select(s, {s.roleId, s.name}).orderBy(s.roleId, Order::ASC).orderBy(s.name, Order::DESC),
+                  {QStringLiteral("role_id"), QStringLiteral("name")},
+                  {QStringLiteral("1|Eve"), QStringLiteral("1|Dan"), QStringLiteral("1|Ann"),
+                   QStringLiteral("2|Fay"), QStringLiteral("2|Cy"), QStringLiteral("2|Bob"), QStringLiteral("3|Gil")}),
+             qPrintable(problem));
+    QVERIFY2(rows(query.select(s, {s.roleId, s.name}).orderBy(s.roleId, Order::ASC).orderBy(s.name, Order::ASC),
+                  {QStringLiteral("role_id"), QStringLiteral("name")},
+                  {QStringLiteral("1|Ann"), QStringLiteral("1|Dan"), QStringLiteral("1|Eve"),
+                   QStringLiteral("2|Bob"), QStringLiteral("2|Cy"), QStringLiteral("2|Fay"), QStringLiteral("3|Gil")}),
+             qPrintable(problem));
+    // ...a trusted string term mixing in, and a page out of the sorted rows
+    QVERIFY2(rows(query.select(s, {s.roleId, s.name})
+                      .orderBy(s.roleId, Order::ASC)
+                      .orderBy(QStringLiteral("name"), Order::DESC)
+                      .limit(3)
+                      .offset(2),
+                  {QStringLiteral("role_id"), QStringLiteral("name")},
+                  {QStringLiteral("1|Ann"), QStringLiteral("2|Fay"), QStringLiteral("2|Cy")}),
+             qPrintable(problem));
+
+    // Grouping by declared columns: one row per group, counted, in the order asked for
+    QVERIFY2(rows(query.select(s, {s.roleId, RawSql("COUNT(*)").as("total")})
+                      .groupBy(s.roleId)
+                      .orderBy(s.roleId, Order::DESC),
+                  {QStringLiteral("role_id"), QStringLiteral("total")},
+                  {QStringLiteral("3|1"), QStringLiteral("2|3"), QStringLiteral("1|3")}),
+             qPrintable(problem));
+    QVERIFY2(rows(query.select(s, {s.roleId, s.active, RawSql("COUNT(*)").as("total")})
+                      .groupBy(s.roleId)
+                      .groupBy(s.active)
+                      .orderBy(s.roleId, Order::DESC)
+                      .orderBy(s.active, Order::ASC),
+                  {QStringLiteral("role_id"), QStringLiteral("active"), QStringLiteral("total")},
+                  {QStringLiteral("3|1|1"), QStringLiteral("2|0|1"), QStringLiteral("2|1|2"),
+                   QStringLiteral("1|0|1"), QStringLiteral("1|1|2")}),
+             qPrintable(problem));
+    // ...with HAVING over a grouped reference; and a bare name qualified, so that an unknown
+    // one is the database's error and not a string literal on SQLite
+    QVERIFY2(rows(query.select(s, {s.roleId}).groupBy(s.roleId).having(s.roleId >= 2).orderBy(s.roleId, Order::ASC),
+                  {QStringLiteral("role_id")}, {QStringLiteral("2"), QStringLiteral("3")}),
+             qPrintable(problem));
+    QVERIFY(query.select(s, {s.id}).groupBy(ColumnRef("vanished")).perform().isEmpty());
+    QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("vanished")),
+             qPrintable(query.lastError().text()));
+
+    // Two aliases of one table: grouped and ordered by the references of each. Role 3 has
+    // one row and so no pair, and an INNER JOIN gives it no group at all
+    QVERIFY2(rows(query.select(s, {s.roleId, RawSql("COUNT(*)").as("pairs")})
+                      .join(other, other.roleId == s.roleId && other.id != s.id)
+                      .groupBy(s.roleId)
+                      .orderBy(s.roleId, Order::ASC),
+                  {QStringLiteral("role_id"), QStringLiteral("pairs")},
+                  {QStringLiteral("1|6"), QStringLiteral("2|6")}),
+             qPrintable(problem));
+
+    // DISTINCT over duplicated inputs, one row per distinct value, and a second call changing nothing
+    QVERIFY2(rows(query.select(s, {s.roleId}).orderBy(s.roleId, Order::ASC), {QStringLiteral("role_id")},
+                  {QStringLiteral("1"), QStringLiteral("1"), QStringLiteral("1"), QStringLiteral("2"),
+                   QStringLiteral("2"), QStringLiteral("2"), QStringLiteral("3")}),
+             qPrintable(problem));
+    QVERIFY2(rows(query.select(s, {s.roleId}).distinct().orderBy(s.roleId, Order::ASC), {QStringLiteral("role_id")},
+                  {QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("3")}),
+             qPrintable(problem));
+    QVERIFY2(rows(query.select(s, {s.roleId}).distinct().distinct().orderBy(s.roleId, Order::DESC),
+                  {QStringLiteral("role_id")}, {QStringLiteral("3"), QStringLiteral("2"), QStringLiteral("1")}),
+             qPrintable(problem));
+    QVERIFY2(rows(query.select(s, {s.roleId, s.active})
+                      .distinct()
+                      .orderBy(s.roleId, Order::ASC)
+                      .orderBy(s.active, Order::DESC),
+                  {QStringLiteral("role_id"), QStringLiteral("active")},
+                  {QStringLiteral("1|1"), QStringLiteral("1|0"), QStringLiteral("2|1"), QStringLiteral("2|0"),
+                   QStringLiteral("3|1")}),
+             qPrintable(problem));
 }
 
 void sqlbuilder_unit_test::test_declared_columns()

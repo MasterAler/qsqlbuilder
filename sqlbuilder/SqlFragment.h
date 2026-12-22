@@ -35,6 +35,10 @@ struct ReferenceRenderer
     static SqlFragment expression(const QSqlBuilder::ColumnRef& column, IdentifierQuotes quotes);
     static SqlFragment expression(const QSqlBuilder::RawSql& raw);
     static SqlFragment expression(const QVariant& value);
+    // A column outside a projection, in GROUP BY and ORDER BY: qualified like a bare
+    // projection when the SELECT has one source.
+    static SqlFragment column(const QSqlBuilder::ColumnRef& column, const QStringList& sourceQualifier,
+                              IdentifierQuotes quotes);
     static SqlFragment projection(const QSqlBuilder::Projection& projection, const QStringList& sourceQualifier,
                                   IdentifierQuotes quotes);
     static QString outputName(const QSqlBuilder::Projection& projection);

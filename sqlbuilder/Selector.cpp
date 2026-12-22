@@ -22,14 +22,21 @@ struct Selector::SelectorPrivate
         std::optional<OP::Clause> on;
     };
 
+    // One term of ORDER BY: a trusted expression or a column reference, and its direction
+    struct SortTerm
+    {
+        std::variant<QString, ColumnRef> term;
+        Order::OrderType order;
+    };
+
     TableRef table;
     QList<Projection> fields;
     QString legacyName;
     std::optional<OP::Clause> where;
-    QString sort;    // the orderBy() input as given: null until orderBy() is called
-    QString order;
+    QList<SortTerm> sorts;    // in call order; none until orderBy() is called
+    QList<std::variant<QString, ColumnRef>> groups;
+    bool distinct = false;
     std::optional<OP::Clause> having;
-    QString groupBy;
     int limit = 0;
     std::optional<int> offset;
     QList<JoinPart> joins;
@@ -106,14 +113,31 @@ Selector Selector::limit(int count) &&
 
 Selector Selector::orderBy(const QString& field, Order::OrderType selectOrder) &&
 {
-    impl->sort = field;
-    impl->order = QStringLiteral(" ORDER BY %1 %2").arg(field, QVariant::fromValue(selectOrder).toString());
+    impl->sorts.append({QString(field), selectOrder});
+    return std::move(*this);
+}
+
+Selector Selector::orderBy(const ColumnRef& column, Order::OrderType selectOrder) &&
+{
+    impl->sorts.append({ColumnRef(column), selectOrder});
     return std::move(*this);
 }
 
 Selector Selector::groupBy(const QString& field) &&
 {
-    impl->groupBy = QStringLiteral(" GROUP BY %1").arg(field);
+    impl->groups.append(QString(field));
+    return std::move(*this);
+}
+
+Selector Selector::groupBy(const ColumnRef& column) &&
+{
+    impl->groups.append(ColumnRef(column));
+    return std::move(*this);
+}
+
+Selector Selector::distinct() &&
+{
+    impl->distinct = true;
     return std::move(*this);
 }
 
@@ -176,7 +200,8 @@ QSqlBuilder::CompilationResult Selector::build(const DialectTraits& traits) cons
 
 QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields, const DialectTraits& traits) const
 {
-    auto sql = SqlFragment::trustedSyntax(QStringLiteral("SELECT "));
+    auto sql = SqlFragment::trustedSyntax(impl->distinct ? QStringLiteral("SELECT DISTINCT ")
+                                                         : QStringLiteral("SELECT "));
     // SQLite can interpret an unresolved bare quoted name as a string literal.
     const auto sourceQualifier = impl->joins.isEmpty() ? ReferenceRenderer::qualifier(impl->table) : QStringList{};
     QSet<QString> outputNames;
@@ -215,14 +240,48 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
     if (impl->where)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.strictQuotes));
 
-    sql.append(SqlFragment::trustedSyntax(impl->groupBy));
+    // A term of GROUP BY or ORDER BY: a trusted expression as it is, a reference as a
+    // projection renders it, with the table or its alias when the name is bare and nothing
+    // is joined. A blank expression is no column and no sort order on any dialect, wherever
+    // it stands among the terms, and is refused before anything reaches the driver.
+    using Term = std::variant<QString, ColumnRef>;
+    const auto term = [&](const Term& part) {
+        if (const auto* text = std::get_if<QString>(&part))
+            return SqlFragment::trustedSyntax(*text);
+        return ReferenceRenderer::column(std::get<ColumnRef>(part), sourceQualifier, traits.quotes);
+    };
+    const auto blank = [](const Term& part) {
+        const auto* text = std::get_if<QString>(&part);
+        return text && text->trimmed().isEmpty();
+    };
+    const auto joined = [&](const QString& keyword, const auto& parts, const auto& render) {
+        auto clause = SqlFragment::trustedSyntax(keyword);
+        for (auto part = parts.cbegin(); part != parts.cend(); ++part)
+        {
+            if (part != parts.cbegin())
+                clause.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
+            clause.append(render(*part));
+        }
+        return clause;
+    };
+
+    if (std::any_of(impl->groups.cbegin(), impl->groups.cend(), blank))
+        return CompileError{QStringLiteral("groupBy() requires a column or expression")};
+    if (!impl->groups.isEmpty())
+        sql.append(joined(QStringLiteral(" GROUP BY "), impl->groups, term));
+
     if (impl->having)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render(traits.strictQuotes));
-    // A blank sort input is no sort order on any dialect, and would pass for
-    // one in the pagination guard below.
-    if (!impl->sort.isNull() && impl->sort.trimmed().isEmpty())
+
+    const auto sortTerm = [&](const SelectorPrivate::SortTerm& sort) {
+        return term(sort.term)
+            .append(SqlFragment::trustedSyntax(QLatin1Char(' ') + QVariant::fromValue(sort.order).toString()));
+    };
+    if (std::any_of(impl->sorts.cbegin(), impl->sorts.cend(),
+                    [&](const SelectorPrivate::SortTerm& sort) { return blank(sort.term); }))
         return CompileError{QStringLiteral("orderBy() requires a sort expression")};
-    sql.append(SqlFragment::trustedSyntax(impl->order));
+    if (!impl->sorts.isEmpty())
+        sql.append(joined(QStringLiteral(" ORDER BY "), impl->sorts, sortTerm));
 
     if (traits.pagination == Pagination::OffsetFetch)
     {
@@ -230,7 +289,7 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         // no fixed order without it. TOP is not generated.
         if (impl->limit > 0 || impl->offset)
         {
-            if (impl->sort.isNull())
+            if (impl->sorts.isEmpty())
                 return CompileError{QStringLiteral(
                     "SQL Server pagination requires orderBy(): OFFSET/FETCH needs an explicit sort order")};
             if (impl->offset && *impl->offset < 0)

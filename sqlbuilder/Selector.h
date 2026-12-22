@@ -61,8 +61,9 @@ public:
 /*!
  * \brief The Selector class
  * is the most complex generator class, the SELECT query generator.
- * Repeated calls replace the corresponding clause. join() accumulates joins
- * in call order. Use Projection for explicit aliases and trusted expressions.
+ * where() and having() replace their clause; join(), orderBy() and groupBy()
+ * accumulate their terms in call order, and distinct() is idempotent.
+ * Use Projection for explicit aliases and trusted expressions.
  */
 class Selector
 {
@@ -110,19 +111,32 @@ public:
     Selector limit(int count) &&;
 
     /*!
-     * \brief orderBy       -- "ORDER BY ... ASC/DESC" part
+     * \brief orderBy       -- "ORDER BY ..." part; each call appends its term, in call order,
+     *                         with its own direction, and both overloads mix
      * \param field         -- trusted sort expression, without bind markers; a blank one fails compilation
      * \param selectOrder   -- ASC/DESC order type
      * \return              -- this generator as rvalue to be reused
      */
     Selector orderBy(const QString& field, Order::OrderType selectOrder) &&;
+    // A column reference, a declared column included: quoted and qualified like a projection,
+    // with the table or its alias when the name is bare and nothing is joined.
+    Selector orderBy(const QSqlBuilder::ColumnRef& column, Order::OrderType selectOrder) &&;
 
     /*!
-     * \brief groupBy   -- "GROUP BY ..." part
-     * \param field     -- column name to be grouped by
+     * \brief groupBy   -- "GROUP BY ..." part; each call appends its term, in call order,
+     *                     and both overloads mix
+     * \param field     -- trusted column name or expression; a blank one fails compilation
      * \return          -- this generator as rvalue to be reused
      */
     Selector groupBy(const QString& field) &&;
+    // A column reference, a declared column included: quoted and qualified like a projection.
+    Selector groupBy(const QSqlBuilder::ColumnRef& column) &&;
+
+    /*!
+     * \brief distinct   -- "SELECT DISTINCT"; a second call changes nothing
+     * \return           -- this generator as rvalue to be reused
+     */
+    Selector distinct() &&;
 
     /*!
      * \brief having        -- "HAVING ..." part

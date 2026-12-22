@@ -124,17 +124,22 @@ SqlFragment ReferenceRenderer::expression(const QVariant& value)
     return SqlFragment::value(value);
 }
 
+// A column as SELECT uses it outside a projection, in GROUP BY and ORDER BY: a bare name
+// qualified with the table or its alias when nothing is joined, as a projection is.
+SqlFragment ReferenceRenderer::column(const ColumnRef& column, const QStringList& sourceQualifier,
+                                      IdentifierQuotes quotes)
+{
+    if (column.m_parts.size() == 1 && !sourceQualifier.isEmpty())
+        return identifier(sourceQualifier + column.m_parts, quotes);
+    return expression(column, quotes);
+}
+
 SqlFragment ReferenceRenderer::projection(const Projection& projection, const QStringList& sourceQualifier,
                                           IdentifierQuotes quotes)
 {
     SqlFragment sql;
     if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
-    {
-        if (column->m_parts.size() == 1 && !sourceQualifier.isEmpty())
-            sql = identifier(sourceQualifier + column->m_parts, quotes);
-        else
-            sql = expression(*column, quotes);
-    }
+        sql = ReferenceRenderer::column(*column, sourceQualifier, quotes);
     else
         sql = expression(std::get<RawSql>(projection.m_expression));
 
