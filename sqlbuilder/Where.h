@@ -62,8 +62,20 @@ Clause GE(const QString& fieldName, const QVariant& value);
 Clause GE(const QSqlBuilder::ColumnRef& column, const QVariant& value);
 Clause IN(const QString& fieldName, const QVariantList& values);
 Clause IN(const QSqlBuilder::ColumnRef& column, const QVariantList& values);
+Clause NOT_IN(const QString& fieldName, const QVariantList& values);
+Clause NOT_IN(const QSqlBuilder::ColumnRef& column, const QVariantList& values);
 Clause IS_NULL(const QString& fieldName);
 Clause IS_NULL(const QSqlBuilder::ColumnRef& column);
+// NOT IN and IS NOT NULL are IN and IS_NULL under !: NOT (...), and an empty NOT IN is true.
+Clause IS_NOT_NULL(const QString& fieldName);
+Clause IS_NOT_NULL(const QSqlBuilder::ColumnRef& column);
+// The pattern is bound as given; wildcards, escaping and case sensitivity are the caller's
+// and the database's.
+Clause LIKE(const QString& fieldName, const QVariant& pattern);
+Clause LIKE(const QSqlBuilder::ColumnRef& column, const QVariant& pattern);
+// Both bounds inclusive, bound in caller order.
+Clause BETWEEN(const QString& fieldName, const QVariant& low, const QVariant& high);
+Clause BETWEEN(const QSqlBuilder::ColumnRef& column, const QVariant& low, const QVariant& high);
 
 }
 

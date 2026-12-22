@@ -63,6 +63,9 @@
  * 7. Raw SQL with bound values (issue #37): a parameterized CTE with bound blobs
  *    and typed NULLs on every engine, a failed statement inside a transaction,
  *    and serialized JSON as one bound text through QPSQL.
+ * 8. The everyday predicates (issue #45): LIKE, BETWEEN, NOT IN and IS NOT NULL,
+ *    exact SQL and binding order per dialect, and on every engine the patterns,
+ *    the bounds, the empty lists and the NULL rules against stored rows.
  *
  * Engines: a disposable SQLite file in a temporary directory runs by
  * default. The PostgreSQL and SQL Server rows are opt-in: they skip with a
@@ -1034,6 +1037,12 @@ private slots:
     void typedInsertCompilation();
     void typed_insert_roundtrip_data();
     void typed_insert_roundtrip();
+
+    // The everyday predicates (issue #45): the exact SQL and binding order per dialect
+    // without a database, then the round-trip on every configured engine
+    void predicateCompilation();
+    void predicate_roundtrip_data();
+    void predicate_roundtrip();
 
     // Raw SQL with bound values (issue #37): the CTE and the bound values on every
     // configured engine, the failed statement in a transaction on every engine too
@@ -2412,6 +2421,211 @@ void RegressionTest::typed_insert_roundtrip()
 }
 
 /***************************************************************************************/
+// The everyday predicates (issue #45). Compilation only: no connection, no driver.
+
+void RegressionTest::predicateCompilation()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+    const RegValues t(QStringLiteral("reg"));
+    const RegValues aliased(QStringLiteral("reg"), QStringLiteral("r"));
+    QString why;
+
+    // The four predicates of a declared table in one WHERE, one of them negated: the SQL per
+    // dialect, and the bindings in SQL order, the two bounds of BETWEEN included
+    auto select = Selector(aliased, {aliased.k})
+                      .where(aliased.label.like("O'B%") && aliased.amount.between(7, 7000000000)
+                             && !aliased.k.notIn({"m1", QString("m2")}) && aliased.label.isNotNull());
+    const QVariantList bindings{QStringLiteral("O'B%"), QVariant::fromValue(qlonglong{7}),
+                                QVariant::fromValue(qlonglong{7000000000}), QStringLiteral("m1"),
+                                QStringLiteral("m2")};
+    const QString postgres = QStringLiteral(
+        "SELECT \"r\".\"k\" FROM \"reg\" AS \"r\" WHERE (((\"r\".\"label\" LIKE ?) AND (\"r\".\"amount\" BETWEEN ? AND ?)) "
+        "AND (NOT (NOT (\"r\".\"k\" IN (?, ?))))) AND (NOT (\"r\".\"label\" IS NULL));");
+    QVERIFY2(matchesStatement(select.build(), postgres, bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(select.build(Dialect::PostgreSQL), postgres, bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(select.build(Dialect::SQLite), QStringLiteral(
+        "SELECT \"r\".\"k\" FROM \"reg\" AS \"r\" WHERE (((`r`.`label` LIKE ?) AND (`r`.`amount` BETWEEN ? AND ?)) "
+        "AND (NOT (NOT (`r`.`k` IN (?, ?))))) AND (NOT (`r`.`label` IS NULL));"), bindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(select.build(Dialect::SqlServer), QStringLiteral(
+        "SELECT [r].[k] FROM [reg] AS [r] WHERE ((([r].[label] LIKE ?) AND ([r].[amount] BETWEEN ? AND ?)) "
+        "AND (NOT (NOT ([r].[k] IN (?, ?))))) AND (NOT ([r].[label] IS NULL));"), bindings, &why), qPrintable(why));
+
+    // The exact-order check means what it says here too: the two bounds swapped, or the
+    // pattern where a bound goes, is caught
+    auto swapped = bindings;
+    std::swap(swapped[1], swapped[2]);
+    QVERIFY2(!matchesStatement(select.build(), postgres, swapped, &why),
+             qPrintable(QStringLiteral("the BETWEEN bounds swapped was accepted: %1").arg(why)));
+    std::swap(swapped[0], swapped[1]);
+    QVERIFY2(!matchesStatement(select.build(), postgres, swapped, &why),
+             qPrintable(QStringLiteral("the pattern in a bound's place was accepted: %1").arg(why)));
+
+    // Each predicate alone, by a name and by a reference: an empty NOT IN is true and binds
+    // nothing, and a NULL in a list is a bound NULL like any other
+    const auto null = nullLongLong();
+    QVERIFY2(matchesStatement(OP::LIKE("reg.label", QStringLiteral("O'B%")).build(),
+                              QStringLiteral("\"reg\".\"label\" LIKE ?"),
+                              QVariantList{QStringLiteral("O'B%")}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(OP::BETWEEN(ColumnRef("amount"), QVariant::fromValue(qlonglong{1}),
+                                          QVariant::fromValue(qlonglong{2}))
+                                  .build(),
+                              QStringLiteral("\"amount\" BETWEEN ? AND ?"),
+                              QVariantList{QVariant::fromValue(qlonglong{1}),
+                                           QVariant::fromValue(qlonglong{2})}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(OP::BETWEEN("reg.amount", null, 2).build(),
+                              QStringLiteral("\"reg\".\"amount\" BETWEEN ? AND ?"), QVariantList{null, 2}, &why),
+             qPrintable(why));
+    QVERIFY2(matchesStatement(OP::NOT_IN("k", QVariantList{QStringLiteral("m1"), nullString()}).build(),
+                              QStringLiteral("NOT (\"k\" IN (?, ?))"),
+                              QVariantList{QStringLiteral("m1"), nullString()}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(OP::NOT_IN(ColumnRef("k"), QVariantList{}).build(), QStringLiteral("NOT (1 = 0)"),
+                              {}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(OP::IS_NOT_NULL("reg.label").build(),
+                              QStringLiteral("NOT (\"reg\".\"label\" IS NULL)"), {}, &why), qPrintable(why));
+
+    // A statement takes them as it takes any clause: SET binds before the WHERE, and a SELECT
+    // through the SQL Server dialect gets its brackets
+    QVERIFY2(matchesStatement(Updater(t).set(t.flag, true).where(t.amount.between(1, 2)).build(Dialect::SqlServer),
+                              QStringLiteral("UPDATE [reg] SET [flag] = ? WHERE [reg].[amount] BETWEEN ? AND ?;"),
+                              QVariantList{true, QVariant::fromValue(qlonglong{1}),
+                                           QVariant::fromValue(qlonglong{2})}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(Deleter(t).where(t.label.like("O'B%")).build(Dialect::SQLite),
+                              QStringLiteral("DELETE FROM \"reg\" WHERE `reg`.`label` LIKE ?;"),
+                              QVariantList{QStringLiteral("O'B%")}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(Selector("reg", {"k"}).where(OP::BETWEEN("amount", 1, 2)).build(Dialect::SqlServer),
+                              QStringLiteral("SELECT [reg].[k] FROM [reg] WHERE [amount] BETWEEN ? AND ?;"),
+                              QVariantList{1, 2}, &why), qPrintable(why));
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void RegressionTest::predicate_roundtrip_data()
+{
+    addEngineRows();
+}
+
+void RegressionTest::predicate_roundtrip()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    QString seedError;
+    QVERIFY2(seedRows(db, fixture.table(), engine,
+                      {{"p1", QStringLiteral("Ann"), 10, true},
+                       {"p2", QStringLiteral("O'Brien"), 20, false},
+                       {"p3", QStringLiteral("O'Brien Jr"), 30, true},
+                       {"p4", QStringLiteral("O'Brien-Smith"), 40, false},
+                       {"p5", QString(), 50, true},
+                       {"p6", QStringLiteral("obrien"), 5000000001, true}},
+                      &seedError),
+            qPrintable(seedError));
+    Query query(db, fixture.table(), QStringLiteral("id"));
+    const RegValues t(fixture.table());
+    const QString tag = QStringLiteral("[%1] ").arg(engine);
+
+    // a row with a NULL amount: the typed insert binds it
+    const auto nullAmount = query.insert(t, t.k, t.label, t.amount)
+                                .values(QStringLiteral("p7"), QStringLiteral("Ann"), sqlNull)
+                                .execute();
+    QVERIFY2(nullAmount.succeeded(), qPrintable(tag + nullAmount.error.text()));
+    QCOMPARE(nullAmount.rowsAffected, 1);
+
+    // The keys a predicate selects, in key order, after a query that ran; a failed one or a
+    // different set is reported with what the engine said. Compared as text: a QStringList
+    // comparison trips STL4043 on Qt 5.15 with the current MSVC STL
+    QString problem;
+    const auto selects = [&](OP::Clause clause, const QStringList& expected) {
+        const QVariantList rows = query.select({"k"})
+                                      .where(std::move(clause))
+                                      .orderBy(QStringLiteral("k"), Order::ASC)
+                                      .perform();
+        const QString selected = resultKeys(rows).join(QStringLiteral(", "));
+        const QString wanted = expected.join(QStringLiteral(", "));
+        if (query.hasError() || selected != wanted)
+            problem = tag + QStringLiteral("selected %1, expected %2: %3").arg(selected, wanted, query.lastError().text());
+        return !query.hasError() && selected == wanted;
+    };
+    const QStringList all{QStringLiteral("p1"), QStringLiteral("p2"), QStringLiteral("p3"),
+                          QStringLiteral("p4"), QStringLiteral("p5"), QStringLiteral("p6"),
+                          QStringLiteral("p7")};
+
+    // LIKE binds the pattern as given: the apostrophe in it is data on every engine, and the
+    // wildcards are the caller's, none included. The case rule is the engine's own and is
+    // not asserted
+    QVERIFY2(selects(t.label.like("O'B%"), {QStringLiteral("p2"), QStringLiteral("p3"), QStringLiteral("p4")}),
+             qPrintable(problem));
+    QVERIFY2(selects(t.label.like("O'Brien"), {QStringLiteral("p2")}), qPrintable(problem));
+    QVERIFY2(selects(t.label.like("O'Brien_%"), {QStringLiteral("p3"), QStringLiteral("p4")}), qPrintable(problem));
+    QVERIFY2(selects(t.label.like("%-Sm_th"), {QStringLiteral("p4")}), qPrintable(problem));
+    QVERIFY2(selects(t.label.like("Ann"), {QStringLiteral("p1"), QStringLiteral("p7")}), qPrintable(problem));
+    // ...and a NULL pattern, like a NULL operand of any comparison, selects nothing
+    QVERIFY2(selects(OP::LIKE(t.table["label"], nullString()), QStringList()), qPrintable(problem));
+
+    // BETWEEN is inclusive at both bounds, with the column's type for each bound; a NULL
+    // column value is in no range and outside none
+    QVERIFY2(selects(t.amount.between(20, 40), {QStringLiteral("p2"), QStringLiteral("p3"), QStringLiteral("p4")}),
+             qPrintable(problem));
+    QVERIFY2(selects(t.amount.between(19, 41), {QStringLiteral("p2"), QStringLiteral("p3"), QStringLiteral("p4")}),
+             qPrintable(problem));
+    QVERIFY2(selects(!t.amount.between(20, 40), {QStringLiteral("p1"), QStringLiteral("p5"), QStringLiteral("p6")}),
+             qPrintable(problem));
+    QVERIFY2(selects(OP::BETWEEN(t.table["amount"], nullLongLong(), 40), QStringList()), qPrintable(problem));
+    QVERIFY2(selects(t.amount.between(5000000000, 5000000002), {QStringLiteral("p6")}), qPrintable(problem));
+    QVERIFY2(selects(t.amount.between(-5000000000, 5000000000),
+                     {QStringLiteral("p1"), QStringLiteral("p2"), QStringLiteral("p3"), QStringLiteral("p4"),
+                      QStringLiteral("p5")}), qPrintable(problem));
+
+    // NOT IN is the negated IN: an empty list is true, for a NULL too, and a NULL in the
+    // column or in the list never satisfies a nonempty one
+    QVERIFY2(selects(t.k.notIn({"p2", QString("p3")}),
+                     {QStringLiteral("p1"), QStringLiteral("p4"), QStringLiteral("p5"), QStringLiteral("p6"),
+                      QStringLiteral("p7")}), qPrintable(problem));
+    QVERIFY2(selects(t.k.in({"p2", "p3"}), {QStringLiteral("p2"), QStringLiteral("p3")}), qPrintable(problem));
+    QVERIFY2(selects(t.k.notIn({}), all), qPrintable(problem));
+    QVERIFY2(selects(t.k.notIn(QList<QString>()), all), qPrintable(problem));
+    QVERIFY2(selects(t.k.in({}), QStringList()), qPrintable(problem));
+    QVERIFY2(selects(OP::NOT_IN(t.table["k"], QVariantList{QStringLiteral("p1"), nullString()}), QStringList()),
+             qPrintable(problem));
+    QVERIFY2(selects(OP::IN(t.table["k"], QVariantList{QStringLiteral("p7"), nullString()}),
+                     {QStringLiteral("p7")}), qPrintable(problem));
+
+    // IS NOT NULL is the negated IS NULL
+    QVERIFY2(selects(t.label.isNotNull(), {QStringLiteral("p1"), QStringLiteral("p2"), QStringLiteral("p3"),
+                                           QStringLiteral("p4"), QStringLiteral("p6"), QStringLiteral("p7")}),
+             qPrintable(problem));
+    QVERIFY2(selects(t.label.isNull(), {QStringLiteral("p5")}), qPrintable(problem));
+
+    // The four in one WHERE, each binding in its place, the pattern and the low bound being
+    // of different types: each conjunct alone selects more than they do together
+    QVERIFY2(selects(t.label.like("O'B%") && t.amount.between(25, 40)
+                     && !t.k.notIn({"p1", "p3", "p4", "p5"}) && t.label.isNotNull(),
+                     {QStringLiteral("p3"), QStringLiteral("p4")}), qPrintable(problem));
+    QVERIFY2(selects(t.label.like("O'B%") && t.amount.between(25, 40), {QStringLiteral("p3"), QStringLiteral("p4")}),
+             qPrintable(problem));
+
+    // Through the writes: the clause selects what is deleted, SET binds before a WHERE of
+    // two bounds, and what they left is what the predicates find
+    const auto removed = query.delete_(t).where(t.label.like("O'B%") && t.flag == false).execute();
+    QVERIFY2(removed.succeeded(), qPrintable(tag + removed.error.text()));
+    QCOMPARE(removed.rowsAffected, 2);
+    QVERIFY2(selects(t.label.like("O'B%"), {QStringLiteral("p3")}), qPrintable(problem));
+    const auto updated = query.update(t).set(t.flag, false).where(t.amount.between(30, 50)).execute();
+    QVERIFY2(updated.succeeded(), qPrintable(tag + updated.error.text()));
+    QCOMPARE(updated.rowsAffected, 2);
+    QVERIFY2(selects(t.flag == false, {QStringLiteral("p3"), QStringLiteral("p5")}), qPrintable(problem));
+    QVERIFY2(selects(t.amount.isNotNull() && !t.amount.between(0, 100), {QStringLiteral("p6")}),
+             qPrintable(problem));
+    QVERIFY2(selects(t.amount.between(-5000000000, 5000000000),
+                     {QStringLiteral("p1"), QStringLiteral("p3"), QStringLiteral("p5")}), qPrintable(problem));
+}
+
+/***************************************************************************************/
 // Raw SQL with bound values (issue #37), on every configured engine.
 
 void RegressionTest::raw_bindings_data()
@@ -2783,6 +2997,11 @@ void RegressionTest::sqlserver_refusals()
     QVERIFY2(refusal(Selector("reg", {"id"}).where(OP::IN("k", strings(2094))).build(Dialect::SqlServer),
                      QStringLiteral("2093")),
              "2094 SELECT parameters compiled for SQL Server");
+    // NOT IN binds what IN binds
+    QCOMPARE(bindingCount(Selector("reg", {"id"}).where(OP::NOT_IN("k", strings(2093))).build(Dialect::SqlServer)), 2093);
+    QVERIFY2(refusal(Selector("reg", {"id"}).where(OP::NOT_IN("k", strings(2094))).build(Dialect::SqlServer),
+                     QStringLiteral("2093")),
+             "2094 NOT IN parameters compiled for SQL Server");
     QVERIFY2(refusal(Updater("reg", {{"k", "x"}}).where(OP::IN("k", strings(2094))).build(Dialect::SqlServer),
                      QStringLiteral("2093")),
              "2094 UPDATE parameters compiled for SQL Server");

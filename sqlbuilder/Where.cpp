@@ -10,13 +10,20 @@ namespace OP
 using namespace QSqlBuilder;
 using namespace QSqlBuilderInternal;
 
+// The two inclusive bounds of a BETWEEN, bound in caller order.
+struct Bounds
+{
+    QVariant low;
+    QVariant high;
+};
+
 struct Clause::Node
 {
     struct Predicate
     {
         ColumnRef column;
         QString op;
-        std::variant<ColumnRef, QVariant, QVariantList, RawSql, std::monostate> operand;
+        std::variant<ColumnRef, QVariant, QVariantList, Bounds, RawSql, std::monostate> operand;
 
         SqlFragment render(IdentifierQuotes quotes) const
         {
@@ -34,6 +41,10 @@ struct Clause::Node
                     }
                     sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
                 }
+                else if constexpr (std::is_same_v<Operand, Bounds>)
+                    sql.append(SqlFragment::value(rhs.low))
+                        .append(SqlFragment::trustedSyntax(QStringLiteral(" AND ")))
+                        .append(SqlFragment::value(rhs.high));
                 else if constexpr (std::is_same_v<Operand, ColumnRef>)
                     sql.append(ReferenceRenderer::expression(rhs, quotes));
                 else if constexpr (!std::is_same_v<Operand, std::monostate>)
@@ -203,6 +214,16 @@ Clause IN(const ColumnRef& column, const QVariantList& values)
     return PredicateBuilder::predicate({column, QStringLiteral(" IN ("), values});
 }
 
+Clause NOT_IN(const QString& fieldName, const QVariantList& values)
+{
+    return !IN(fieldName, values);
+}
+
+Clause NOT_IN(const ColumnRef& column, const QVariantList& values)
+{
+    return !IN(column, values);
+}
+
 Clause IS_NULL(const QString& fieldName)
 {
     return IS_NULL(PredicateBuilder::legacyColumn(fieldName));
@@ -211,6 +232,36 @@ Clause IS_NULL(const QString& fieldName)
 Clause IS_NULL(const ColumnRef& column)
 {
     return PredicateBuilder::predicate({column, QStringLiteral(" IS NULL"), std::monostate{}});
+}
+
+Clause IS_NOT_NULL(const QString& fieldName)
+{
+    return !IS_NULL(fieldName);
+}
+
+Clause IS_NOT_NULL(const ColumnRef& column)
+{
+    return !IS_NULL(column);
+}
+
+Clause LIKE(const QString& fieldName, const QVariant& pattern)
+{
+    return LIKE(PredicateBuilder::legacyColumn(fieldName), pattern);
+}
+
+Clause LIKE(const ColumnRef& column, const QVariant& pattern)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" LIKE "), pattern});
+}
+
+Clause BETWEEN(const QString& fieldName, const QVariant& low, const QVariant& high)
+{
+    return BETWEEN(PredicateBuilder::legacyColumn(fieldName), low, high);
+}
+
+Clause BETWEEN(const ColumnRef& column, const QVariant& low, const QVariant& high)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" BETWEEN "), Bounds{low, high}});
 }
 
 }
