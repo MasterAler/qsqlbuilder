@@ -2510,16 +2510,19 @@ void RegressionTest::raw_bindings_transaction()
     const QString insert = QStringLiteral("INSERT INTO %1 (k, label) VALUES (?, ?)").arg(table);
     const QString badInsert = QStringLiteral("INSERT INTO %1 (k, no_such_column) VALUES (?, ?)").arg(table);
 
-    // the keys in the table, read by a query of the test's own
-    const auto keys = [&db, &table] {
-        QStringList stored;
+    // The keys in the table, read by a query of the test's own. A read that fails is no
+    // empty table: execution and fetching are checked before the keys are compared.
+    const auto verifyKeys = [&db, &table, &tag](const QStringList& expected) {
         QSqlQuery select(db);
-        select.exec(QStringLiteral("SELECT k FROM %1 ORDER BY id").arg(table));
+        QVERIFY2(select.exec(QStringLiteral("SELECT k FROM %1 ORDER BY id").arg(table)),
+                 qPrintable(tag + select.lastError().text()));
+        QStringList stored;
         while (select.next())
             stored.append(select.value(0).toString());
-        return stored;
+        QVERIFY2(!select.lastError().isValid(), qPrintable(tag + select.lastError().text()));
+        QCOMPARE(stored, expected);
     };
-    QCOMPARE(keys(), QStringList());
+    verifyKeys(QStringList());
 
     // A statement the engine rejects outright, its values bound: the write before it is rolled
     // back, its error is the transaction's, and nothing more goes to the connection after it
@@ -2543,7 +2546,7 @@ void RegressionTest::raw_bindings_transaction()
     QVERIFY2(failure.databaseText().contains(QStringLiteral("no_such_column")), qPrintable(tag + failure.text()));
     QCOMPARE(rejected.error.text(), failure.text());
     QCOMPARE(query.lastError().text(), failure.text());
-    QCOMPARE(keys(), QStringList());
+    verifyKeys(QStringList());
 
     // A statement the engine runs and refuses: NOT NULL is the database's to say
     const auto refused = query.withTransaction([&] {
@@ -2557,7 +2560,7 @@ void RegressionTest::raw_bindings_transaction()
     QCOMPARE(refused.status, TransactionStatus::RolledBack);
     QCOMPARE(refused.error.text(), failure.text());
     QVERIFY2(!failure.databaseText().isEmpty(), qPrintable(tag + failure.text()));
-    QCOMPARE(keys(), QStringList());
+    verifyKeys(QStringList());
 
     // The overload without values is as it was: a plain statement runs, a plain one that
     // fails ends the transaction too, and a bound statement after it stays off the connection
@@ -2574,7 +2577,7 @@ void RegressionTest::raw_bindings_transaction()
     });
     QCOMPARE(plain.status, TransactionStatus::RolledBack);
     QCOMPARE(plain.error.text(), failure.text());
-    QCOMPARE(keys(), QStringList{QStringLiteral("plain")});
+    verifyKeys({QStringLiteral("plain")});
 }
 
 // Serialized JSON as one bound QString through QPSQL (issue #37): quotes escaped as \", backslashes,
