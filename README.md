@@ -123,8 +123,9 @@ builder throws `std::logic_error`.
   ORDER BY, GROUP BY, string HAVING and explicit RETURNING strings accept trusted
   SQL. UPDATE keys are quoted as single identifiers. Use
   `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
-  SQL to these entry points and to `RawSql`. Use a caller-managed `QSqlQuery`
-  for custom placeholders or syntax the driver interprets as bind markers.
+  SQL to these entry points and to `RawSql`. For a statement of your own with
+  values, use `performSQL(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
+  for placeholders or syntax the driver interprets as bind markers, a caller-managed `QSqlQuery`.
 - Use `Clause::build()` to inspect a predicate and its bindings. The deprecated `Clause(field, op, value)` constructor treats its operator and right-hand operand as trusted SQL.
 - Connected builders read metadata at build time for an omitted SELECT
   projection. Legacy INSERT `perform()` discovers an omitted key just before
@@ -411,7 +412,19 @@ is `INSERT INTO [users] ([name], [active]) VALUES (?, ?);`.
 const auto query = Query(db, "my_table");
 QSqlQuery q = query.performSQL("SELECT _id, name FROM my_table LIMIT 3;"); // keep query alive while q is used
 ```
-Should be something *really* complex, then use a plin QSqlQuery, as usually, the connection would be already configured.
+
+Values are bound, not spliced into the SQL: hand them over as `QVariant`s, one per `?` and in that order, and the statement is prepared and bound like the compiled CRUD.
+
+```cpp
+const auto query = Query(db, "events");
+QSqlQuery recent = query.performSQL(
+    "WITH recent AS (SELECT * FROM events WHERE created_at > ?) "
+    "SELECT * FROM recent WHERE camera_id = ?",
+    {since, cameraId});
+while (recent.next()) { /* ... */ }
+```
+
+Same connection, same `lastError()` and same transactions as the overload without values: a failed `prepare()` or `exec()` is recorded, and `withTransaction()` rolls back on it. The SQL is trusted and not parsed: keep it to one statement with positional `?` placeholders (SQLite would quietly run only the first), and bind a NULL with the type of its column, as [SQL Server through QODBC](#sql-server-through-qodbc) shows. Should be something *really* complex, then use a plin QSqlQuery, as usually, the connection would be already configured.
 
 ### Select
 
@@ -803,7 +816,7 @@ SQL Server ran in the `mcr.microsoft.com/mssql/server:2022-latest` container (De
 
 The `unit`, `prepared` and `regression` tests run without an external server. They use disposable SQLite databases. Tests that need successful `INSERT ... RETURNING` skip on SQLite versions before 3.35. The insert result regression also checks refusal before a write on older SQLite.
 
-The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE, the typed `set()` UPDATE and `DELETE` of a declared table, and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. The typed writes and the typed insert round-trip on every engine too: a typed NULL stored and found again, NOT NULL left to the engine's error, returned rows read by key, and the data intact after each refused build. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server.
+The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE, the typed `set()` UPDATE and `DELETE` of a declared table, and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. The typed writes and the typed insert round-trip on every engine too: a typed NULL stored and found again, NOT NULL left to the engine's error, returned rows read by key, and the data intact after each refused build. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server. Raw SQL with bound values ([#37](https://github.com/MasterAler/qsqlbuilder/issues/37)) runs on every engine too: a parameterized CTE whose result depends on the order of its inputs, blobs with NUL bytes and typed NULLs through one bound statement, a failed statement inside a transaction that rolls an earlier write back and keeps its error as the first one, and serialized JSON as one bound `QString` through QPSQL compared as text, with `standard_conforming_strings` read and left at `on`.
 
 Its PostgreSQL rows are opt-in through the same `QSQLBUILDER_TEST_PG*` variables as the integration suite below and skip with a message when they are not set. Its SQL Server rows are opt-in through `QSQLBUILDER_TEST_MSSQL_ODBC`, a full ODBC connection string, and `QSQLBUILDER_TEST_MSSQL_DB`, the disposable `qsqlbuilder*` database it targets. Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables and never reuses existing ones.
 
