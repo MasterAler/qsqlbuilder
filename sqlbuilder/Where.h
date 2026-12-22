@@ -30,6 +30,9 @@ public:
     Clause operator!() const;
     Clause operator&&(const Clause& other) const;
     Clause operator||(const Clause& other) const;
+    // Whether a structured aggregate predicate is anywhere in the clause, under its grouping;
+    // trusted SQL is not parsed.
+    bool hasAggregate() const;
     QSqlBuilder::CompilationResult build() const;
 
 private:
@@ -86,5 +89,14 @@ OP::Clause operator==(const ColumnRef& left, const ColumnRef& right);
 OP::Clause operator==(const ColumnRef& left, const QVariant& right);
 OP::Clause operator!=(const ColumnRef& left, const ColumnRef& right);
 OP::Clause operator!=(const ColumnRef& left, const QVariant& right);
+
+// An aggregate against a bound value, for having(). A WHERE predicate, an ON predicate, an
+// UPDATE and a DELETE refuse such a clause at build time, wherever it stands in the grouping.
+OP::Clause operator==(const Aggregate& aggregate, const QVariant& value);
+OP::Clause operator!=(const Aggregate& aggregate, const QVariant& value);
+OP::Clause operator<(const Aggregate& aggregate, const QVariant& value);
+OP::Clause operator<=(const Aggregate& aggregate, const QVariant& value);
+OP::Clause operator>(const Aggregate& aggregate, const QVariant& value);
+OP::Clause operator>=(const Aggregate& aggregate, const QVariant& value);
 
 }

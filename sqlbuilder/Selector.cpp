@@ -22,10 +22,12 @@ struct Selector::SelectorPrivate
         std::optional<OP::Clause> on;
     };
 
-    // One term of ORDER BY: a trusted expression or a column reference, and its direction
+    // What GROUP BY and ORDER BY take for a term: a trusted expression, a column reference or
+    // an aggregate. A sort keeps its direction; groupBy() has no overload for an aggregate.
+    using Term = std::variant<QString, ColumnRef, Aggregate>;
     struct SortTerm
     {
-        std::variant<QString, ColumnRef> term;
+        Term term;
         Order::OrderType order;
     };
 
@@ -34,7 +36,7 @@ struct Selector::SelectorPrivate
     QString legacyName;
     std::optional<OP::Clause> where;
     QList<SortTerm> sorts;    // in call order; none until orderBy() is called
-    QList<std::variant<QString, ColumnRef>> groups;
+    QList<Term> groups;
     bool distinct = false;
     std::optional<OP::Clause> having;
     int limit = 0;
@@ -120,6 +122,12 @@ Selector Selector::orderBy(const QString& field, Order::OrderType selectOrder) &
 Selector Selector::orderBy(const ColumnRef& column, Order::OrderType selectOrder) &&
 {
     impl->sorts.append({ColumnRef(column), selectOrder});
+    return std::move(*this);
+}
+
+Selector Selector::orderBy(const Aggregate& aggregate, Order::OrderType selectOrder) &&
+{
+    impl->sorts.append({Aggregate(aggregate), selectOrder});
     return std::move(*this);
 }
 
@@ -234,20 +242,33 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" %1 JOIN ").arg(QLatin1String(keyword))))
             .append(ReferenceRenderer::table(join.table, traits.quotes));
         if (join.on)
+        {
+            // An aggregate is for having(), over groups that exist only after the WHERE
+            if (join.on->hasAggregate())
+                return CompileError{QStringLiteral(
+                    "An aggregate function belongs in having(): a JOIN ON predicate takes none")};
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(" ON "))).append(join.on->render(traits.strictQuotes));
+        }
     }
 
     if (impl->where)
+    {
+        if (impl->where->hasAggregate())
+            return CompileError{QStringLiteral("An aggregate function belongs in having(): the WHERE predicate takes none")};
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.strictQuotes));
+    }
 
-    // A term of GROUP BY or ORDER BY: a trusted expression as it is, a reference as a
-    // projection renders it, with the table or its alias when the name is bare and nothing
-    // is joined. A blank expression is no column and no sort order on any dialect, wherever
-    // it stands among the terms, and is refused before anything reaches the driver.
-    using Term = std::variant<QString, ColumnRef>;
+    // A term of GROUP BY or ORDER BY: a trusted expression as it is, a reference or an aggregate
+    // as a projection renders it, with the table or its alias when the name is bare and nothing
+    // is joined. GROUP BY takes the first two alone. A blank expression is no column and no sort
+    // order on any dialect, wherever it stands among the terms, and is refused before anything
+    // reaches the driver.
+    using Term = SelectorPrivate::Term;
     const auto term = [&](const Term& part) {
         if (const auto* text = std::get_if<QString>(&part))
             return SqlFragment::trustedSyntax(*text);
+        if (const auto* aggregate = std::get_if<Aggregate>(&part))
+            return ReferenceRenderer::aggregate(*aggregate, sourceQualifier, traits.quotes);
         return ReferenceRenderer::column(std::get<ColumnRef>(part), sourceQualifier, traits.quotes);
     };
     const auto blank = [](const Term& part) {

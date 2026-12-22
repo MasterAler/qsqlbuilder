@@ -21,13 +21,21 @@ struct Clause::Node
 {
     struct Predicate
     {
-        ColumnRef column;
+        // What the predicate is about: a column, or an aggregate over one, for having()
+        std::variant<ColumnRef, Aggregate> subject;
         QString op;
         std::variant<ColumnRef, QVariant, QVariantList, Bounds, RawSql, std::monostate> operand;
 
         SqlFragment render(IdentifierQuotes quotes) const
         {
-            auto sql = ReferenceRenderer::expression(column, quotes);
+            // A predicate renders its references as supplied, so an aggregate takes no qualifier
+            auto sql = std::visit([&](const auto& what) {
+                using Subject = std::decay_t<decltype(what)>;
+                if constexpr (std::is_same_v<Subject, ColumnRef>)
+                    return ReferenceRenderer::expression(what, quotes);
+                else
+                    return ReferenceRenderer::aggregate(what, {}, quotes);
+            }, subject);
             sql.append(SqlFragment::trustedSyntax(op));
             std::visit([&](const auto& rhs) {
                 using Operand = std::decay_t<decltype(rhs)>;
@@ -83,6 +91,15 @@ struct Clause::Node
             .append(group.right->render(quotes))
             .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     }
+
+    bool hasAggregate() const
+    {
+        if (const auto* predicate = std::get_if<Predicate>(&expression))
+            return std::holds_alternative<QSqlBuilder::Aggregate>(predicate->subject);
+        if (const auto* group = std::get_if<Group>(&expression))
+            return group->left->hasAggregate() || (group->right && group->right->hasAggregate());
+        return false;    // trusted SQL is not parsed
+    }
 };
 
 struct PredicateBuilder
@@ -135,6 +152,11 @@ Clause Clause::operator||(const Clause& other) const
 SqlFragment Clause::render(IdentifierQuotes quotes) const
 {
     return m_node->render(quotes);
+}
+
+bool Clause::hasAggregate() const
+{
+    return m_node->hasAggregate();
 }
 
 CompilationResult Clause::build() const
@@ -286,6 +308,36 @@ OP::Clause operator!=(const ColumnRef& left, const ColumnRef& right)
 OP::Clause operator!=(const ColumnRef& left, const QVariant& right)
 {
     return OP::NEQ(left, right);
+}
+
+OP::Clause operator==(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" = "), value});
+}
+
+OP::Clause operator!=(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" != "), value});
+}
+
+OP::Clause operator<(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" < "), value});
+}
+
+OP::Clause operator<=(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" <= "), value});
+}
+
+OP::Clause operator>(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" > "), value});
+}
+
+OP::Clause operator>=(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" >= "), value});
 }
 
 }

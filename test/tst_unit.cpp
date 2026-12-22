@@ -60,6 +60,7 @@ private slots:
     void test_compile_declared_columns();
     void test_compile_everyday_predicates();
     void test_compile_order_group_distinct();
+    void test_compile_aggregates();
     void test_compile_typed_writes();
     void test_compile_typed_insert();
     void test_compile_projection_validation();
@@ -102,6 +103,7 @@ private slots:
     void test_right_join();
     void test_structured_having();
     void test_group_order_distinct();
+    void test_aggregates();
     void test_declared_columns();
     void test_everyday_predicates();
     void test_typed_writes();
@@ -1129,6 +1131,148 @@ void sqlbuilder_unit_test::test_compile_order_group_distinct()
     QVERIFY2(refusal(Selector(u, {u.id}).groupBy(u.roleId).limit(9).build(Dialect::SqlServer), QStringLiteral("orderBy()")),
              "a grouped page without a sort order compiled for SQL Server");
     QVERIFY(std::holds_alternative<CompiledQuery>(Selector(u, {u.id}).groupBy(u.roleId).limit(9).build()));
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void sqlbuilder_unit_test::test_compile_aggregates()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+
+    const Users u("u");
+    const Users manager("m");
+    const Users plain;
+
+    // The example of the issue: COUNT(*) and the functions over declared columns, the references
+    // as the projection renders them; a composed having(); an aggregate as an ORDER BY term. The
+    // WHERE bindings first, then the HAVING ones, and none from an aggregate
+    auto grouped = Selector(u, {u.roleId, COUNT().as("users"), COUNT_DISTINCT(u.roleId).as("distinct"), AVG(u.id).as("mean")})
+                       .where(u.active == true)
+                       .groupBy(u.roleId)
+                       .having(COUNT() >= 5 && AVG(u.id) > 100)
+                       .orderBy(AVG(u.id), Order::DESC);
+    const QString postgres = QStringLiteral(
+        "SELECT \"u\".\"role_id\", COUNT(*) AS \"users\", COUNT(DISTINCT \"u\".\"role_id\") AS \"distinct\", "
+        "AVG(\"u\".\"id\") AS \"mean\" FROM \"users\" AS \"u\" WHERE \"u\".\"active\" = ? "
+        "GROUP BY \"u\".\"role_id\" HAVING (COUNT(*) >= ?) AND (AVG(\"u\".\"id\") > ?) ORDER BY AVG(\"u\".\"id\") DESC;");
+    compareStatement(grouped.build(), postgres, {true, 5, 100});
+    compareStatement(grouped.build(Dialect::PostgreSQL), postgres, {true, 5, 100});
+    // the predicate by the strict quotes of SQLite, the terms and the projection by the ordinary ones
+    compareStatement(grouped.build(Dialect::SQLite), QStringLiteral(
+        "SELECT \"u\".\"role_id\", COUNT(*) AS \"users\", COUNT(DISTINCT \"u\".\"role_id\") AS \"distinct\", "
+        "AVG(\"u\".\"id\") AS \"mean\" FROM \"users\" AS \"u\" WHERE `u`.`active` = ? "
+        "GROUP BY \"u\".\"role_id\" HAVING (COUNT(*) >= ?) AND (AVG(`u`.`id`) > ?) ORDER BY AVG(\"u\".\"id\") DESC;"),
+        {true, 5, 100});
+    compareStatement(grouped.build(Dialect::SqlServer), QStringLiteral(
+        "SELECT [u].[role_id], COUNT(*) AS [users], COUNT(DISTINCT [u].[role_id]) AS [distinct], "
+        "AVG([u].[id]) AS [mean] FROM [users] AS [u] WHERE [u].[active] = ? "
+        "GROUP BY [u].[role_id] HAVING (COUNT(*) >= ?) AND (AVG([u].[id]) > ?) ORDER BY AVG([u].[id]) DESC;"),
+        {true, 5, 100});
+
+    // Every function over a dynamic reference and over a bare one, which the projection qualifies
+    compareStatement(Selector(u, {COUNT(u.table["id"]), SUM(u.table["id"]), MIN(u.table["id"]), MAX(u.table["id"]),
+                                  AVG(ColumnRef("id"))})
+                         .build(),
+                     QStringLiteral("SELECT COUNT(\"u\".\"id\"), SUM(\"u\".\"id\"), MIN(\"u\".\"id\"), MAX(\"u\".\"id\"), "
+                                    "AVG(\"u\".\"id\") FROM \"users\" AS \"u\";"),
+                     {});
+    // ...and a bare one in a predicate stays bare, as every reference of a predicate does
+    compareStatement(Selector(u, {u.id}).groupBy(u.roleId).having(COUNT(ColumnRef("role_id")) == 1).build(Dialect::SQLite),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\" "
+                                    "HAVING COUNT(`role_id`) = ?;"),
+                     {1});
+
+    // Each comparison with the bound value on the right, as given: an int, a double, a QString
+    compareStatement(Selector(u, {u.id}).groupBy(u.roleId).having(COUNT() == 1 && MIN(u.id) < 3 && MAX(u.id) > 5).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\" "
+                                    "HAVING ((COUNT(*) = ?) AND (MIN(\"u\".\"id\") < ?)) AND (MAX(\"u\".\"id\") > ?);"),
+                     {1, 3, 5});
+    compareStatement(Selector(u, {u.id}).groupBy(u.roleId)
+                          .having(COUNT(u.id) != 2 || (MIN(u.id) <= 4 && MAX(u.id) >= 6))
+                          .build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\" "
+                                    "HAVING (COUNT(\"u\".\"id\") != ?) OR ((MIN(\"u\".\"id\") <= ?) AND (MAX(\"u\".\"id\") >= ?));"),
+                     {2, 4, 6});
+    compareStatement(Selector(u, {u.id}).groupBy(u.roleId).having(AVG(u.id) > 2.5 && MIN(u.name) == QStringLiteral("Ann")).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\" "
+                                    "HAVING (AVG(\"u\".\"id\") > ?) AND (MIN(\"u\".\"name\") = ?);"),
+                     {2.5, QStringLiteral("Ann")});
+
+    // Mixed ordering with the terms of #46; two aliases of one table; COUNT(DISTINCT) beside
+    // SELECT DISTINCT, each its own keyword; and the SQL Server page after an aggregate term
+    compareStatement(Selector(u, {u.roleId})
+                         .groupBy(u.roleId)
+                         .orderBy(AVG(u.id), Order::DESC)
+                         .orderBy(u.roleId, Order::ASC)
+                         .orderBy(QStringLiteral("x"), Order::ASC)
+                         .build(),
+                     QStringLiteral("SELECT \"u\".\"role_id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\" "
+                                    "ORDER BY AVG(\"u\".\"id\") DESC, \"u\".\"role_id\" ASC, x ASC;"),
+                     {});
+    compareStatement(Selector(u, {u.id, manager.name})
+                         .join(manager, u.roleId == manager.id)
+                         .groupBy(manager.name)
+                         .having(COUNT(manager.id) >= 1)
+                         .orderBy(AVG(manager.id), Order::ASC)
+                         .build(),
+                     QStringLiteral("SELECT \"u\".\"id\", \"m\".\"name\" FROM \"users\" AS \"u\" "
+                                    "INNER JOIN \"users\" AS \"m\" ON \"u\".\"role_id\" = \"m\".\"id\" "
+                                    "GROUP BY \"m\".\"name\" HAVING COUNT(\"m\".\"id\") >= ? ORDER BY AVG(\"m\".\"id\") ASC;"),
+                     {1});
+    const auto odd = TableRef::qualified({"app", "us\"ers"}).as("u");
+    compareStatement(Selector(odd, {SUM(odd["sa\"lary"]).as("pay")}).groupBy(odd["sa\"lary"]).build(Dialect::SqlServer),
+                     QStringLiteral("SELECT SUM([u].[sa\"lary]) AS [pay] FROM [app].[us\"ers] AS [u] "
+                                    "GROUP BY [u].[sa\"lary];"),
+                     {});
+    compareStatement(Selector(u, {u.roleId, COUNT_DISTINCT(u.id).as("n")}).distinct().groupBy(u.roleId).build(),
+                     QStringLiteral("SELECT DISTINCT \"u\".\"role_id\", COUNT(DISTINCT \"u\".\"id\") AS \"n\" "
+                                    "FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\";"),
+                     {});
+    compareStatement(Selector(u, {u.roleId})
+                         .groupBy(u.roleId)
+                         .orderBy(COUNT(), Order::ASC)
+                         .offset(3)
+                         .limit(4)
+                         .build(Dialect::SqlServer),
+                     QStringLiteral("SELECT [u].[role_id] FROM [users] AS [u] GROUP BY [u].[role_id] "
+                                    "ORDER BY COUNT(*) ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;"),
+                     {3, 4});
+
+    // Without an alias the driver names the column, so the same function twice is no duplicate
+    // at build time; two aliases are, by the check of every projection
+    QVERIFY(std::holds_alternative<CompiledQuery>(Selector(u, {COUNT(), COUNT(u.id)}).build()));
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+    QVERIFY2(refusal(Selector(u, {COUNT().as("n"), COUNT(u.id).as("n")}).build(),
+                     QStringLiteral("Duplicate SELECT result name: n")),
+             "two projections of aggregates under one alias compiled");
+
+    // An aggregate predicate is for having(): a WHERE, an ON predicate, an UPDATE and a DELETE
+    // refuse it at build time, nested under AND, OR and NOT alike; trusted SQL is not parsed
+    const auto inWhere = COUNT() > 1;
+    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+    {
+        QVERIFY2(refusal(Selector(u, {u.id}).where(inWhere).build(dialect), QStringLiteral("belongs in having()")),
+                 "an aggregate in WHERE compiled");
+        QVERIFY2(refusal(Selector(u, {u.id}).where(u.active == true && (inWhere || !(AVG(u.id) <= 2))).build(dialect),
+                         QStringLiteral("the WHERE predicate takes none")),
+                 "a nested aggregate in WHERE compiled");
+        QVERIFY2(refusal(Selector(u, {u.id}).join(manager, manager.roleId == u.roleId && MAX(manager.id) > 1).build(dialect),
+                         QStringLiteral("a JOIN ON predicate takes none")),
+                 "an aggregate in an ON predicate compiled");
+        QVERIFY2(refusal(Updater(plain).set(plain.name, "x").where(plain.id == 1 && inWhere).build(dialect),
+                         QStringLiteral("an UPDATE takes none")),
+                 "an aggregate in the WHERE of an UPDATE compiled");
+        QVERIFY2(refusal(Deleter(plain).where(COUNT() > 1).build(dialect), QStringLiteral("a DELETE takes none")),
+                 "an aggregate in the WHERE of a DELETE compiled");
+    }
+    // ...and having() takes the same clauses, and where() takes the predicate around a trusted one
+    QVERIFY(std::holds_alternative<CompiledQuery>(Selector(u, {u.id}).groupBy(u.roleId).having(inWhere).build()));
+    QVERIFY(std::holds_alternative<CompiledQuery>(Selector(u, {u.id}).join(manager, manager.roleId == u.roleId).build()));
+    QVERIFY(std::holds_alternative<CompiledQuery>(
+        Selector(u, {u.id}).where(OP::Clause::trustedSql(QStringLiteral("COUNT(*) > 1"))).build()));
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -2506,6 +2650,136 @@ void sqlbuilder_unit_test::test_group_order_distinct()
                   {QStringLiteral("role_id"), QStringLiteral("active")},
                   {QStringLiteral("1|1"), QStringLiteral("1|0"), QStringLiteral("2|1"), QStringLiteral("2|0"),
                    QStringLiteral("3|1")}),
+             qPrintable(problem));
+}
+
+void sqlbuilder_unit_test::test_aggregates()
+{
+    using namespace QSqlBuilder;
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE payroll (id INTEGER PRIMARY KEY, dept TEXT NOT NULL, salary INTEGER)")));
+    // a: one paid and one NULL; b: two paid of two levels and a NULL; c: one paid. The NULLs
+    // are what tells COUNT(*) from COUNT(column) and COUNT(DISTINCT column)
+    QVERIFY(exec(QStringLiteral("INSERT INTO payroll VALUES "
+                                "(1, 'a', 100), (2, 'a', NULL), (3, 'b', 100), "
+                                "(4, 'b', 200), (5, 'b', NULL), (6, 'c', 300)")));
+
+    struct Payroll
+    {
+        explicit Payroll(QString alias = {})
+            : table(QSqlBuilder::aliased(QStringLiteral("payroll"), alias)) {}
+
+        QSqlBuilder::TableRef table;
+        QSqlBuilder::Column<qlonglong> id     {table, "id"};
+        QSqlBuilder::Column<QString>   dept   {table, "dept"};
+        QSqlBuilder::Column<qlonglong> salary {table, "salary"};
+
+        operator QSqlBuilder::TableRef() const { return table; }
+    };
+    const Payroll p("p");
+    const Payroll other("o");
+    const Payroll plain;
+
+    Query query;
+    // Each row as the named cells joined by |, the rows by "; ", in the order they come back,
+    // after a query that ran; a NULL is spelled out and a mean shown as a number, whatever type
+    // the database hands back. Compared as text: a QStringList comparison trips STL4043 on Qt 5.15
+    // with the current MSVC STL
+    QString problem;
+    const auto rows = [&](Selector selector, const QStringList& keys, const QString& expected) {
+        const QVariantList stored = std::move(selector).perform();
+        QStringList got;
+        for (const QVariant& row : stored)
+        {
+            const QVariantMap fields = row.toMap();
+            QStringList cells;
+            for (const QString& key : keys)
+            {
+                const QVariant value = fields.value(key);
+                cells.append(value.isNull() ? QStringLiteral("NULL")
+                                            : key == QStringLiteral("mean") ? QString::number(value.toDouble())
+                                                                            : value.toString());
+            }
+            got.append(cells.join(QLatin1Char('|')));
+        }
+        const QString shown = got.join(QStringLiteral("; "));
+        if (query.hasError() || shown != expected)
+            problem = QStringLiteral("got %1, expected %2: %3").arg(shown, expected, query.lastError().text());
+        return !query.hasError() && shown == expected;
+    };
+    const auto groups = [&] {
+        return query.select(p, {p.dept, COUNT().as("rows"), COUNT(p.salary).as("paid"),
+                                COUNT_DISTINCT(p.salary).as("levels"), SUM(p.salary).as("total"),
+                                AVG(p.salary).as("mean"), MIN(p.salary).as("low"), MAX(p.salary).as("high")})
+            .groupBy(p.dept);
+    };
+    const QStringList cells{QStringLiteral("dept"), QStringLiteral("rows"), QStringLiteral("paid"),
+                            QStringLiteral("levels"), QStringLiteral("total"), QStringLiteral("mean"),
+                            QStringLiteral("low"), QStringLiteral("high")};
+    const QString a = QStringLiteral("a|2|1|1|100|100|100|100");
+    const QString b = QStringLiteral("b|3|2|2|300|150|100|200");
+    const QString c = QStringLiteral("c|1|1|1|300|300|300|300");
+
+    // The seven functions over the groups: COUNT(*) the rows, COUNT(column) the non-NULL values,
+    // COUNT(DISTINCT column) the distinct ones, the rest over the non-NULL ones
+    QVERIFY2(rows(groups().orderBy(p.dept, Order::ASC), cells, a + QStringLiteral("; ") + b + QStringLiteral("; ") + c),
+             qPrintable(problem));
+    // having() filters the groups: composed, negated, and against the aggregates' own values
+    QVERIFY2(rows(groups().having(COUNT() >= 2).orderBy(p.dept, Order::ASC), {"dept"}, QStringLiteral("a; b")),
+             qPrintable(problem));
+    QVERIFY2(rows(groups().having(AVG(p.salary) > 120).orderBy(p.dept, Order::ASC), {"dept"}, QStringLiteral("b; c")),
+             qPrintable(problem));
+    QVERIFY2(rows(groups().having(COUNT() >= 2 && AVG(p.salary) > 120 || !(MIN(p.salary) == 100))
+                      .orderBy(p.dept, Order::ASC),
+                  {"dept"}, QStringLiteral("b; c")), qPrintable(problem));
+    // WHERE filters the rows before the grouping, and an aggregate as an ORDER BY term orders the
+    // groups, mixed with the terms of #46
+    QVERIFY2(rows(query.select(p, {p.dept}).where(p.salary.isNotNull()).groupBy(p.dept).having(COUNT() >= 2),
+                  {"dept"}, QStringLiteral("b")), qPrintable(problem));
+    QVERIFY2(rows(groups().orderBy(AVG(p.salary), Order::DESC), {"dept"}, QStringLiteral("c; b; a")),
+             qPrintable(problem));
+    QVERIFY2(rows(query.select(p, {p.dept}).groupBy(p.dept).orderBy(COUNT(), Order::ASC).orderBy(p.dept, Order::DESC),
+                  {"dept"}, QStringLiteral("c; a; b")), qPrintable(problem));
+    // without an alias the driver names the column, and the value is there all the same
+    {
+        const QVariantList stored = query.select(p, {COUNT(), SUM(p.salary)}).perform();
+        QVERIFY2(!query.hasError() && stored.size() == 1 && stored.first().toMap().size() == 2,
+                 qPrintable(query.lastError().text()));
+        QList<qlonglong> values;
+        for (const QVariant& value : stored.first().toMap())
+            values.append(value.toLongLong());
+        QVERIFY2(values.size() == 2 && values.contains(6) && values.contains(700),
+                 qPrintable(QStringLiteral("got %1").arg(QString::number(values.value(0)) + QStringLiteral(", ")
+                                                        + QString::number(values.value(1)))));
+    }
+
+    // An aggregate predicate is for having(): a WHERE, an ON predicate, an UPDATE and a DELETE
+    // refuse it at build time, and the data stays as it was
+    const auto intact = [&] {
+        const QVariantList stored = query.select(p, {COUNT().as("rows"), SUM(p.salary).as("total")}).perform();
+        return !query.hasError() && stored.size() == 1
+            && stored.first().toMap().value(QStringLiteral("rows")).toLongLong() == 6
+            && stored.first().toMap().value(QStringLiteral("total")).toLongLong() == 700;
+    };
+    QVERIFY(intact());
+    QVERIFY(query.select(p, {p.dept}).where(COUNT() > 1).perform().isEmpty());
+    QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("having()")),
+             qPrintable(query.lastError().text()));
+    QVERIFY(query.select(p, {p.dept}).join(other, other.dept == p.dept && COUNT() > 1).perform().isEmpty());
+    QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("JOIN ON")),
+             qPrintable(query.lastError().text()));
+    const auto updated = query.update(plain).set(plain.salary, 0).where(COUNT() > 1).execute();
+    QVERIFY2(updated.status == ExecutionResult::Status::CompileError && updated.rowsAffected == -1
+                 && updated.error.databaseText().contains(QStringLiteral("an UPDATE")),
+             qPrintable(updated.error.text()));
+    const auto removed = query.delete_(plain).where(plain.id == 1 || MAX(plain.salary) > 0).execute();
+    QVERIFY2(removed.status == ExecutionResult::Status::CompileError && removed.rowsAffected == -1
+                 && removed.error.databaseText().contains(QStringLiteral("a DELETE")),
+             qPrintable(removed.error.text()));
+    QVERIFY(intact());
+    // ...and the same aggregate in having() runs
+    QVERIFY2(rows(query.select(p, {p.dept}).groupBy(p.dept).having(COUNT() > 1), {"dept"}, QStringLiteral("a; b")),
              qPrintable(problem));
 }
 

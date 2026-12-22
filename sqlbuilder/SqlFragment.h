@@ -39,6 +39,9 @@ struct ReferenceRenderer
     // projection when the SELECT has one source.
     static SqlFragment column(const QSqlBuilder::ColumnRef& column, const QStringList& sourceQualifier,
                               IdentifierQuotes quotes);
+    // An aggregate function and its column, the column as column() renders it.
+    static SqlFragment aggregate(const QSqlBuilder::Aggregate& aggregate, const QStringList& sourceQualifier,
+                                 IdentifierQuotes quotes);
     static SqlFragment projection(const QSqlBuilder::Projection& projection, const QStringList& sourceQualifier,
                                   IdentifierQuotes quotes);
     static QString outputName(const QSqlBuilder::Projection& projection);

@@ -121,6 +121,8 @@ public:
     // A column reference, a declared column included: quoted and qualified like a projection,
     // with the table or its alias when the name is bare and nothing is joined.
     Selector orderBy(const QSqlBuilder::ColumnRef& column, Order::OrderType selectOrder) &&;
+    // An aggregate, for a grouped SELECT: its column rendered as the projection's.
+    Selector orderBy(const QSqlBuilder::Aggregate& aggregate, Order::OrderType selectOrder) &&;
 
     /*!
      * \brief groupBy   -- "GROUP BY ..." part; each call appends its term, in call order,
@@ -144,6 +146,8 @@ public:
      * \return              -- this generator as rvalue to be reused
      */
     Selector having(const QString& havingClause) &&;
+    // The same predicates as where(), and the aggregate ones beside them, COUNT() >= 5; a
+    // WHERE or an ON predicate refuses an aggregate at build time.
     Selector having(OP::Clause clause) &&;
 
     /*!

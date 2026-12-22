@@ -52,8 +52,55 @@ Projection RawSql::as(QString alias) const
     return projection;
 }
 
+Aggregate::Aggregate(Function function, std::optional<ColumnRef> column)
+    : m_function(function), m_column(std::move(column))
+{ }
+
+Projection Aggregate::as(QString alias) const
+{
+    Projection projection(*this);
+    projection.m_alias = std::move(alias);
+    return projection;
+}
+
+Aggregate COUNT()
+{
+    return Aggregate(Aggregate::Function::Count, std::nullopt);
+}
+
+Aggregate COUNT(const ColumnRef& column)
+{
+    return Aggregate(Aggregate::Function::Count, column);
+}
+
+Aggregate COUNT_DISTINCT(const ColumnRef& column)
+{
+    return Aggregate(Aggregate::Function::CountDistinct, column);
+}
+
+Aggregate SUM(const ColumnRef& column)
+{
+    return Aggregate(Aggregate::Function::Sum, column);
+}
+
+Aggregate AVG(const ColumnRef& column)
+{
+    return Aggregate(Aggregate::Function::Avg, column);
+}
+
+Aggregate MIN(const ColumnRef& column)
+{
+    return Aggregate(Aggregate::Function::Min, column);
+}
+
+Aggregate MAX(const ColumnRef& column)
+{
+    return Aggregate(Aggregate::Function::Max, column);
+}
+
 Projection::Projection(ColumnRef column) : m_expression(std::move(column)) {}
 Projection::Projection(RawSql expression) : m_expression(std::move(expression)) {}
+Projection::Projection(Aggregate expression) : m_expression(std::move(expression)) {}
 
 }
 
@@ -134,12 +181,36 @@ SqlFragment ReferenceRenderer::column(const ColumnRef& column, const QStringList
     return expression(column, quotes);
 }
 
+// The function and its column, or COUNT(*): the column renders as a reference does where the
+// aggregate stands, qualified in a projection or an ORDER BY term, as it is in a predicate.
+SqlFragment ReferenceRenderer::aggregate(const Aggregate& aggregate, const QStringList& sourceQualifier,
+                                         IdentifierQuotes quotes)
+{
+    using Function = Aggregate::Function;
+    const Function function = aggregate.m_function;
+    const char* const name = function == Function::Count || function == Function::CountDistinct ? "COUNT"
+                            : function == Function::Sum ? "SUM"
+                            : function == Function::Avg ? "AVG"
+                            : function == Function::Min ? "MIN"
+                                                        : "MAX";
+    auto sql = SqlFragment::trustedSyntax(QLatin1String(name) + QLatin1Char('('));
+    if (function == Function::CountDistinct)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral("DISTINCT ")));
+    if (aggregate.m_column)
+        sql.append(column(*aggregate.m_column, sourceQualifier, quotes));
+    else
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral("*")));
+    return sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+}
+
 SqlFragment ReferenceRenderer::projection(const Projection& projection, const QStringList& sourceQualifier,
                                           IdentifierQuotes quotes)
 {
     SqlFragment sql;
     if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
         sql = ReferenceRenderer::column(*column, sourceQualifier, quotes);
+    else if (const auto* aggregate = std::get_if<Aggregate>(&projection.m_expression))
+        sql = ReferenceRenderer::aggregate(*aggregate, sourceQualifier, quotes);
     else
         sql = expression(std::get<RawSql>(projection.m_expression));
 
