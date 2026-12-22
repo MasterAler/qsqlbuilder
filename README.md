@@ -272,8 +272,8 @@ stays for the untyped case. The types are those the Qt SQL drivers bind natively
 `QByteArray`, `QDate`, `QTime` and `QDateTime`. What the compiler checks is your
 C++ side, the names you use and the types you compare with; whether the
 database has the column and agrees with the type is still its call, as with
-`u["id"]`. `update(u)` and `delete_(u)` write through the same columns (next
-section); `insert()`, `orderBy()` and `groupBy()` keep taking names.
+`u["id"]`. `update(u)`, `delete_(u)` and `insert(u, u.name, …)` go through the same
+columns (next two sections); `orderBy()` and `groupBy()` keep taking names.
 
 ### Typed UPDATE and DELETE
 
@@ -341,6 +341,68 @@ The legacy `update({{"name", "Alice"}})` form keeps working with its trusted SQL
 target string and `QVariantMap` key order; it takes no `set()`. The standalone
 builders compile offline: `Updater(u).set(u.name, "Alice").allRows().build(Dialect::SqlServer)`
 is `UPDATE [users] SET [name] = ?;`, and `build()` alone is PostgreSQL.
+
+### Typed INSERT
+
+A declared table names the fields of an INSERT, and their types check every row:
+
+```cpp
+using namespace QSqlBuilder;
+
+const Users u;
+Query query(db);
+
+auto result = query.insert(u, u.name, u.active, u.roleId)
+    .values("Alice", true, 42)
+    .values("Bob", false, sqlNull)
+    .returning({u.id, u.name})
+    .execute();
+// INSERT INTO "users" ("name", "active", "role_id") VALUES (?, ?, ?), (?, ?, ?) RETURNING "id", "name";
+```
+
+- The columns are `Column<T>` members in the order given, which is the order of
+  the fields; declare the ones you use. Every `values()` takes one value per
+  column by the rules of the column's comparisons: its own type, an integer
+  widened to it, a string literal for text, and `sqlNull` for a typed NULL. The
+  binding carries the declared type. The chain without `returning()` is a plain
+  INSERT.
+- A wrong arity or a value of another type does not compile, for any row. The
+  rule is the message, and the instantiation names the position: `Counts<3, 2>`
+  is three columns and two values, `ValueMismatch<1, bool, int>` an `int` where
+  the second column takes `bool`.
+
+  ```cpp
+  query.insert(u, u.name, u.active, u.roleId).values("Alice", true);              // Counts<3, 2>
+  query.insert(u, u.name, u.active, u.roleId).values("Alice", true, 42)
+         .values("Bob", 7, false);                                                 // ValueMismatch<1, bool, int>
+  query.insert(u, u.name, u.active, u.roleId).values(QVariant("Alice"), true, 42); // QVariant is no value of a typed column
+  query.insert(u);                                                                 // no column
+  query.insert(u, "name");                                                         // a name where a column goes
+  query.insert(u, u.name).build();                                                 // nothing to build before values()
+  ```
+
+- Two states, as with `Inserter` and `InserterPerformer`: before the first
+  `values()` there is nothing to build or run; after it, `values()`,
+  `returning()`, `build()` and `execute()`, and no legacy `perform()`. The
+  statement is the non-template `Inserter`'s, composed rather than copied: the
+  dialects, `RETURNING` and `OUTPUT INSERTED`, the limits and the execution are
+  the ones described under [Insert](#insert), with the target and the fields
+  quoted and the fields named without qualifiers.
+- The build refuses, on every dialect, an aliased target, a field of another
+  table reference (an alias spelled like the target included), a field named
+  twice, by ASCII case on SQLite, and a returned column that is not the
+  target's or is listed twice; `returning({})` is refused as the string form
+  is. A refused build leaves the data intact.
+- `returning({u.id, u.name})` takes column references, and the result is keyed
+  by their names as before, with no typed mapping. Where the engine cannot
+  return columns, an old SQLite, that is what the build says first.
+- `insert({"name", "active"})` keeps its meaning: a template cannot be deduced
+  from a braced list, and a `QStringList` argument stays with the string-list
+  overload, named or not.
+
+The standalone form compiles offline:
+`TypedInserter(u, u.name, u.active).values("Alice", true).build(Dialect::SqlServer)`
+is `INSERT INTO [users] ([name], [active]) VALUES (?, ?);`.
 
 ### Raw SQL (something too complex to be generated)
 
@@ -416,6 +478,10 @@ bool ok = query.update({{"descr", "OLOLOLO"}}).allRows().perform();
 ```
 
 ### Insert
+
+Over a declared table, `insert(u, u.name, u.active)` checks every value against
+its column at compile time (see [Typed INSERT](#typed-insert)); the forms below
+take names and `QVariant`s.
 
 Use `execute()` for an INSERT with a status and native Qt values:
 
@@ -736,7 +802,7 @@ SQL Server ran in the `mcr.microsoft.com/mssql/server:2022-latest` container (De
 
 The `unit`, `prepared` and `regression` tests run without an external server. They use disposable SQLite databases. Tests that need successful `INSERT ... RETURNING` skip on SQLite versions before 3.35. The insert result regression also checks refusal before a write on older SQLite.
 
-The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE, the typed `set()` UPDATE and `DELETE` of a declared table, and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. The typed writes round-trip on every engine too: a typed NULL stored and found again, NOT NULL left to the engine's error, and the data intact after each refused build. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server.
+The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE, the typed `set()` UPDATE and `DELETE` of a declared table, and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. The typed writes and the typed insert round-trip on every engine too: a typed NULL stored and found again, NOT NULL left to the engine's error, returned rows read by key, and the data intact after each refused build. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server.
 
 Its PostgreSQL rows are opt-in through the same `QSQLBUILDER_TEST_PG*` variables as the integration suite below and skip with a message when they are not set. Its SQL Server rows are opt-in through `QSQLBUILDER_TEST_MSSQL_ODBC`, a full ODBC connection string, and `QSQLBUILDER_TEST_MSSQL_DB`, the disposable `qsqlbuilder*` database it targets. Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables and never reuses existing ones.
 
