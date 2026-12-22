@@ -116,9 +116,10 @@ builder throws `std::logic_error`.
   unchanged. `update(values)` binds SET values in `QVariantMap` key order before
   WHERE; `update(table)` binds its `set()` calls in call order, also before WHERE.
   INSERT binds left to right within each row, in the order of `values()` calls.
-- Comparisons and nonempty IN follow SQL's NULL semantics. Use `OP::IS_NULL`
-  or `!OP::IS_NULL` to match NULL or non-NULL rows. Empty IN compiles to
-  `1 = 0`. Repeated `where()` calls replace the predicate and its bindings.
+- Comparisons, LIKE, BETWEEN and IN follow SQL's NULL semantics: an unknown
+  result selects no row. Use `OP::IS_NULL` or `!OP::IS_NULL` to match NULL or
+  non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
+  `NOT (1 = 0)`. Repeated `where()` calls replace the predicate and its bindings.
 - Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists,
   ORDER BY, GROUP BY, string HAVING and explicit RETURNING strings accept trusted
   SQL. UPDATE keys are quoted as single identifiers. Use
@@ -225,6 +226,7 @@ struct Users {
     TableRef table;
     Column<qlonglong> id     {table, "id"};
     Column<QString>   name   {table, "name"};
+    Column<QString>   email  {table, "email"};
     Column<qlonglong> roleId {table, "role_id"};
     Column<bool>      active {table, "active"};
 
@@ -266,6 +268,27 @@ binding carries the column's type: `u.id > 100` binds a `qlonglong`. `in()`
 takes a braced list of such values or a `QList<T>`, and `isNull()` is
 `OP::IS_NULL`. Columns of the same type, or two integer columns, compare with
 each other.
+
+`like()`, `between()`, `notIn()` and `isNotNull()` make clauses of the same kind:
+
+```cpp
+const Users u("u");
+auto rows = Query(db).select(u, {u.id, u.name})
+    .where(u.name.like("Al%")         // "u"."name" LIKE ?, the pattern bound as given
+        && u.id.between(100, 200)     // "u"."id" BETWEEN ? AND ?, both bounds inclusive
+        && u.roleId.notIn({1, 2})     // NOT ("u"."role_id" IN (?, ?))
+        && u.email.isNotNull())       // NOT ("u"."email" IS NULL)
+    .perform();
+```
+
+`like()` is for a `Column<QString>`; wildcards, escaping and case sensitivity
+are yours and the database's. `between()` checks each bound by the comparison
+rules and binds both as the column's type. `notIn()` takes the lists `in()`
+takes, and an empty one is true. SQL's rule holds for both: a NULL in the
+column or in the list never makes `IN` or `NOT IN` true. The `OP::LIKE`,
+`OP::BETWEEN`, `OP::NOT_IN` and `OP::IS_NOT_NULL` helpers take a field name or
+a `ColumnRef`, and `!` negates any clause: `!u.id.between(100, 200)` is
+`NOT ("u"."id" BETWEEN ? AND ?)`.
 
 A value of another type does not compile, `QVariant` included; `OP::EQ(u.id, variant)`
 stays for the untyped case. The types are those the Qt SQL drivers bind natively:

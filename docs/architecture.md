@@ -164,6 +164,18 @@ variadic INSERT in #41, and `orderBy`/`groupBy` overloads and result mapping
 are deliberately not part of it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
 measurements, is in the [ADR on the issue](https://github.com/MasterAler/qsqlbuilder/issues/11#issuecomment-7896124718).
 
+The everyday predicates (#45) are clauses of the same system.
+`like()` exists for `Column<QString>` alone and binds the pattern as given;
+wildcards, escaping and case stay with the caller and the database. `between()`
+takes each bound by the comparison rules on its own and renders one predicate
+with two bound values, `BETWEEN ? AND ?`. `notIn()` and `isNotNull()` are
+`in()` and `isNull()` under `!`, so they render `NOT (… IN (…))` and
+`NOT (… IS NULL)`, and an empty `NOT IN` is `NOT (1 = 0)`, true with nothing
+bound; a NULL in the column or the list never makes `IN` or `NOT IN` true.
+The `OP::LIKE`, `OP::BETWEEN`, `OP::NOT_IN` and `OP::IS_NOT_NULL` helpers take
+a name or a `ColumnRef` the same way. ILIKE, `NOT LIKE` and `NOT BETWEEN`
+helpers and string conveniences are left out: `!` covers the two negations.
+
 ## 6. Target SQL dialects
 
 Prioritize PostgreSQL and SQLite during core refactoring. Microsoft SQL Server through QODBC is a required target for the supported release; account for OUTPUT INSERTED vs RETURNING, TOP/OFFSET FETCH, driver-appropriate identifiers, type/binary bindings and parameter limits. MySQL is not a release requirement.
