@@ -3,10 +3,15 @@
 #include <memory>
 #include <functional>
 #include <QStringList>
+#include <type_traits>
+#include <utility>
 
 #include "Dialect.h"
 #include "TransactionResult.h"
 #include "Where.h"
+// complete: update(table) and delete_(table) are templates and return these by value
+#include "Deleter.h"
+#include "Updater.h"
 
 QT_FORWARD_DECLARE_CLASS(QSqlDatabase)
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
@@ -17,8 +22,6 @@ struct QueryContext;
 
 QT_FORWARD_DECLARE_CLASS(Selector)
 QT_FORWARD_DECLARE_CLASS(Inserter)
-QT_FORWARD_DECLARE_CLASS(Deleter)
-QT_FORWARD_DECLARE_CLASS(Updater)
 
 /*!
  * \brief The Query class
@@ -111,18 +114,39 @@ public:
     Inserter insert(const QStringList& fields) const;
 
     /*!
-     * \brief delete_       -- creates DELETE query generator
+     * \brief delete_       -- creates DELETE query generator over the Query's table
      * \param whereClause   -- "WHERE ..." clause (see OP namespace for details)
      * \return              -- delete query generator
      */
     Deleter  delete_(OP::Clause&& whereClause) const;
 
+    // A structured DELETE from `table`: a quoted table reference, then where() or
+    // allRows(). A declared table stands in for its TableRef.
+    template <typename Table, typename = std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef>>>
+    Deleter delete_(Table&& table) const
+    {
+        const QSqlBuilder::TableRef target = std::forward<Table>(table);
+        return Deleter(this, target);
+    }
+
     /*!
-     * \brief update        -- creates UPDATE query generator
+     * \brief update        -- creates UPDATE query generator over the Query's table
      * \param updateValues  -- map of [column : value] to be set
      * \return              -- update query generator
      */
     Updater  update(const QVariantMap& updateValues) const;
+
+    // A structured UPDATE of `table`: set(column, value) assignments in call order,
+    // then where() or allRows(). A declared table stands in for its TableRef.
+    // A template, delete_(table) too: a braced list deduces nothing, so
+    // update({{"column", value}}) keeps finding the QVariantMap form alone, where a
+    // TableRef parameter beside it is ambiguous on MSVC.
+    template <typename Table, typename = std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef>>>
+    Updater update(Table&& table) const
+    {
+        const QSqlBuilder::TableRef target = std::forward<Table>(table);
+        return Updater(this, target);
+    }
 
     /*!
      * \brief withTransaction -- runs the operations inside a transaction on this Query's

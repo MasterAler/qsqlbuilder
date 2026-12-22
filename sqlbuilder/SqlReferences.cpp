@@ -148,8 +148,41 @@ QString ReferenceRenderer::outputName(const Projection& projection)
     if (projection.m_alias)
         return *projection.m_alias;
     if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
-        return column->m_parts.isEmpty() ? QString() : column->m_parts.last();
+        return unqualifiedName(*column);
     return {};
+}
+
+QString ReferenceRenderer::aliasedTargetProblem(const TableRef& target, const QString& statement)
+{
+    if (!target.m_alias)
+        return QString();
+    return QStringLiteral("%1 cannot target an aliased table; a write names the table without as()")
+        .arg(statement);
+}
+
+QString ReferenceRenderer::foreignColumnProblem(const TableRef& target, const ColumnRef& column,
+                                                const QString& statement)
+{
+    // Compared component by component: QStringList::operator== trips STL4043 on
+    // Qt 5.15 with the current MSVC STL
+    const QStringList parts = column.m_parts;
+    const int qualifiers = parts.size() - 1;
+    if (qualifiers < 1)
+        return QString();
+
+    const QStringList targetParts = qualifier(target);
+    bool same = targetParts.size() == qualifiers;
+    for (int i = 0; same && i < qualifiers; ++i)
+        same = parts.at(i) == targetParts.at(i);
+
+    return same ? QString()
+                : QStringLiteral("%1 names a column of another table reference: %2")
+                      .arg(statement, parts.join(QLatin1Char('.')));
+}
+
+QString ReferenceRenderer::unqualifiedName(const ColumnRef& column)
+{
+    return column.m_parts.isEmpty() ? QString() : column.m_parts.last();
 }
 
 }
