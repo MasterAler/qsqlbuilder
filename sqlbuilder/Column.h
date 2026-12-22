@@ -182,7 +182,8 @@ public:
     }
 
     // NOT IN: the same three list forms and value checks as in(), each the negation of
-    // its clause. An empty list is true, with nothing bound.
+    // its clause. An empty list is true for every row, a NULL too, with nothing bound: as
+    // the only filter of a write it takes the whole table.
     template <typename List,
               typename = std::enable_if_t<std::is_convertible_v<const List&, const QList<value_type>&>>>
     OP::Clause notIn(const List& values) const

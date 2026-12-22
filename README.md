@@ -119,7 +119,8 @@ builder throws `std::logic_error`.
 - Comparisons, LIKE, BETWEEN and IN follow SQL's NULL semantics: an unknown
   result selects no row. Use `OP::IS_NULL` or `!OP::IS_NULL` to match NULL or
   non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
-  `NOT (1 = 0)`. Repeated `where()` calls replace the predicate and its bindings.
+  `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
+  predicate and its bindings.
 - Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists,
   ORDER BY, GROUP BY, string HAVING and explicit RETURNING strings accept trusted
   SQL. UPDATE keys are quoted as single identifiers. Use
@@ -284,11 +285,13 @@ auto rows = Query(db).select(u, {u.id, u.name})
 `like()` is for a `Column<QString>`; wildcards, escaping and case sensitivity
 are yours and the database's. `between()` checks each bound by the comparison
 rules and binds both as the column's type. `notIn()` takes the lists `in()`
-takes, and an empty one is true. SQL's rule holds for both: a NULL in the
-column or in the list never makes `IN` or `NOT IN` true. The `OP::LIKE`,
-`OP::BETWEEN`, `OP::NOT_IN` and `OP::IS_NOT_NULL` helpers take a field name or
-a `ColumnRef`, and `!` negates any clause: `!u.id.between(100, 200)` is
-`NOT ("u"."id" BETWEEN ? AND ?)`.
+takes. A matching value wins even when the list also contains NULL: `7 IN (7, NULL)`
+is true. Without a match, `8 IN (7, NULL)` and `8 NOT IN (7, NULL)` are both
+unknown, so neither selects the row. An empty `notIn({})` matches every row,
+including rows with a NULL column; as the only filter of an UPDATE or DELETE
+it targets the whole table. The `OP::LIKE`, `OP::BETWEEN`, `OP::NOT_IN` and
+`OP::IS_NOT_NULL` helpers take a field name or a `ColumnRef`, and `!` negates
+any clause: `!u.id.between(100, 200)` is `NOT ("u"."id" BETWEEN ? AND ?)`.
 
 A value of another type does not compile, `QVariant` included; `OP::EQ(u.id, variant)`
 stays for the untyped case. The types are those the Qt SQL drivers bind natively:

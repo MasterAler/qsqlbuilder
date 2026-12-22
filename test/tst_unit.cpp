@@ -2328,8 +2328,9 @@ void sqlbuilder_unit_test::test_everyday_predicates()
              qPrintable(problem));
     QVERIFY2(selects(OP::BETWEEN(u.table["age"], typedNullLongLong(), 65), QStringList()), qPrintable(problem));
 
-    // NOT IN is the negated IN: an empty list is true, for a NULL too, and a NULL in the
-    // column or in the list never satisfies a nonempty one
+    // NOT IN is the negated IN, and an empty one is true for every row, a NULL too. A match
+    // wins over a NULL in the list; without one, IN and NOT IN are both unknown, so a NULL in
+    // the column or in the list selects nothing through either
     QVERIFY2(selects(u.roleId.notIn({1, 2, 3}), {QStringLiteral("2"), QStringLiteral("4"), QStringLiteral("6")}),
              qPrintable(problem));
     QVERIFY2(selects(u.roleId.in({1, 2, 3}), {QStringLiteral("1"), QStringLiteral("3")}), qPrintable(problem));

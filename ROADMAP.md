@@ -21,7 +21,7 @@ Initial supported targets after verification: Qt 5.15 / Qt 6, C++17, PostgreSQL,
 | Package managers | #22, #23 | Test Conan 2 with external and Conan-managed Qt, then validate a vcpkg overlay with vcpkg-managed Qt. |
 
 Potential follow-ups, deliberately not required to ship a useful first version:
-- #14: everyday predicates, grouping, ordering and DISTINCT, split into small PRs (#45, #46, then the aggregate decision of #47). Subqueries are out of the fluent API: `Query::performSQL()` covers them.
+- #14: everyday predicates, grouping, ordering and DISTINCT, split into small PRs (#45, #46, then basic aggregates (#47)). Subqueries are out of the fluent API: `Query::performSQL()` covers them.
 
 Candidate releases: 0.2 (safe core), 0.3 (modern DSL/build), 0.4 (dialect coverage), 1.0 (documented stable API/package). These are proposed planning labels, not committed dates or tags.
 

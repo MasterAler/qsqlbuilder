@@ -2581,8 +2581,9 @@ void RegressionTest::predicate_roundtrip()
                      {QStringLiteral("p1"), QStringLiteral("p2"), QStringLiteral("p3"), QStringLiteral("p4"),
                       QStringLiteral("p5")}), qPrintable(problem));
 
-    // NOT IN is the negated IN: an empty list is true, for a NULL too, and a NULL in the
-    // column or in the list never satisfies a nonempty one
+    // NOT IN is the negated IN, and an empty one is true for every row, a NULL too. A match
+    // wins over a NULL in the list; without one, IN and NOT IN are both unknown, so a NULL in
+    // the column or in the list selects nothing through either
     QVERIFY2(selects(t.k.notIn({"p2", QString("p3")}),
                      {QStringLiteral("p1"), QStringLiteral("p4"), QStringLiteral("p5"), QStringLiteral("p6"),
                       QStringLiteral("p7")}), qPrintable(problem));

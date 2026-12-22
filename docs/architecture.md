@@ -170,8 +170,11 @@ wildcards, escaping and case stay with the caller and the database. `between()`
 takes each bound by the comparison rules on its own and renders one predicate
 with two bound values, `BETWEEN ? AND ?`. `notIn()` and `isNotNull()` are
 `in()` and `isNull()` under `!`, so they render `NOT (… IN (…))` and
-`NOT (… IS NULL)`, and an empty `NOT IN` is `NOT (1 = 0)`, true with nothing
-bound; a NULL in the column or the list never makes `IN` or `NOT IN` true.
+`NOT (… IS NULL)`. A matching value wins over a NULL in the list, `7 IN (7, NULL)`
+being true; without a match, `IN` and `NOT IN` are both unknown, so a NULL in
+the list or in the column selects no row through either. An empty `NOT IN` is
+`NOT (1 = 0)`: true for every row with nothing bound, so as the only filter of
+a write it targets the whole table.
 The `OP::LIKE`, `OP::BETWEEN`, `OP::NOT_IN` and `OP::IS_NOT_NULL` helpers take
 a name or a `ColumnRef` the same way. ILIKE, `NOT LIKE` and `NOT BETWEEN`
 helpers and string conveniences are left out: `!` covers the two negations.
