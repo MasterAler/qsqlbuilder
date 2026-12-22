@@ -203,7 +203,8 @@ dots and quote each component, including embedded quotes. The `OP` helpers
 also accept structured columns, for example `OP::IS_NULL(ColumnRef("a.b"))`
 for a column whose name contains a literal dot.
 
-Use `RawSql` for expressions such as `COUNT(*)` (see [Extras](#extras)). For an alias on
+Use `RawSql` for expressions such as `COUNT(*)` (see [Extras](#extras)), or the
+[aggregates](#aggregates) for the common functions. For an alias on
 a column, use `u["name"].as("display_name")`. The driver supplies the keys in
 each result `QVariantMap` and may normalize quoted names. Duplicate keys fail
 at build time when the names are known and at execution when the driver
@@ -753,6 +754,35 @@ and a bare reference is qualified with the table or its alias when nothing is jo
 a projection is. Neither adds a binding, and `where()` and `having()` keep replacing
 their predicate. `distinct()` is `SELECT DISTINCT`, and a second call changes nothing.
 On SQL Server a page still needs an `orderBy()` term first.
+
+### Aggregates
+
+`COUNT()`, `COUNT(column)`, `COUNT_DISTINCT(column)`, `SUM(column)`, `AVG(column)`, `MIN(column)`
+and `MAX(column)` are projections, with or without `.as(alias)`; the first one, without a column,
+is `COUNT(*)`. They take a `ColumnRef` or a declared column, rendered as the projection's
+references are, and `COUNT_DISTINCT` is `COUNT(DISTINCT column)`, apart from `distinct()`. In
+`having()` an aggregate compares with a bound value, and as an `orderBy()` term it orders the
+groups:
+
+```cpp
+const Users u("u");
+auto roles = Query(db).select(u, {u.roleId, COUNT().as("users"), AVG(u.id).as("mean_id")})
+    .where(u.active == true)
+    .groupBy(u.roleId)
+    .having(COUNT() >= 2 && AVG(u.id) > 100)
+    .orderBy(AVG(u.id), Order::DESC)
+    .perform();
+// SELECT "u"."role_id", COUNT(*) AS "users", AVG("u"."id") AS "mean_id" FROM "users" AS "u"
+// WHERE "u"."active" = ? GROUP BY "u"."role_id" HAVING (COUNT(*) >= ?) AND (AVG("u"."id") > ?)
+// ORDER BY AVG("u"."id") DESC;
+```
+
+The six comparisons take the aggregate on the left and the value on the right, and compose
+with `&&`, `||`, `!` and the other predicates. A WHERE, a JOIN ON predicate, an UPDATE and a
+DELETE refuse an aggregate at build time, wherever it stands in the grouping: the rows are
+not grouped there. Which column fits which function, and what comes back in the `QVariant`,
+is the database's; `RawSql("COUNT(*)")` stays for anything else, and without an alias the
+driver names the column.
 
 ### SQL Server through QODBC
 

@@ -139,6 +139,17 @@ does, qualified with the table or its alias when bare and single-source, and
 binds nothing. A blank string term is refused, SQL Server pagination still
 needs a sort term, and `distinct()` is idempotent.
 
+The basic aggregates (#47) are one non-templated `Aggregate` value, made
+by the factories `COUNT()`, `COUNT(column)`, `COUNT_DISTINCT`, `SUM`,
+`AVG`, `MIN` and `MAX`: a projection, with the alias validation, or an
+ORDER BY term, the column kept as a reference and rendered as SELECT
+renders it. A predicate takes an aggregate as its subject against a
+bound value, for `having()` alone: a clause knows whether it holds one
+(`hasAggregate()`, trusted SQL not parsed), and the WHERE of a SELECT,
+an UPDATE or a DELETE and an ON predicate refuse such a clause at build
+time; GROUP BY takes no aggregate. Operand compatibility and result
+types stay with the database.
+
 ## 4. Name resolution (decided in #10)
 
 The [ADR on #10](https://github.com/MasterAler/qsqlbuilder/issues/10#issuecomment-7893747251)
