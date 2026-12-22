@@ -80,29 +80,26 @@ QList<QSqlBuilder::ColumnRef> references(const Columns&... columns)
     return fields;
 }
 
-// A pack as a value, to pair two packs
+// A pack carried as a type, to pair two packs
 template <typename... Types>
 struct Pack {};
 template <std::size_t I, typename... Types>
 using PackAt = std::tuple_element_t<I, std::tuple<Types...>>;
 
-template <typename... Types, std::size_t... I, typename... Values>
-constexpr bool rowOfTypes(std::index_sequence<I...>, Pack<Values...>)
-{
-    return (AssignmentBinding<QSqlBuilder::Column<Types>>::template accepts<PackAt<I, Values...>>() && ...);
-}
+// Whether every value has the type of the column at its position, read pair by pair. A
+// trait of types alone: an expression in a template argument is not for every MSVC. One
+// side running out of pairs is no match, so a row of another arity reads false, never
+// ill-formed.
+template <typename Types, typename Values>
+struct RowsMatch : std::false_type {};
+template <>
+struct RowsMatch<Pack<>, Pack<>> : std::true_type {};
+template <typename T, typename... Types, typename V, typename... Values>
+struct RowsMatch<Pack<T, Types...>, Pack<V, Values...>>
+    : std::integral_constant<bool, AssignmentBinding<QSqlBuilder::Column<T>>::template accepts<V>()
+                                         && RowsMatch<Pack<Types...>, Pack<Values...>>::value> {};
 
-// Whether every value has the type of the column at its position
-template <typename... Types, typename... Values>
-constexpr bool rowAccepts(Pack<Types...>, Pack<Values...>)
-{
-    if constexpr (sizeof...(Types) == sizeof...(Values))
-        return rowOfTypes<Types...>(std::index_sequence_for<Types...>{}, Pack<Values...>{});
-    else
-        return false;
-}
-
-// The first position where it has not, the column count when every one has
+// The first position where the row does not match, the column count when every one does
 template <typename... Types, std::size_t... I, typename... Values>
 constexpr std::size_t firstMismatch(std::index_sequence<I...>, Pack<Values...>)
 {
@@ -131,30 +128,30 @@ QVariantList checkedRow(std::index_sequence<I...>, Values&&... values)
 template <typename Derived, typename... Types>
 struct TypedValues
 {
-    template <typename... Values, std::enable_if_t<sizeof...(Values) != sizeof...(Types), int> = 0>
-    Rejected values(Values&&...) &&
+    template <typename... Values>
+    std::enable_if_t<sizeof...(Values) != sizeof...(Types), Rejected> values(Values&&...) &&
     {
         [[maybe_unused]] constexpr Counts<sizeof...(Types), sizeof...(Values)> shown{};
         return {};
     }
 
-    template <typename... Values,
-              std::enable_if_t<sizeof...(Values) == sizeof...(Types)
-                                   && rowAccepts(Pack<Types...>{}, Pack<Values...>{}),
-                               int> = 0>
-    // The return type names no dependent expression: MSVC reads a trailing decltype
-    // as soon as the base class is instantiated, while the derived one is still incomplete
-    QSqlBuilder::TypedInserterPerformer<Types...> values(Values&&... values) &&
+    // The return type names no dependent expression of the derived class: MSVC reads a
+    // trailing decltype as soon as the base is instantiated, the derived still incomplete
+    template <typename... Values>
+    std::enable_if_t<sizeof...(Values) == sizeof...(Types)
+                         && RowsMatch<Pack<Types...>, Pack<Values...>>::value,
+                     QSqlBuilder::TypedInserterPerformer<Types...>>
+    values(Values&&... values) &&
     {
         return static_cast<Derived&&>(*this).acceptRow(
             checkedRow<Types...>(std::index_sequence_for<Types...>{}, std::forward<Values>(values)...));
     }
 
-    template <typename... Values,
-              std::enable_if_t<sizeof...(Values) == sizeof...(Types)
-                                   && !rowAccepts(Pack<Types...>{}, Pack<Values...>{}),
-                               int> = 0>
-    Rejected values(Values&&...) &&
+    template <typename... Values>
+    std::enable_if_t<sizeof...(Values) == sizeof...(Types)
+                         && !RowsMatch<Pack<Types...>, Pack<Values...>>::value,
+                     Rejected>
+    values(Values&&...) &&
     {
         constexpr std::size_t at = firstMismatch<Types...>(std::index_sequence_for<Types...>{}, Pack<Values...>{});
         [[maybe_unused]] constexpr ValueMismatch<at, PackAt<at, Types...>, PackAt<at, Values...>> shown{};
