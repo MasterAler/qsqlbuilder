@@ -132,6 +132,13 @@ ON in call order, then WHERE and HAVING, using the same predicate renderer.
 references in ON, WHERE and HAVING: a bare name shared by two sources is its
 error, never a guess. See the README for migration examples.
 
+#46 keeps each ORDER BY and GROUP BY term as a trusted string or a reference
+and renders one clause of each in call order, repeated calls accumulating
+where `where()` and `having()` replace; a reference renders as a projection
+does, qualified with the table or its alias when bare and single-source, and
+binds nothing. A blank string term is refused, SQL Server pagination still
+needs a sort term, and `distinct()` is idempotent.
+
 ## 4. Name resolution (decided in #10)
 
 The [ADR on #10](https://github.com/MasterAler/qsqlbuilder/issues/10#issuecomment-7893747251)
@@ -160,8 +167,8 @@ columns compare when their types match or both are integers. Whether the
 database has the column and agrees with the type stays with the database. No
 macros, ORM mapping, migrations or code generation; typed writes are separate
 issues on the same references, UPDATE and DELETE with `sqlNull` in #33 and the
-variadic INSERT in #41, and `orderBy`/`groupBy` overloads and result mapping
-are deliberately not part of it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
+variadic INSERT in #41; `orderBy` and `groupBy` over these columns came in #46, and
+result mapping is deliberately not part of it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
 measurements, is in the [ADR on the issue](https://github.com/MasterAler/qsqlbuilder/issues/11#issuecomment-7896124718).
 
 The everyday predicates (#45) are clauses of the same system.

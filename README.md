@@ -121,9 +121,9 @@ builder throws `std::logic_error`.
   non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
   `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
   predicate and its bindings.
-- Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists,
-  ORDER BY, GROUP BY, string HAVING and explicit RETURNING strings accept trusted
-  SQL. UPDATE keys are quoted as single identifiers. Use
+- Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists, the string
+  terms of ORDER BY and GROUP BY, string HAVING and explicit RETURNING strings accept
+  trusted SQL. UPDATE keys are quoted as single identifiers. Use
   `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
   SQL to these entry points and to `RawSql`. For a statement of your own with
   values, use `performSQL(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
@@ -300,7 +300,8 @@ stays for the untyped case. The types are those the Qt SQL drivers bind natively
 C++ side, the names you use and the types you compare with; whether the
 database has the column and agrees with the type is still its call, as with
 `u["id"]`. `update(u)`, `delete_(u)` and `insert(u, u.name, …)` go through the same
-columns (next two sections); `orderBy()` and `groupBy()` keep taking names.
+columns (next two sections), and `orderBy()` and `groupBy()` take them too
+(see [Grouping, ordering and DISTINCT](#grouping-ordering-and-distinct)).
 
 ### Typed UPDATE and DELETE
 
@@ -726,6 +727,32 @@ projection with names unique among the tables, like
 `query.select({"some_text"}).join(other, ...)`, is fine as it is.
 `select()` with no fields still means "every column of my table" and keeps
 working with JOINs: those columns are qualified with the table.
+
+### Grouping, ordering and DISTINCT
+
+`orderBy()` and `groupBy()` take a trusted string, as before, or a column reference, a
+declared column included; the reference is quoted and qualified like a projection:
+
+```cpp
+const Users u("u");
+auto grouped = Query(db).select(u, {u.roleId, u.active, RawSql("COUNT(*)").as("total")})
+    .groupBy(u.roleId).groupBy(u.active)
+    .orderBy(u.roleId, Order::ASC).orderBy(u.active, Order::DESC)
+    .perform();
+// SELECT "u"."role_id", "u"."active", COUNT(*) AS "total" FROM "users" AS "u"
+// GROUP BY "u"."role_id", "u"."active" ORDER BY "u"."role_id" ASC, "u"."active" DESC;
+
+auto roles = Query(db).select(u, {u.roleId}).distinct().orderBy(u.roleId, Order::ASC).perform();
+// SELECT DISTINCT "u"."role_id" FROM "users" AS "u" ORDER BY "u"."role_id" ASC;
+```
+
+Repeated `orderBy()` and `groupBy()` calls accumulate: each appends its terms in call
+order, strings and references mixing, and each sort keeps its own direction. (Before #46
+the last call replaced the earlier ones.) A blank string term is refused at build time,
+and a bare reference is qualified with the table or its alias when nothing is joined, as
+a projection is. Neither adds a binding, and `where()` and `having()` keep replacing
+their predicate. `distinct()` is `SELECT DISTINCT`, and a second call changes nothing.
+On SQL Server a page still needs an `orderBy()` term first.
 
 ### SQL Server through QODBC
 
