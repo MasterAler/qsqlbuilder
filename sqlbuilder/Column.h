@@ -94,6 +94,52 @@ public:
         : ColumnRef(table[std::move(name)]) {}
 
     OP::Clause isNull() const { return OP::IS_NULL(*this); }
+    OP::Clause isNotNull() const { return !isNull(); }
+
+    // LIKE for a text column: the pattern is bound as given, and the wildcards, the
+    // escaping and the case sensitivity are the caller's and the database's. Another
+    // column, or another kind of pattern, selects a refusal that names the rule.
+    template <typename Pattern>
+    std::enable_if_t<std::is_same_v<T, QString> && QSqlBuilderInternal::acceptsValue<QString, Pattern>, OP::Clause>
+    like(Pattern&& pattern) const
+    {
+        return OP::LIKE(*this, QVariant::fromValue(static_cast<value_type>(std::forward<Pattern>(pattern))));
+    }
+
+    template <typename Pattern>
+    std::enable_if_t<!(std::is_same_v<T, QString> && QSqlBuilderInternal::acceptsValue<QString, Pattern>),
+                     QSqlBuilderInternal::Rejected>
+    like(Pattern&&) const
+    {
+        static_assert(QSqlBuilderInternal::AlwaysFalse<T, Pattern>::value,
+                      "like() is for a text column, Column<QString>, and takes a string pattern. For another "
+                      "column, or another kind of pattern, use OP::LIKE(column, variant)");
+        return {};
+    }
+
+    // Both bounds inclusive, each checked by the value rules of the comparisons and bound
+    // as the column's type, in caller order; one of another type selects a refusal.
+    template <typename Low, typename High>
+    std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, Low> && QSqlBuilderInternal::acceptsValue<T, High>,
+                     OP::Clause>
+    between(Low&& low, High&& high) const
+    {
+        return OP::BETWEEN(*this,
+                           QVariant::fromValue(static_cast<value_type>(std::forward<Low>(low))),
+                           QVariant::fromValue(static_cast<value_type>(std::forward<High>(high))));
+    }
+
+    template <typename Low, typename High>
+    std::enable_if_t<!(QSqlBuilderInternal::acceptsValue<T, Low> && QSqlBuilderInternal::acceptsValue<T, High>),
+                     QSqlBuilderInternal::Rejected>
+    between(Low&&, High&&) const
+    {
+        static_assert(QSqlBuilderInternal::AlwaysFalse<T, Low, High>::value,
+                      "between() takes each bound as a value of the column's own type: an integer column the "
+                      "integers it can hold, a bool column bool, a text column strings. For another type use "
+                      "OP::BETWEEN(column, low, high)");
+        return {};
+    }
 
     // A list held in a QList<T>; a braced list goes to the overloads below.
     template <typename List,
@@ -112,9 +158,10 @@ public:
     OP::Clause in(std::initializer_list<U> values) const
     {
         static_assert(QSqlBuilderInternal::acceptsValue<T, U>,
-                      "in() takes values of the column's own type: an integer column the integers "
-                      "it can hold, a bool column bool, a double column floating-point values and "
-                      "integers up to 32 bits. For another type use OP::IN(column, variants)");
+                      "in() and notIn() take values of the column's own type: an integer column the "
+                      "integers it can hold, a bool column bool, a double column floating-point values "
+                      "and integers up to 32 bits. For another type use OP::IN(column, variants) or "
+                      "OP::NOT_IN(column, variants)");
         QVariantList bound;
         for (const U& value : values)
             bound.append(QVariant::fromValue(static_cast<value_type>(value)));
@@ -132,6 +179,27 @@ public:
         for (const auto& value : values)
             bound.append(QVariant::fromValue(value));
         return OP::IN(*this, bound);
+    }
+
+    // NOT IN: the same three list forms and value checks as in(), each the negation of
+    // its clause. An empty list is true for every row, a NULL too, with nothing bound: as
+    // the only filter of a write it takes the whole table.
+    template <typename List,
+              typename = std::enable_if_t<std::is_convertible_v<const List&, const QList<value_type>&>>>
+    OP::Clause notIn(const List& values) const
+    {
+        return !in(values);
+    }
+
+    template <typename U = value_type, typename = std::enable_if_t<!std::is_same_v<U, QString>>>
+    OP::Clause notIn(std::initializer_list<U> values) const
+    {
+        return !in(values);
+    }
+
+    OP::Clause notIn(const QList<QString>& values) const
+    {
+        return !in(values);
     }
 
     OP::Clause operator<(const value_type& value) const { return OP::LT(*this, QVariant::fromValue(value)); }

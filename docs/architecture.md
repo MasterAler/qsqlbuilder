@@ -132,6 +132,24 @@ ON in call order, then WHERE and HAVING, using the same predicate renderer.
 references in ON, WHERE and HAVING: a bare name shared by two sources is its
 error, never a guess. See the README for migration examples.
 
+#46 keeps each ORDER BY and GROUP BY term as a trusted string or a reference
+and renders one clause of each in call order, repeated calls accumulating
+where `where()` and `having()` replace; a reference renders as a projection
+does, qualified with the table or its alias when bare and single-source, and
+binds nothing. A blank string term is refused, SQL Server pagination still
+needs a sort term, and `distinct()` is idempotent.
+
+The basic aggregates (#47) are one non-templated `Aggregate` value, made
+by the factories `COUNT()`, `COUNT(column)`, `COUNT_DISTINCT`, `SUM`,
+`AVG`, `MIN` and `MAX`: a projection, with the alias validation, or an
+ORDER BY term, the column kept as a reference and rendered as SELECT
+renders it. A predicate takes an aggregate as its subject against a
+bound value, for `having()` alone: a clause knows whether it holds one
+(`hasAggregate()`, trusted SQL not parsed), and the WHERE of a SELECT,
+an UPDATE or a DELETE and an ON predicate refuse such a clause at build
+time; GROUP BY takes no aggregate. Operand compatibility and result
+types stay with the database.
+
 ## 4. Name resolution (decided in #10)
 
 The [ADR on #10](https://github.com/MasterAler/qsqlbuilder/issues/10#issuecomment-7893747251)
@@ -160,9 +178,24 @@ columns compare when their types match or both are integers. Whether the
 database has the column and agrees with the type stays with the database. No
 macros, ORM mapping, migrations or code generation; typed writes are separate
 issues on the same references, UPDATE and DELETE with `sqlNull` in #33 and the
-variadic INSERT in #41, and `orderBy`/`groupBy` overloads and result mapping
-are deliberately not part of it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
+variadic INSERT in #41; `orderBy` and `groupBy` over these columns came in #46, and
+result mapping is deliberately not part of it. The comparison of the dynamic, no-macro and macro-assisted forms, with the
 measurements, is in the [ADR on the issue](https://github.com/MasterAler/qsqlbuilder/issues/11#issuecomment-7896124718).
+
+The everyday predicates (#45) are clauses of the same system.
+`like()` exists for `Column<QString>` alone and binds the pattern as given;
+wildcards, escaping and case stay with the caller and the database. `between()`
+takes each bound by the comparison rules on its own and renders one predicate
+with two bound values, `BETWEEN ? AND ?`. `notIn()` and `isNotNull()` are
+`in()` and `isNull()` under `!`, so they render `NOT (… IN (…))` and
+`NOT (… IS NULL)`. A matching value wins over a NULL in the list, `7 IN (7, NULL)`
+being true; without a match, `IN` and `NOT IN` are both unknown, so a NULL in
+the list or in the column selects no row through either. An empty `NOT IN` is
+`NOT (1 = 0)`: true for every row with nothing bound, so as the only filter of
+a write it targets the whole table.
+The `OP::LIKE`, `OP::BETWEEN`, `OP::NOT_IN` and `OP::IS_NOT_NULL` helpers take
+a name or a `ColumnRef` the same way. ILIKE, `NOT LIKE` and `NOT BETWEEN`
+helpers and string conveniences are left out: `!` covers the two negations.
 
 ## 6. Target SQL dialects
 

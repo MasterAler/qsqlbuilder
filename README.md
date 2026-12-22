@@ -116,12 +116,14 @@ builder throws `std::logic_error`.
   unchanged. `update(values)` binds SET values in `QVariantMap` key order before
   WHERE; `update(table)` binds its `set()` calls in call order, also before WHERE.
   INSERT binds left to right within each row, in the order of `values()` calls.
-- Comparisons and nonempty IN follow SQL's NULL semantics. Use `OP::IS_NULL`
-  or `!OP::IS_NULL` to match NULL or non-NULL rows. Empty IN compiles to
-  `1 = 0`. Repeated `where()` calls replace the predicate and its bindings.
-- Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists,
-  ORDER BY, GROUP BY, string HAVING and explicit RETURNING strings accept trusted
-  SQL. UPDATE keys are quoted as single identifiers. Use
+- Comparisons, LIKE, BETWEEN and IN follow SQL's NULL semantics: an unknown
+  result selects no row. Use `OP::IS_NULL` or `!OP::IS_NULL` to match NULL or
+  non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
+  `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
+  predicate and its bindings.
+- Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists, the string
+  terms of ORDER BY and GROUP BY, string HAVING and explicit RETURNING strings accept
+  trusted SQL. UPDATE keys are quoted as single identifiers. Use
   `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
   SQL to these entry points and to `RawSql`. For a statement of your own with
   values, use `performSQL(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
@@ -201,7 +203,8 @@ dots and quote each component, including embedded quotes. The `OP` helpers
 also accept structured columns, for example `OP::IS_NULL(ColumnRef("a.b"))`
 for a column whose name contains a literal dot.
 
-Use `RawSql` for expressions such as `COUNT(*)` (see [Extras](#extras)). For an alias on
+Use `RawSql` for expressions such as `COUNT(*)` (see [Extras](#extras)), or the
+[aggregates](#aggregates) for the common functions. For an alias on
 a column, use `u["name"].as("display_name")`. The driver supplies the keys in
 each result `QVariantMap` and may normalize quoted names. Duplicate keys fail
 at build time when the names are known and at execution when the driver
@@ -225,6 +228,7 @@ struct Users {
     TableRef table;
     Column<qlonglong> id     {table, "id"};
     Column<QString>   name   {table, "name"};
+    Column<QString>   email  {table, "email"};
     Column<qlonglong> roleId {table, "role_id"};
     Column<bool>      active {table, "active"};
 
@@ -267,6 +271,29 @@ takes a braced list of such values or a `QList<T>`, and `isNull()` is
 `OP::IS_NULL`. Columns of the same type, or two integer columns, compare with
 each other.
 
+`like()`, `between()`, `notIn()` and `isNotNull()` make clauses of the same kind:
+
+```cpp
+const Users u("u");
+auto rows = Query(db).select(u, {u.id, u.name})
+    .where(u.name.like("Al%")         // "u"."name" LIKE ?, the pattern bound as given
+        && u.id.between(100, 200)     // "u"."id" BETWEEN ? AND ?, both bounds inclusive
+        && u.roleId.notIn({1, 2})     // NOT ("u"."role_id" IN (?, ?))
+        && u.email.isNotNull())       // NOT ("u"."email" IS NULL)
+    .perform();
+```
+
+`like()` is for a `Column<QString>`; wildcards, escaping and case sensitivity
+are yours and the database's. `between()` checks each bound by the comparison
+rules and binds both as the column's type. `notIn()` takes the lists `in()`
+takes. A matching value wins even when the list also contains NULL: `7 IN (7, NULL)`
+is true. Without a match, `8 IN (7, NULL)` and `8 NOT IN (7, NULL)` are both
+unknown, so neither selects the row. An empty `notIn({})` matches every row,
+including rows with a NULL column; as the only filter of an UPDATE or DELETE
+it targets the whole table. The `OP::LIKE`, `OP::BETWEEN`, `OP::NOT_IN` and
+`OP::IS_NOT_NULL` helpers take a field name or a `ColumnRef`, and `!` negates
+any clause: `!u.id.between(100, 200)` is `NOT ("u"."id" BETWEEN ? AND ?)`.
+
 A value of another type does not compile, `QVariant` included; `OP::EQ(u.id, variant)`
 stays for the untyped case. The types are those the Qt SQL drivers bind natively:
 `bool`, `int`, `uint`, `qlonglong`, `qulonglong`, `double`, `QString`,
@@ -274,7 +301,8 @@ stays for the untyped case. The types are those the Qt SQL drivers bind natively
 C++ side, the names you use and the types you compare with; whether the
 database has the column and agrees with the type is still its call, as with
 `u["id"]`. `update(u)`, `delete_(u)` and `insert(u, u.name, …)` go through the same
-columns (next two sections); `orderBy()` and `groupBy()` keep taking names.
+columns (next two sections), and `orderBy()` and `groupBy()` take them too
+(see [Grouping, ordering and DISTINCT](#grouping-ordering-and-distinct)).
 
 ### Typed UPDATE and DELETE
 
@@ -700,6 +728,63 @@ projection with names unique among the tables, like
 `query.select({"some_text"}).join(other, ...)`, is fine as it is.
 `select()` with no fields still means "every column of my table" and keeps
 working with JOINs: those columns are qualified with the table.
+
+### Grouping, ordering and DISTINCT
+
+`orderBy()` and `groupBy()` take a trusted string, as before, or a column reference, a
+declared column included; the reference is quoted and qualified like a projection:
+
+```cpp
+const Users u("u");
+auto grouped = Query(db).select(u, {u.roleId, u.active, RawSql("COUNT(*)").as("total")})
+    .groupBy(u.roleId).groupBy(u.active)
+    .orderBy(u.roleId, Order::ASC).orderBy(u.active, Order::DESC)
+    .perform();
+// SELECT "u"."role_id", "u"."active", COUNT(*) AS "total" FROM "users" AS "u"
+// GROUP BY "u"."role_id", "u"."active" ORDER BY "u"."role_id" ASC, "u"."active" DESC;
+
+auto roles = Query(db).select(u, {u.roleId}).distinct().orderBy(u.roleId, Order::ASC).perform();
+// SELECT DISTINCT "u"."role_id" FROM "users" AS "u" ORDER BY "u"."role_id" ASC;
+```
+
+Repeated `orderBy()` and `groupBy()` calls accumulate: each appends its terms in call
+order, strings and references mixing, and each sort keeps its own direction. (Before #46
+the last call replaced the earlier ones.) A blank string term is refused at build time,
+and a bare reference is qualified with the table or its alias when nothing is joined, as
+a projection is. Neither adds a binding, and `where()` and `having()` keep replacing
+their predicate. `distinct()` is `SELECT DISTINCT`, and a second call changes nothing.
+On SQL Server a page still needs an `orderBy()` term first.
+
+### Aggregates
+
+`COUNT()`, `COUNT(column)`, `COUNT_DISTINCT(column)`, `SUM(column)`, `AVG(column)`, `MIN(column)`
+and `MAX(column)` are projections, with or without `.as(alias)`; the first one, without a column,
+is `COUNT(*)`. They take a `ColumnRef` or a declared column, rendered as the projection's
+references are, and `COUNT_DISTINCT` is `COUNT(DISTINCT column)`, apart from `distinct()`. In
+`having()` an aggregate compares with a bound value, and as an `orderBy()` term it orders the
+groups:
+
+```cpp
+const Users u("u");
+auto roles = Query(db).select(u, {u.roleId, COUNT().as("users"), AVG(u.id).as("mean_id")})
+    .where(u.active == true)
+    .groupBy(u.roleId)
+    .having(COUNT() >= 2 && AVG(u.id) > 100)
+    .orderBy(AVG(u.id), Order::DESC)
+    .perform();
+// SELECT "u"."role_id", COUNT(*) AS "users", AVG("u"."id") AS "mean_id" FROM "users" AS "u"
+// WHERE "u"."active" = ? GROUP BY "u"."role_id" HAVING (COUNT(*) >= ?) AND (AVG("u"."id") > ?)
+// ORDER BY AVG("u"."id") DESC;
+```
+
+The six comparisons take the aggregate on the left and the value on the right, and compose
+with `&&`, `||`, `!` and the other predicates. A WHERE, a JOIN ON predicate, an UPDATE and a
+DELETE refuse an aggregate at build time, wherever it stands in the grouping: the rows are
+not grouped there. Which column fits which function, and what comes back in the `QVariant`,
+is the database's; `RawSql("COUNT(*)")` stays for anything else, and without an alias the
+driver names the column. A project with `MIN(a, b)` and `MAX(a, b)` macros of its own, or from
+`<sys/param.h>`, reaches the two through their parenthesized names, `(QSqlBuilder::MIN)(column)`
+and `(QSqlBuilder::MAX)(column)`; the macros stay as they are.
 
 ### SQL Server through QODBC
 

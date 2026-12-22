@@ -85,7 +85,12 @@ QSqlBuilder::CompilationResult Deleter::build(const DialectTraits& traits) const
     }
 
     if (impl->where)
+    {
+        if (impl->where->hasAggregate())
+            return QSqlBuilder::CompileError{QStringLiteral(
+                "An aggregate function belongs in having(): a DELETE takes none in its WHERE")};
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" WHERE "))).append(impl->where->render(traits.strictQuotes));
+    }
 
     return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }

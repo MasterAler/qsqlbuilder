@@ -10,17 +10,32 @@ namespace OP
 using namespace QSqlBuilder;
 using namespace QSqlBuilderInternal;
 
+// The two inclusive bounds of a BETWEEN, bound in caller order.
+struct Bounds
+{
+    QVariant low;
+    QVariant high;
+};
+
 struct Clause::Node
 {
     struct Predicate
     {
-        ColumnRef column;
+        // What the predicate is about: a column, or an aggregate over one, for having()
+        std::variant<ColumnRef, Aggregate> subject;
         QString op;
-        std::variant<ColumnRef, QVariant, QVariantList, RawSql, std::monostate> operand;
+        std::variant<ColumnRef, QVariant, QVariantList, Bounds, RawSql, std::monostate> operand;
 
         SqlFragment render(IdentifierQuotes quotes) const
         {
-            auto sql = ReferenceRenderer::expression(column, quotes);
+            // A predicate renders its references as supplied, so an aggregate takes no qualifier
+            auto sql = std::visit([&](const auto& what) {
+                using Subject = std::decay_t<decltype(what)>;
+                if constexpr (std::is_same_v<Subject, ColumnRef>)
+                    return ReferenceRenderer::expression(what, quotes);
+                else
+                    return ReferenceRenderer::aggregate(what, {}, quotes);
+            }, subject);
             sql.append(SqlFragment::trustedSyntax(op));
             std::visit([&](const auto& rhs) {
                 using Operand = std::decay_t<decltype(rhs)>;
@@ -34,6 +49,10 @@ struct Clause::Node
                     }
                     sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
                 }
+                else if constexpr (std::is_same_v<Operand, Bounds>)
+                    sql.append(SqlFragment::value(rhs.low))
+                        .append(SqlFragment::trustedSyntax(QStringLiteral(" AND ")))
+                        .append(SqlFragment::value(rhs.high));
                 else if constexpr (std::is_same_v<Operand, ColumnRef>)
                     sql.append(ReferenceRenderer::expression(rhs, quotes));
                 else if constexpr (!std::is_same_v<Operand, std::monostate>)
@@ -71,6 +90,15 @@ struct Clause::Node
                                                                       : QStringLiteral(") OR (")))
             .append(group.right->render(quotes))
             .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
+    }
+
+    bool hasAggregate() const
+    {
+        if (const auto* predicate = std::get_if<Predicate>(&expression))
+            return std::holds_alternative<QSqlBuilder::Aggregate>(predicate->subject);
+        if (const auto* group = std::get_if<Group>(&expression))
+            return group->left->hasAggregate() || (group->right && group->right->hasAggregate());
+        return false;    // trusted SQL is not parsed
     }
 };
 
@@ -124,6 +152,11 @@ Clause Clause::operator||(const Clause& other) const
 SqlFragment Clause::render(IdentifierQuotes quotes) const
 {
     return m_node->render(quotes);
+}
+
+bool Clause::hasAggregate() const
+{
+    return m_node->hasAggregate();
 }
 
 CompilationResult Clause::build() const
@@ -203,6 +236,16 @@ Clause IN(const ColumnRef& column, const QVariantList& values)
     return PredicateBuilder::predicate({column, QStringLiteral(" IN ("), values});
 }
 
+Clause NOT_IN(const QString& fieldName, const QVariantList& values)
+{
+    return !IN(fieldName, values);
+}
+
+Clause NOT_IN(const ColumnRef& column, const QVariantList& values)
+{
+    return !IN(column, values);
+}
+
 Clause IS_NULL(const QString& fieldName)
 {
     return IS_NULL(PredicateBuilder::legacyColumn(fieldName));
@@ -211,6 +254,36 @@ Clause IS_NULL(const QString& fieldName)
 Clause IS_NULL(const ColumnRef& column)
 {
     return PredicateBuilder::predicate({column, QStringLiteral(" IS NULL"), std::monostate{}});
+}
+
+Clause IS_NOT_NULL(const QString& fieldName)
+{
+    return !IS_NULL(fieldName);
+}
+
+Clause IS_NOT_NULL(const ColumnRef& column)
+{
+    return !IS_NULL(column);
+}
+
+Clause LIKE(const QString& fieldName, const QVariant& pattern)
+{
+    return LIKE(PredicateBuilder::legacyColumn(fieldName), pattern);
+}
+
+Clause LIKE(const ColumnRef& column, const QVariant& pattern)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" LIKE "), pattern});
+}
+
+Clause BETWEEN(const QString& fieldName, const QVariant& low, const QVariant& high)
+{
+    return BETWEEN(PredicateBuilder::legacyColumn(fieldName), low, high);
+}
+
+Clause BETWEEN(const ColumnRef& column, const QVariant& low, const QVariant& high)
+{
+    return PredicateBuilder::predicate({column, QStringLiteral(" BETWEEN "), Bounds{low, high}});
 }
 
 }
@@ -235,6 +308,36 @@ OP::Clause operator!=(const ColumnRef& left, const ColumnRef& right)
 OP::Clause operator!=(const ColumnRef& left, const QVariant& right)
 {
     return OP::NEQ(left, right);
+}
+
+OP::Clause operator==(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" = "), value});
+}
+
+OP::Clause operator!=(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" != "), value});
+}
+
+OP::Clause operator<(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" < "), value});
+}
+
+OP::Clause operator<=(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" <= "), value});
+}
+
+OP::Clause operator>(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" > "), value});
+}
+
+OP::Clause operator>=(const Aggregate& aggregate, const QVariant& value)
+{
+    return OP::PredicateBuilder::predicate({aggregate, QStringLiteral(" >= "), value});
 }
 
 }
