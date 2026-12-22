@@ -2,6 +2,9 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaType>
 #include <QSqlDatabase>
 #include <QSqlDriver>
@@ -57,6 +60,9 @@
  * 6. The typed insert (issue #41): the exact SQL per dialect, fields quoted and
  *    row-major bindings, and on every engine single and bulk inserts with and
  *    without returned columns, typed NULLs, and what a refused build leaves.
+ * 7. Raw SQL with bound values (issue #37): a parameterized CTE with bound blobs
+ *    and typed NULLs on every engine, a failed statement inside a transaction,
+ *    and serialized JSON as one bound text through QPSQL.
  *
  * Engines: a disposable SQLite file in a temporary directory runs by
  * default. The PostgreSQL and SQL Server rows are opt-in: they skip with a
@@ -1028,6 +1034,16 @@ private slots:
     void typedInsertCompilation();
     void typed_insert_roundtrip_data();
     void typed_insert_roundtrip();
+
+    // Raw SQL with bound values (issue #37): the CTE and the bound values on every
+    // configured engine, the failed statement in a transaction on every engine too
+    void raw_bindings_data();
+    void raw_bindings();
+    void raw_bindings_transaction_data();
+    void raw_bindings_transaction();
+
+    // Serialized JSON as a bound QString through QPSQL (issue #37)
+    void postgresqlJsonText();
 
     // SQL Server (issue #13): the generated T-SQL and its refusals need no
     // database; the smoke tests below run on the configured server only
@@ -2393,6 +2409,240 @@ void RegressionTest::typed_insert_roundtrip()
     });
     QCOMPARE(tx.status, TransactionStatus::RolledBack);
     QCOMPARE(count(), before);
+}
+
+/***************************************************************************************/
+// Raw SQL with bound values (issue #37), on every configured engine.
+
+void RegressionTest::raw_bindings_data()
+{
+    addEngineRows();
+}
+
+void RegressionTest::raw_bindings()
+{
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    Query query(db, fixture.table());
+    const QString table = fixture.table();
+    const QString tag = QStringLiteral("[%1] ").arg(engine);
+    const bool wholeSecondTimes = engine == QStringLiteral("sqlserver");
+    const bool utcWallClock = engine == QStringLiteral("postgresql");
+    QString why;
+
+    // Three rows through the same bound INSERT: a text with quotes, a backslash and Unicode,
+    // a blob with NUL bytes, and the typed NULLs of a text and a blob column
+    const QVector<QVariantList> rows{
+        {QStringLiteral("b1"), QStringLiteral("O'Brien \"quoted\" \\ \u0416"), QByteArray::fromHex("004100ff00"),
+         QVariant::fromValue(qlonglong{10})},
+        {QStringLiteral("b2"), nullString(), nullByteArray(), QVariant::fromValue(qlonglong{20})},
+        {QStringLiteral("b3"), QStringLiteral("\u041F\u0440\u0438\u0432\u0435\u0442"), QByteArray::fromHex("ff00ee00"),
+         QVariant::fromValue(qlonglong{30})},
+    };
+    const QString insert = QStringLiteral("INSERT INTO %1 (k, label, payload, amount) VALUES (?, ?, ?, ?)").arg(table);
+    for (const QVariantList& row : rows)
+        QVERIFY2(query.performSQL(insert, row).isActive(), qPrintable(tag + query.lastError().text()));
+
+    // A parameterized CTE: one input inside it and one after it, bound in that order. The
+    // window is open at both ends, so only the middle row is in it...
+    const QString cte = QStringLiteral(
+        "WITH recent AS (SELECT id, k, label, payload, amount FROM %1 WHERE amount > ?) "
+        "SELECT id, k, label, payload, amount FROM recent WHERE amount < ? ORDER BY id").arg(table);
+    const auto window = [&](qlonglong low, qlonglong high) {
+        return query.performSQL(cte, {QVariant::fromValue(low), QVariant::fromValue(high)});
+    };
+    QSqlQuery inside = window(10, 30);
+    QVERIFY2(inside.isActive(), qPrintable(tag + query.lastError().text()));
+    QVERIFY(inside.next());
+    QCOMPARE(inside.value(1).toString(), QStringLiteral("b2"));
+    QVERIFY(inside.value(2).isNull());
+    QVERIFY(inside.value(3).isNull());
+    QCOMPARE(inside.value(4).toLongLong(), qlonglong{20});
+    QVERIFY(!inside.next());
+
+    // ...and the same two inputs swapped find nothing: their order decides
+    QSqlQuery swapped = window(30, 10);
+    QVERIFY2(swapped.isActive(), qPrintable(tag + query.lastError().text()));
+    QVERIFY2(!swapped.next(), qPrintable(tag + "the swapped inputs gave a row: a placeholder took the value of another"));
+
+    // what was bound is what is stored, value for value
+    QSqlQuery stored = query.performSQL(QStringLiteral("SELECT k, label, payload, amount FROM %1 ORDER BY id").arg(table), {});
+    QVERIFY2(stored.isActive(), qPrintable(tag + query.lastError().text()));
+    for (const QVariantList& row : rows)
+    {
+        QVERIFY2(stored.next(), qPrintable(tag + QStringLiteral("the row %1 is missing").arg(row.first().toString())));
+        QCOMPARE(stored.value(0).toString(), row.at(0).toString());
+        QVERIFY2(roundTripValueEquals(QStringLiteral("label"), row.at(1), stored.value(1), wholeSecondTimes, utcWallClock, &why),
+                 qPrintable(tag + why));
+        QVERIFY2(roundTripValueEquals(QStringLiteral("payload"), row.at(2), stored.value(2), wholeSecondTimes, utcWallClock, &why),
+                 qPrintable(tag + why));
+        QVERIFY2(roundTripValueEquals(QStringLiteral("amount"), row.at(3), stored.value(3), wholeSecondTimes, utcWallClock, &why),
+                 qPrintable(tag + why));
+    }
+    QVERIFY(!stored.next());
+}
+
+void RegressionTest::raw_bindings_transaction_data()
+{
+    addEngineRows();
+}
+
+void RegressionTest::raw_bindings_transaction()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    Query query(db, fixture.table());
+    const QString table = fixture.table();
+    const QString tag = QStringLiteral("[%1] ").arg(engine);
+    const QString insert = QStringLiteral("INSERT INTO %1 (k, label) VALUES (?, ?)").arg(table);
+    const QString badInsert = QStringLiteral("INSERT INTO %1 (k, no_such_column) VALUES (?, ?)").arg(table);
+
+    // The keys in the table, read by a query of the test's own. A read that fails is no
+    // empty table: execution and fetching are checked before the keys are compared.
+    const auto verifyKeys = [&db, &table, &tag](const QStringList& expected) {
+        QSqlQuery select(db);
+        QVERIFY2(select.exec(QStringLiteral("SELECT k FROM %1 ORDER BY id").arg(table)),
+                 qPrintable(tag + select.lastError().text()));
+        QStringList stored;
+        while (select.next())
+            stored.append(select.value(0).toString());
+        QVERIFY2(!select.lastError().isValid(), qPrintable(tag + select.lastError().text()));
+        QCOMPARE(stored, expected);
+    };
+    verifyKeys(QStringList());
+
+    // A statement the engine rejects outright, its values bound: the write before it is rolled
+    // back, its error is the transaction's, and nothing more goes to the connection after it
+    QSqlError failure;
+    const auto rejected = query.withTransaction([&] {
+        QVERIFY(query.performSQL(insert, {QStringLiteral("tx-written"), QStringLiteral("earlier write")}).isActive());
+
+        const QSqlQuery bad = query.performSQL(badInsert, {QStringLiteral("tx-rejected"), QStringLiteral("x")});
+        QVERIFY(!bad.isActive());
+        QVERIFY(query.hasError());
+        failure = query.lastError();
+
+        const QSqlQuery bound = query.performSQL(insert, {QStringLiteral("tx-never"), QStringLiteral("bound")});
+        QVERIFY(!bound.isActive());
+        QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
+        QVERIFY(query.lastError().databaseText().contains(failure.databaseText()));
+        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO %1 (k) VALUES ('tx-never')").arg(table)).isActive());
+        QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
+    });
+    QCOMPARE(rejected.status, TransactionStatus::RolledBack);
+    QVERIFY2(failure.databaseText().contains(QStringLiteral("no_such_column")), qPrintable(tag + failure.text()));
+    QCOMPARE(rejected.error.text(), failure.text());
+    QCOMPARE(query.lastError().text(), failure.text());
+    verifyKeys(QStringList());
+
+    // A statement the engine runs and refuses: NOT NULL is the database's to say
+    const auto refused = query.withTransaction([&] {
+        QVERIFY(query.performSQL(insert, {QStringLiteral("tx-written"), QStringLiteral("earlier write")}).isActive());
+
+        const QSqlQuery nulled = query.performSQL(insert, {nullString(), QStringLiteral("NULL into NOT NULL")});
+        QVERIFY(!nulled.isActive());
+        QVERIFY(query.hasError());
+        failure = query.lastError();
+    });
+    QCOMPARE(refused.status, TransactionStatus::RolledBack);
+    QCOMPARE(refused.error.text(), failure.text());
+    QVERIFY2(!failure.databaseText().isEmpty(), qPrintable(tag + failure.text()));
+    verifyKeys(QStringList());
+
+    // The overload without values is as it was: a plain statement runs, a plain one that
+    // fails ends the transaction too, and a bound statement after it stays off the connection
+    QVERIFY(query.performSQL(QStringLiteral("INSERT INTO %1 (k) VALUES ('plain')").arg(table)).isActive());
+    const auto plain = query.withTransaction([&] {
+        QVERIFY(query.performSQL(QStringLiteral("INSERT INTO %1 (k) VALUES ('tx-plain')").arg(table)).isActive());
+        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO %1 (k, no_such_column) VALUES ('tx-rejected', 'x')")
+                                      .arg(table))
+                    .isActive());
+        failure = query.lastError();
+        QVERIFY(!query.performSQL(insert, {QStringLiteral("tx-never"), QStringLiteral("bound")}).isActive());
+        QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
+        QVERIFY(query.lastError().databaseText().contains(failure.databaseText()));
+    });
+    QCOMPARE(plain.status, TransactionStatus::RolledBack);
+    QCOMPARE(plain.error.text(), failure.text());
+    verifyKeys({QStringLiteral("plain")});
+}
+
+// Serialized JSON as one bound QString through QPSQL (issue #37): quotes escaped as \", backslashes,
+// an apostrophe, Unicode and a \n escape come back as the same text, compared before anything
+// parses it. The server keeps standard_conforming_strings at its default, on: the test reads
+// the setting and changes nothing.
+void RegressionTest::postgresqlJsonText()
+{
+    EngineFixture fixture(QStringLiteral("postgresql"), m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    Query query(db, fixture.table());
+    const QString tag = QStringLiteral("[postgresql] ");
+
+    QSqlQuery setting(db);
+    QVERIFY2(setting.exec(QStringLiteral("SHOW standard_conforming_strings")), qPrintable(setting.lastError().text()));
+    QVERIFY(setting.next());
+    qInfo() << "standard_conforming_strings =" << setting.value(0).toString();
+    QVERIFY2(setting.value(0).toString() == QStringLiteral("on"),
+             "this test runs with the server default, standard_conforming_strings = on, and does not change it");
+
+    QJsonObject event;
+    event.insert(QStringLiteral("camera"), QStringLiteral("\u0424\u043E\u0439\u0435\u0435 \"front\""));
+    event.insert(QStringLiteral("path"), QStringLiteral("C:\\video\\'24\\"));
+    event.insert(QStringLiteral("note"), QStringLiteral("it's\nover two lines"));
+    QJsonObject document;
+    document.insert(QStringLiteral("events"), QJsonArray{event});
+    const QString json = QString::fromUtf8(QJsonDocument(document).toJson(QJsonDocument::Compact));
+
+    // the text has everything it must survive
+    for (const QString& part : {QStringLiteral("\\\""), QStringLiteral("\\\\"), QStringLiteral("'"),
+                                QStringLiteral("\\n"), QString(QChar(0x0424))})
+        QVERIFY2(json.contains(part), qPrintable(QStringLiteral("the serialized JSON does not contain %1").arg(part)));
+
+    const QString key = QStringLiteral("json");
+    const QString insert = QStringLiteral("INSERT INTO %1 (k, label) VALUES (?, ?)").arg(fixture.table());
+    QVERIFY2(query.performSQL(insert, {key, json}).isActive(), qPrintable(tag + query.lastError().text()));
+
+    // read back and compared as text, before any parsing
+    QSqlQuery stored = query.performSQL(QStringLiteral("SELECT label FROM %1 WHERE k = ?").arg(fixture.table()), {key});
+    QVERIFY2(stored.isActive(), qPrintable(tag + query.lastError().text()));
+    QVERIFY(stored.next());
+    const QString text = stored.value(0).toString();
+    QCOMPARE(text, json);
+    QVERIFY(!stored.next());
+
+    // found by that text as a parameter: the stored text and the bound one are the same to the server
+    QSqlQuery byText = query.performSQL(QStringLiteral("SELECT k FROM %1 WHERE label = ?").arg(fixture.table()), {json});
+    QVERIFY2(byText.isActive(), qPrintable(tag + query.lastError().text()));
+    QVERIFY(byText.next());
+    QCOMPARE(byText.value(0).toString(), key);
+
+    // a query of the caller's own reads the same text
+    QSqlQuery plain(db);
+    QVERIFY(plain.exec(QStringLiteral("SELECT label FROM %1 WHERE k = 'json'").arg(fixture.table())));
+    QVERIFY(plain.next());
+    QCOMPARE(plain.value(0).toString(), json);
+
+    // ...and it is still the document
+    const QJsonDocument parsed = QJsonDocument::fromJson(text.toUtf8());
+    QVERIFY(!parsed.isNull());
+    QVERIFY(parsed == QJsonDocument(document));
 }
 
 /***************************************************************************************/

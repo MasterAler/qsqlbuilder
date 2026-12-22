@@ -74,6 +74,7 @@ private slots:
     void test_insert_quotes_discovered_primary_key();
     void test_crud_bindings();
     void test_raw_sql();
+    void test_raw_sql_bindings();
     void test_select_basic();
     void test_select_star();
     void test_where_operations();
@@ -1255,6 +1256,120 @@ void sqlbuilder_unit_test::test_raw_sql()
         ++rows;
     }
     QCOMPARE(rows, 3);
+}
+
+// Raw SQL with its values bound (issue #37), on SQLite
+void sqlbuilder_unit_test::test_raw_sql_bindings()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE raw_sample (id INTEGER PRIMARY KEY, k TEXT NOT NULL, "
+                                "label TEXT, payload BLOB)")));
+    Query query(QStringLiteral("raw_sample"));
+    const QString insert = QStringLiteral("INSERT INTO raw_sample (k, label, payload) VALUES (?, ?, ?)");
+    const QString label = QStringLiteral("O'Brien \"quoted\" \\ \u0416");
+    const QByteArray blob = QByteArray::fromHex("004100ff00");
+
+    // the values in placeholder order, unescaped, a typed NULL among them
+    QVERIFY(query.performSQL(insert, {QStringLiteral("first"), label, blob}).isActive());
+    QVERIFY(query.performSQL(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
+                             {QStringLiteral("second"), typedNullString()})
+                .isActive());
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+
+    QSqlQuery rows = query.performSQL(QStringLiteral("SELECT k, label, payload FROM raw_sample ORDER BY id"), {});
+    QVERIFY(rows.isActive());
+    QVERIFY(!query.hasError());
+    QVERIFY(rows.next());
+    QCOMPARE(rows.value(0).toString(), QStringLiteral("first"));
+    QCOMPARE(rows.value(1).toString(), label);
+    QCOMPARE(rows.value(2).toByteArray(), blob);
+    QVERIFY(rows.next());
+    QCOMPARE(rows.value(0).toString(), QStringLiteral("second"));
+    QVERIFY(rows.value(1).isNull());
+    QVERIFY(rows.value(2).isNull());
+    QVERIFY(!rows.next());
+
+    // each value is its own parameter: the text with its quotes and backslashes and the
+    // blob with its NUL bytes find the row together, as parameters
+    QSqlQuery byValue = query.performSQL(
+        QStringLiteral("SELECT id FROM raw_sample WHERE label = ? AND payload = ?"), {label, blob});
+    QVERIFY(byValue.isActive());
+    QVERIFY(byValue.next());
+    QCOMPARE(byValue.value(0).toInt(), 1);
+    QVERIFY(!byValue.next());
+
+    // a statement SQLite does not prepare: the driver's error is recorded as it is, on the
+    // Query and on the returned query alike
+    QSqlQuery unprepared = query.performSQL(
+        QStringLiteral("SELECT no_such_column FROM raw_sample WHERE k = ?"), {QStringLiteral("first")});
+    QVERIFY(!unprepared.isActive());
+    QVERIFY(query.hasError());
+    QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("no_such_column")),
+             qPrintable(query.lastError().text()));
+    QCOMPARE(unprepared.lastError().text(), query.lastError().text());
+
+    // one it prepares and the engine refuses to run
+    QSqlQuery refused = query.performSQL(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
+                                         {typedNullString(), QStringLiteral("NULL into NOT NULL")});
+    QVERIFY(!refused.isActive());
+    QVERIFY(query.hasError());
+    QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("NOT NULL")),
+             qPrintable(query.lastError().text()));
+    QCOMPARE(refused.lastError().text(), query.lastError().text());
+
+    QSqlQuery count = query.performSQL(QStringLiteral("SELECT COUNT(*) FROM raw_sample"), {});
+    QVERIFY(count.isActive());
+    QVERIFY(count.next());
+    QCOMPARE(count.value(0).toInt(), 2);
+    QVERIFY(!query.hasError());
+
+    // inside a transaction the failure is the first one: nothing more reaches the connection,
+    // bound or plain, and the rollback takes the earlier write back
+    QSqlError failure;
+    const auto tx = query.withTransaction([&]{
+        QVERIFY(query.performSQL(QStringLiteral("INSERT INTO raw_sample (k) VALUES (?)"),
+                                 {QStringLiteral("rolled back")})
+                    .isActive());
+        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
+                                  {typedNullString(), QStringLiteral("x")})
+                     .isActive());
+        failure = query.lastError();
+
+        const QSqlQuery later = query.performSQL(QStringLiteral("INSERT INTO raw_sample (k) VALUES (?)"),
+                                                  {QStringLiteral("never sent")});
+        QVERIFY(!later.isActive());
+        QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
+        QVERIFY(query.lastError().databaseText().contains(failure.databaseText()));
+        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO raw_sample (k) VALUES ('never sent either')")).isActive());
+        QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
+    });
+    QCOMPARE(tx.status, QSqlBuilder::TransactionStatus::RolledBack);
+    QCOMPARE(tx.error.text(), failure.text());
+    QCOMPARE(query.lastError().text(), failure.text());
+
+    QSqlQuery left = query.performSQL(
+        QStringLiteral("SELECT COUNT(*) FROM raw_sample WHERE k LIKE 'rolled%' OR k LIKE 'never%'"), {});
+    QVERIFY(left.next());
+    QCOMPARE(left.value(0).toInt(), 0);
+    QVERIFY(!query.hasError());
+
+    // a closed connection is refused before the driver, as with the overload without values
+    QVERIFY(!addConnection(QStringLiteral("raw_closed"), databaseFile()).isEmpty());
+    {
+        QSqlDatabase db = QSqlDatabase::database(QStringLiteral("raw_closed"), false);
+        Query closed(db, QStringLiteral("raw_sample"));
+        QSqlQuery before = closed.performSQL(QStringLiteral("SELECT COUNT(*) FROM raw_sample"), {});
+        QVERIFY(before.next());
+        db.close();
+
+        const QSqlQuery detached = closed.performSQL(QStringLiteral("SELECT 1"), {1});
+        QVERIFY(!detached.isActive());
+        QVERIFY(detached.driver() != db.driver());
+        QVERIFY(closed.hasError());
+        QCOMPARE(closed.lastError().type(), QSqlError::ConnectionError);
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("raw_closed"));
 }
 
 void sqlbuilder_unit_test::test_select_basic()

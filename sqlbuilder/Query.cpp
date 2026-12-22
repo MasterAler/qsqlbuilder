@@ -255,23 +255,57 @@ bool QueryContext::checkConnection()
     return !m_lastError.isValid();
 }
 
-QSqlQuery QueryContext::performSQL(const QString& sql)
+bool QueryContext::refuseStatement()
 {
     if (const QSqlError refused = transactionFailure(); refused.isValid())
     {
         m_lastError = refused;
-        return detachedQuery();
+        return true;
     }
 
-    if (!checkConnection())
-    {
-        recordFailure(m_lastError);
+    if (checkConnection())
+        return false;
+
+    recordFailure(m_lastError);
+    return true;
+}
+
+QSqlQuery QueryContext::performSQL(const QString& sql)
+{
+    if (refuseStatement())
         return detachedQuery();
-    }
 
     QSqlQuery sqlQuery(m_DB);
     const bool executed = sqlQuery.exec(sql);
 
+    if (QueryContext::LOG_QUERIES.load(std::memory_order_relaxed))
+        qDebug() << sqlQuery.lastQuery();
+
+    recordFailure(executed ? sqlQuery.lastError()
+                           : callFailure(sqlQuery.lastError(), QSqlError::StatementError,
+                                         QStringLiteral("Could not execute statement")));
+    return sqlQuery;
+}
+
+QSqlQuery QueryContext::performSQL(const QString& sql, const QVariantList& bindings)
+{
+    if (refuseStatement())
+        return detachedQuery();
+
+    QSqlQuery sqlQuery(m_DB);
+    if (!sqlQuery.prepare(sql))
+    {
+        recordFailure(callFailure(sqlQuery.lastError(), QSqlError::StatementError,
+                                  QStringLiteral("Could not prepare statement")));
+        return sqlQuery;
+    }
+
+    for (const QVariant& value : bindings)
+        sqlQuery.addBindValue(value);
+
+    const bool executed = sqlQuery.exec();
+
+    // the SQL template alone: the bound values are not logged
     if (QueryContext::LOG_QUERIES.load(std::memory_order_relaxed))
         qDebug() << sqlQuery.lastQuery();
 
@@ -409,6 +443,11 @@ void Query::setQueryLoggingEnabled(bool enabled)
 QSqlQuery Query::performSQL(const QString& sql) const &
 {
     return contextOf(this)->performSQL(sql);
+}
+
+QSqlQuery Query::performSQL(const QString& sql, const QVariantList& bindings) const &
+{
+    return contextOf(this)->performSQL(sql, bindings);
 }
 
 QSqlError Query::lastError() const

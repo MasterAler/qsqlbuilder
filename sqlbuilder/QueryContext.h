@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QSqlDatabase>
 #include <QSqlError>
+#include <QVariantList>
 #include <QVersionNumber>
 
 #include "CompiledQuery.h"
@@ -106,6 +107,14 @@ struct QueryContext
      */
     QSqlQuery performSQL(const QString& sql);
 
+    /*!
+     * \brief performSQL -- the same, prepared: the SQL goes to prepare() as it
+     * is, placeholders included, and every QVariant is bound in order, as the
+     * compiled statements are. A failed prepare() or exec() is recorded like
+     * any other failure, and the returned query is not active.
+     */
+    QSqlQuery performSQL(const QString& sql, const QVariantList& bindings);
+
     enum class ResultColumns { Ordered, UniqueNames };
     QSqlBuilderInternal::PreparedResult performCompiled(
         const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered);
@@ -135,6 +144,11 @@ private:
 
     QString connectionProblem() const;
     void resolveDialect(std::optional<QSqlBuilder::Dialect> dialect);
+
+    // Whether raw SQL must stay off the driver: the transaction on the
+    // connection has already failed, or the connection cannot be used from
+    // here. The reason is recorded either way.
+    bool refuseStatement();
 
     // Stores the error of the operation that just failed and hands it to the
     // transaction running on the connection, if any
