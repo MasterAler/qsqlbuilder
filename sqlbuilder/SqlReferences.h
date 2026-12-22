@@ -22,9 +22,14 @@ public:
     Projection as(QString alias) const;
 
 private:
-    explicit ColumnRef(QStringList parts);
+    friend class TableRef;
+    // aliased: made by an aliased table, so that the qualifier is its alias
+    explicit ColumnRef(QStringList parts, bool aliased = false);
     friend struct QSqlBuilderInternal::ReferenceRenderer;
     QStringList m_parts;
+    // A write target is never aliased, so a reference that is comes from elsewhere,
+    // whatever the alias spells
+    bool m_aliased = false;
 };
 
 class TableRef

@@ -1991,6 +1991,31 @@ void RegressionTest::typedWriteCompilation()
         QVERIFY2(refusal(Deleter(t).build(dialect), QStringLiteral("without where()")),
                  "a DELETE without a predicate compiled");
     }
+
+    // An alias that spells the target's own name is another reference, typed or dynamic:
+    // the column keeps where it came from
+    const RegValues disguised(QStringLiteral("reg"), QStringLiteral("reg"));
+    QVERIFY2(refusal(Updater(t).set(disguised.label, QStringLiteral("x")).allRows().build(),
+                     QStringLiteral("reg.label")),
+             "a typed column of an aliased reference spelled like the target compiled into SET");
+    QVERIFY2(refusal(Updater(t).set(TableRef(QStringLiteral("roles")).as(QStringLiteral("reg"))[QStringLiteral("label")],
+                                    QStringLiteral("x"))
+                          .allRows()
+                          .build(),
+                     QStringLiteral("reg.label")),
+             "a dynamic column of an aliased reference spelled like the target compiled into SET");
+
+    // One column assigned twice: SQLite folds ASCII case, so LABEL is label there; the
+    // quoted names stay distinct on PostgreSQL, and whether they do on SQL Server is the
+    // collation's, which is not guessed
+    const auto twice = Updater(t).set(t.table["label"], QStringLiteral("first")).set(t.table["LABEL"], QStringLiteral("second")).allRows();
+    const QVariantList both{QStringLiteral("first"), QStringLiteral("second")};
+    QVERIFY2(refusal(twice.build(Dialect::SQLite), QStringLiteral("Duplicate SET column: LABEL")),
+             "label and LABEL compiled as two columns for SQLite");
+    QVERIFY2(matchesStatement(twice.build(), QStringLiteral("UPDATE \"reg\" SET \"label\" = ?, \"LABEL\" = ?;"),
+                               both, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(twice.build(Dialect::SqlServer), QStringLiteral("UPDATE [reg] SET [label] = ?, [LABEL] = ?;"),
+                               both, &why), qPrintable(why));
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -2100,6 +2125,24 @@ void RegressionTest::typed_write_roundtrip()
              qPrintable(tag + refusal.error.text()));
     QVERIFY2(refusedWrite(query.update({{"flag", true}}).set(t.flag, false).where(t.k == QStringLiteral("wB")),
                           QStringLiteral("set() needs a table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    // an alias that spells the target's own name is another reference, typed or dynamic
+    const RegValues disguised(fixture.table(), fixture.table());
+    QVERIFY2(refusedWrite(query.update(t).set(disguised.label, QStringLiteral("Ghost")).where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("another table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update(t)
+                              .set(QSqlBuilder::TableRef(fixture.table()).as(fixture.table())[QStringLiteral("label")],
+                                   QStringLiteral("Ghost"))
+                              .where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("another table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    // ...and on SQLite the same column under another case of its ASCII letters; elsewhere
+    // both quoted names compile, and what the engine then says about them is its own
+    auto twice = query.update(t).set(t.label, QStringLiteral("first")).set(t.table["LABEL"], QStringLiteral("second"))
+                     .where(t.k == QStringLiteral("wB"));
+    if (engine == QStringLiteral("sqlite"))
+        QVERIFY2(refusedWrite(std::move(twice), QStringLiteral("Duplicate SET column: LABEL"), &refusal),
+                 qPrintable(tag + refusal.error.text()));
+    else
+        QVERIFY(std::holds_alternative<CompiledQuery>(twice.build()));
     QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
 
     // ...and inside a transaction a refused write is a failure like any other

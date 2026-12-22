@@ -320,14 +320,19 @@ auto removed = query.delete_(u)
   it as a plain reference, as `OP::EQ` does for a comparison:
   `set(QSqlBuilder::ColumnRef(u.id), variant)`. A plain reference never takes
   over a typed column, and it takes no `sqlNull`: without a type it binds a typed
-  NULL `QVariant` the explicit way, `QVariant(QMetaType::fromType<QString>())`.
+  NULL `QVariant` the explicit way, `QVariant(QMetaType::fromType<QString>())` on
+  Qt 6 or `QVariant(QVariant::String)` on Qt 5.15.
 - SET renders in call order with unqualified names, and its values bind before the
   WHERE ones. Each identifier component is quoted for the dialect, the target as
   well: `UPDATE "app"."users" SET "name" = ?`, or `[app].[users]` and `[name]` on
   SQL Server.
 - The build refuses, on every dialect, an aliased target (`Users("u")`), a column
-  of another table reference, a column assigned twice and an UPDATE with nothing
-  to set. A bare `ColumnRef("name")` is the database's to resolve.
+  of another table reference (a column keeps the alias it was made through, so
+  `Roles("users").title` is not a column of `users`), a column assigned twice and
+  an UPDATE with nothing to set. Twice is by the engine's own rule for names:
+  `name` and `NAME` are one column on SQLite, which folds ASCII case and would
+  have kept the second value in silence, and two on PostgreSQL. A bare
+  `ColumnRef("name")` is the database's to resolve.
 - Without `where()` both statements fail compilation until `allRows()` allows the
   whole table: `query.delete_(u).allRows()` is `DELETE FROM "users";`. A refused
   write reports `ExecutionResult::Status::CompileError` and leaves the data intact.

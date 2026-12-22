@@ -736,6 +736,38 @@ void sqlbuilder_unit_test::test_compile_typed_writes()
              "set() on the QVariantMap form compiled");
     QVERIFY2(refusal(Deleter(TableRef("")).allRows().build(), QStringLiteral("nonempty")),
              "a blank table name compiled");
+
+    // An alias that spells the target's own name is another reference all the same: a
+    // column keeps where it came from, typed or dynamic, while SELECT keeps rendering
+    // the alias and a bare reference keeps writing
+    const auto disguised = TableRef("roles").as("users");
+    QVERIFY2(refusal(Updater(u).set(disguised["name"], "x").allRows().build(), QStringLiteral("users.name")),
+             "a dynamic column of an aliased reference spelled like the target compiled into SET");
+    QVERIFY2(refusal(Updater(u).set(Roles("users").title, "x").allRows().build(), QStringLiteral("users.title")),
+             "a typed column of an aliased reference spelled like the target compiled into SET");
+    compareStatement(Selector(disguised, {disguised["name"]}).build(),
+                     QStringLiteral("SELECT \"users\".\"name\" FROM \"roles\" AS \"users\";"), {});
+    compareStatement(Updater(u).set(ColumnRef("name"), "x").allRows().build(),
+                     QStringLiteral("UPDATE \"users\" SET \"name\" = ?;"), {QStringLiteral("x")});
+
+    // One column assigned twice: SQLite folds ASCII case, so NAME is name there, and no
+    // further than ASCII; the quoted names stay distinct on PostgreSQL, and whether they
+    // do on SQL Server is the collation's, which is not guessed
+    const QVariantList both{QStringLiteral("first"), QStringLiteral("second")};
+    const auto twice = Updater(u).set(u.table["name"], "first").set(u.table["NAME"], "second").allRows();
+    QVERIFY2(refusal(twice.build(QSqlBuilder::Dialect::SQLite), QStringLiteral("Duplicate SET column: NAME")),
+             "name and NAME compiled as two columns for SQLite");
+    compareStatement(twice.build(), QStringLiteral("UPDATE \"users\" SET \"name\" = ?, \"NAME\" = ?;"), both);
+    compareStatement(twice.build(QSqlBuilder::Dialect::SqlServer),
+                     QStringLiteral("UPDATE [users] SET [name] = ?, [NAME] = ?;"), both);
+    // \u0438\u043C\u044F and \u0418\u043C\u044F differ beyond ASCII: two columns on SQLite too
+    compareStatement(Updater(u).set(u.table["\u0438\u043C\u044F"], "first").set(u.table["\u0418\u043C\u044F"], "second").allRows()
+                         .build(QSqlBuilder::Dialect::SQLite),
+                     QStringLiteral("UPDATE \"users\" SET \"\u0438\u043C\u044F\" = ?, \"\u0418\u043C\u044F\" = ?;"), both);
+    QVERIFY2(refusal(Updater(u).set(u.name, "a").set(ColumnRef("NAME"), "b").where(u.id == 1)
+                          .build(QSqlBuilder::Dialect::SQLite),
+                     QStringLiteral("Duplicate SET column: NAME")),
+             "a bare NAME over a qualified name compiled for SQLite");
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -1840,6 +1872,18 @@ void sqlbuilder_unit_test::test_typed_writes()
              qPrintable(query.lastError().text()));
     auto legacy = query.update({{"name", "Ghost"}}).set(m.active, true).where(m.id == 1);
     QVERIFY2(refusedWrite(std::move(legacy).execute(), QStringLiteral("set() needs a table reference")),
+             qPrintable(query.lastError().text()));
+    // an alias that spells the target's own name is another reference, typed or dynamic
+    auto disguisedTyped = query.update(m).set(Members("members").name, "Ghost").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(disguisedTyped).execute(), QStringLiteral("another table reference")),
+             qPrintable(query.lastError().text()));
+    auto disguisedDynamic = query.update(m).set(TableRef("roles").as("members")["name"], "Ghost").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(disguisedDynamic).execute(), QStringLiteral("another table reference")),
+             qPrintable(query.lastError().text()));
+    // the same SQLite column under another case of its ASCII letters: SQLite would take the
+    // second value for the first column in silence
+    auto otherCase = query.update(m).set(m.name, "Ghost").set(m.table["NAME"], "Twice").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(otherCase).execute(), QStringLiteral("Duplicate SET column: NAME")),
              qPrintable(query.lastError().text()));
     QVERIFY(!query.update(m).set(m.name, "Ghost").perform());
     QCOMPARE(table(), before);

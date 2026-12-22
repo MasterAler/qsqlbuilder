@@ -3,8 +3,6 @@
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
-#include <QSet>
-
 #include <optional>
 #include <utility>
 
@@ -111,18 +109,20 @@ QSqlBuilder::CompilationResult Updater::build(const DialectTraits& traits) const
 
         sql.append(ReferenceRenderer::table(target, traits.quotes));
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" SET ")));
-        QSet<QString> names;
+        QStringList names;
         for (auto assignment = impl->assignments.cbegin(); assignment != impl->assignments.cend(); ++assignment)
         {
             if (const QString problem = ReferenceRenderer::foreignColumnProblem(
                     target, assignment->column, QStringLiteral("UPDATE")); !problem.isNull())
                 return QSqlBuilder::CompileError{problem};
 
-            // Duplicates are one column assigned twice; the SQL would refuse them
+            // One column assigned twice: SQLite would take the last value in silence, the
+            // others refuse the SQL. Which names are the same column is the dialect's call.
             const QString name = ReferenceRenderer::unqualifiedName(assignment->column);
-            if (names.contains(name))
-                return QSqlBuilder::CompileError{QStringLiteral("Duplicate SET column: %1").arg(name)};
-            names.insert(name);
+            for (const QString& seen : names)
+                if (sameIdentifier(seen, name, traits.identifierCase))
+                    return QSqlBuilder::CompileError{QStringLiteral("Duplicate SET column: %1").arg(name)};
+            names.append(name);
 
             if (assignment != impl->assignments.cbegin())
                 sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));

@@ -6,7 +6,7 @@
 namespace QSqlBuilder {
 
 ColumnRef::ColumnRef(QString name) : m_parts{std::move(name)} {}
-ColumnRef::ColumnRef(QStringList parts) : m_parts(std::move(parts)) {}
+ColumnRef::ColumnRef(QStringList parts, bool aliased) : m_parts(std::move(parts)), m_aliased(aliased) {}
 
 ColumnRef ColumnRef::qualified(QStringList parts)
 {
@@ -40,7 +40,7 @@ ColumnRef TableRef::operator[](QString column) const
     QStringList parts = QSqlBuilderInternal::ReferenceRenderer::qualifier(*this);
     if (!parts.isEmpty())
         parts.append(std::move(column));
-    return ColumnRef::qualified(std::move(parts));
+    return ColumnRef(std::move(parts), m_alias.has_value());
 }
 
 RawSql::RawSql(QString sql) : m_sql(std::move(sql)) {}
@@ -163,6 +163,16 @@ QString ReferenceRenderer::aliasedTargetProblem(const TableRef& target, const QS
 QString ReferenceRenderer::foreignColumnProblem(const TableRef& target, const ColumnRef& column,
                                                 const QString& statement)
 {
+    const auto foreign = [&] {
+        return QStringLiteral("%1 names a column of another table reference: %2")
+            .arg(statement, column.m_parts.join(QLatin1Char('.')));
+    };
+
+    // From an aliased table: its qualifier is the alias, which a target never has,
+    // whatever the alias spells
+    if (column.m_aliased)
+        return foreign();
+
     // Compared component by component: QStringList::operator== trips STL4043 on
     // Qt 5.15 with the current MSVC STL
     const QStringList parts = column.m_parts;
@@ -175,9 +185,7 @@ QString ReferenceRenderer::foreignColumnProblem(const TableRef& target, const Co
     for (int i = 0; same && i < qualifiers; ++i)
         same = parts.at(i) == targetParts.at(i);
 
-    return same ? QString()
-                : QStringLiteral("%1 names a column of another table reference: %2")
-                      .arg(statement, parts.join(QLatin1Char('.')));
+    return same ? QString() : foreign();
 }
 
 QString ReferenceRenderer::unqualifiedName(const ColumnRef& column)

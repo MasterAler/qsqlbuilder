@@ -72,9 +72,12 @@ for binding; `sqlNull` becomes a NULL `QVariant` of `T` on Qt 5 and Qt 6,
 never an invalid `QVariant`, and NOT NULL stays with the database. A plain
 `ColumnRef` keeps the dynamic `QVariant` path, never takes over a `Column<T>`
 and takes no `sqlNull`. The build refuses, on every dialect, an aliased
-target, an assignment from another reference, a duplicate or empty SET and a
+target, an assignment from another reference (a column keeps the alias it was
+made through, whatever the alias spells), a duplicate or empty SET and a
 missing predicate without `allRows()`; DELETE takes `where()` or `allRows()`
-the same way. Identifiers are quoted component by component, assignment names
+the same way. A duplicate is by the dialect's comparison of identifier names:
+ASCII case-insensitive on SQLite, exact elsewhere, with no guess about a server
+collation. Identifiers are quoted component by component, assignment names
 unqualified. The target and ownership checks are shared helpers for the INSERT
 of #41.
 
