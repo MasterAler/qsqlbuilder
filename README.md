@@ -398,7 +398,8 @@ auto result = query.insert(u, u.name, u.active, u.roleId)
   return columns, an old SQLite, that is what the build says first.
 - `insert({"name", "active"})` keeps its meaning: a template cannot be deduced
   from a braced list, and a `QStringList` argument stays with the string-list
-  overload, named or not.
+  overload, named or not, as does a `QList<QString>` on Qt 5, which converts
+  to one there.
 
 The standalone form compiles offline:
 `TypedInserter(u, u.name, u.active).values("Alice", true).build(Dialect::SqlServer)`

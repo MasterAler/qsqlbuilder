@@ -40,16 +40,16 @@ inline constexpr bool typedInsert = sizeof...(Columns) >= 1
     && std::is_convertible_v<Table&&, QSqlBuilder::TableRef> && areTypedColumns<Columns...>;
 
 // The two refusals: a table reference with no column, whose arity is known there, and
-// anything that is neither that nor Column<T> members. The QStringList form of insert()
-// is left to its own overload: a template's forwarding reference beats its const&
-// for a non-const list.
+// anything that is neither that nor Column<T> members. The string-list form of insert()
+// is left to its own overload: a template's forwarding reference beats its const& even
+// where a conversion would do, and on Qt 5 a QList<QString> reaches QStringList by one.
 template <typename Table, typename... Columns>
 inline constexpr bool typedInsertWithoutColumns = sizeof...(Columns) == 0
     && std::is_convertible_v<Table&&, QSqlBuilder::TableRef>;
 template <typename Table, typename... Columns>
 inline constexpr bool notTypedInsert = !typedInsert<Table, Columns...>
     && !typedInsertWithoutColumns<Table, Columns...>
-    && !std::is_same_v<std::decay_t<Table>, QStringList>;
+    && !(sizeof...(Columns) == 0 && std::is_convertible_v<Table&&, QStringList>);
 
 // The diagnostics. Each is instantiated only where its refusal is written, so that the
 // compiler names Counts<columns, values>, or ValueMismatch<position, column type, value

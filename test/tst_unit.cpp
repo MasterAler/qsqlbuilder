@@ -496,6 +496,10 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
     using Rows = TypedInserterPerformer<QString, bool, qlonglong>;
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users, Column<QString>, Column<bool>, Column<qlonglong>>, Full>);
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, TableRef, Column<QString>>, TypedInserter<QString>>);
+    // The string-list form keeps its callers on either Qt: a QList<QString> is a QStringList on
+    // Qt 6 and converts to one on Qt 5
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QStringList>, Inserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QList<QString>>, Inserter>);
     static_assert(std::is_same_v<std::invoke_result_t<Values, Full, const char*, bool, int>, Rows>);        // widened
     static_assert(std::is_same_v<std::invoke_result_t<Values, Full, QString, bool, SqlNull>, Rows>);         // typed NULL
     static_assert(std::is_same_v<std::invoke_result_t<Values, Rows, const char*, bool, int>, Rows>);         // a later row
@@ -2175,11 +2179,19 @@ void sqlbuilder_unit_test::test_typed_insert()
                  dee.constFirst().toMap().value(QStringLiteral("id")).toLongLong());
     }
 
-    // The legacy form still resolves beside the template, a braced list and a named list alike
+    // The legacy form still resolves beside the template: a braced list, a named list, and on
+    // either Qt a QList<QString>, which is a QStringList on Qt 6 and converts to one on Qt 5
     QStringList fields{"name", "active"};
     QVERIFY(query.insert(fields).values({QStringLiteral("Hank"), true}).execute());
     QVERIFY(query.insert({"name"}).values({QStringLiteral("Ivy")}).execute());
-    QCOMPARE(table().count(), m_returningSupported ? 6 : 5);
+    QList<QString> list{"name", "active"};
+    auto fromList = query.insert(list).values({QStringLiteral("Gus"), false});
+    compareStatement(fromList.build(), QStringLiteral("INSERT INTO accounts (name, active) VALUES (?, ?);"),
+                     {QStringLiteral("Gus"), false});
+    QVERIFY(std::move(fromList).execute());
+    const QList<QString> constList{"name"};
+    QVERIFY(query.insert(constList).values({QStringLiteral("Hal")}).execute());
+    QCOMPARE(table().count(), m_returningSupported ? 8 : 7);
 
     // A builder retained from a temporary Query outlives it: the statement keeps the context
     auto pending = Query(QStringLiteral("accounts")).insert(a, a.name, a.active).values("Eve", true);
