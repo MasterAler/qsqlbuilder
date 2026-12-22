@@ -28,6 +28,16 @@ if(QSQLBUILDER_BUILD_TESTS)
         Qt${QT_VERSION_MAJOR}::Test)
     set_target_properties(tst_sqlbuilder_regression PROPERTIES AUTOMOC ON)
     add_test(NAME regression COMMAND tst_sqlbuilder_regression)
+
+    # A consumer with MIN(a, b) and MAX(a, b) macros active before the first include of the
+    # library's headers (the review of issue #47): the headers compile, the two factories of
+    # that name are reached through their parenthesized names, and the macros still work.
+    add_executable(tst_sqlbuilder_macros tst_macros.cpp)
+    target_link_libraries(tst_sqlbuilder_macros PRIVATE
+        QSqlBuilder::QSqlBuilder
+        Qt${QT_VERSION_MAJOR}::Test)
+    set_target_properties(tst_sqlbuilder_macros PROPERTIES AUTOMOC ON)
+    add_test(NAME macros COMMAND tst_sqlbuilder_macros)
 endif()
 
 if(QSQLBUILDER_BUILD_INTEGRATION_TESTS)

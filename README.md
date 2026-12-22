@@ -782,7 +782,9 @@ with `&&`, `||`, `!` and the other predicates. A WHERE, a JOIN ON predicate, an 
 DELETE refuse an aggregate at build time, wherever it stands in the grouping: the rows are
 not grouped there. Which column fits which function, and what comes back in the `QVariant`,
 is the database's; `RawSql("COUNT(*)")` stays for anything else, and without an alias the
-driver names the column.
+driver names the column. A project with `MIN(a, b)` and `MAX(a, b)` macros of its own, or from
+`<sys/param.h>`, reaches the two through their parenthesized names, `(QSqlBuilder::MIN)(column)`
+and `(QSqlBuilder::MAX)(column)`; the macros stay as they are.
 
 ### SQL Server through QODBC
 

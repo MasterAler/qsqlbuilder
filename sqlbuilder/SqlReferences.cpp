@@ -88,12 +88,14 @@ Aggregate AVG(const ColumnRef& column)
     return Aggregate(Aggregate::Function::Avg, column);
 }
 
-Aggregate MIN(const ColumnRef& column)
+// Parenthesized as the declarations: a MIN(a, b) or MAX(a, b) macro of the consumer does not
+// expand here, and the names stay the functions'.
+Aggregate (MIN)(const ColumnRef& column)
 {
     return Aggregate(Aggregate::Function::Min, column);
 }
 
-Aggregate MAX(const ColumnRef& column)
+Aggregate (MAX)(const ColumnRef& column)
 {
     return Aggregate(Aggregate::Function::Max, column);
 }

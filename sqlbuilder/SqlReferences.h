@@ -77,13 +77,16 @@ public:
     Projection as(QString alias) const;
 
 private:
+    // MIN and MAX through their parenthesized names: a consumer with macros of these names,
+    // as <sys/param.h> has them on some systems, still includes this header and reaches the
+    // two factories as (QSqlBuilder::MIN)(column) and (QSqlBuilder::MAX)(column).
     friend Aggregate COUNT();
     friend Aggregate COUNT(const ColumnRef& column);
     friend Aggregate COUNT_DISTINCT(const ColumnRef& column);
     friend Aggregate SUM(const ColumnRef& column);
     friend Aggregate AVG(const ColumnRef& column);
-    friend Aggregate MIN(const ColumnRef& column);
-    friend Aggregate MAX(const ColumnRef& column);
+    friend Aggregate (MIN)(const ColumnRef& column);
+    friend Aggregate (MAX)(const ColumnRef& column);
     friend struct QSqlBuilderInternal::ReferenceRenderer;
 
     Aggregate(Function function, std::optional<ColumnRef> column);
@@ -97,8 +100,8 @@ Aggregate COUNT(const ColumnRef& column);
 Aggregate COUNT_DISTINCT(const ColumnRef& column);   // COUNT(DISTINCT column), apart from SELECT DISTINCT
 Aggregate SUM(const ColumnRef& column);
 Aggregate AVG(const ColumnRef& column);
-Aggregate MIN(const ColumnRef& column);
-Aggregate MAX(const ColumnRef& column);
+Aggregate (MIN)(const ColumnRef& column);
+Aggregate (MAX)(const ColumnRef& column);
 
 class Projection
 {
