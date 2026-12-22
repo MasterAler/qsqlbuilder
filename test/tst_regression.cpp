@@ -23,6 +23,7 @@
 #include <utility>
 #include <variant>
 
+#include "Column.h"
 #include "CompiledQuery.h"
 #include "Deleter.h"
 #include "Inserter.h"
@@ -50,6 +51,9 @@
  *    the driver (pagination without ORDER BY, the server's parameter and
  *    row budgets); then on a configured server the smoke tests: JOINs,
  *    pagination, transaction rollback, the limits and binary issue #1.
+ * 5. The typed writes (issue #33): the exact SQL of UPDATE set() and DELETE
+ *    over a declared table per dialect, and on every engine the round-trip
+ *    with a typed NULL and what a refused write leaves behind.
  *
  * Engines: a disposable SQLite file in a temporary directory runs by
  * default. The PostgreSQL and SQL Server rows are opt-in: they skip with a
@@ -546,6 +550,39 @@ QList<QSqlBuilder::Projection> columns(const QStringList& names)
     return projections;
 }
 
+// The fixture table declared the way an application declares its tables (Column.h):
+// the columns the typed writes use, with the table's name, unique per run, given
+// at construction
+struct RegValues
+{
+    explicit RegValues(const QString& table, QString alias = {})
+        : table(QSqlBuilder::aliased(table, alias)) {}
+
+    QSqlBuilder::TableRef table;
+    QSqlBuilder::Column<qlonglong> id     {table, "id"};
+    QSqlBuilder::Column<QString>   k      {table, "k"};
+    QSqlBuilder::Column<QString>   label  {table, "label"};
+    QSqlBuilder::Column<bool>      flag   {table, "flag"};
+    QSqlBuilder::Column<qlonglong> amount {table, "amount"};
+
+    operator QSqlBuilder::TableRef() const { return table; }
+};
+
+// A write the build refuses: build() says why, execute() reports the same as a
+// compile error, and nothing reaches the driver
+template <typename Builder>
+bool refusedWrite(Builder&& builder, const QString& expected, QSqlBuilder::ExecutionResult* result)
+{
+    const auto built = builder.build();
+    const auto* error = std::get_if<QSqlBuilder::CompileError>(&built);
+    *result = std::move(builder).execute();
+    return error && error->message.contains(expected)
+        && result->status == QSqlBuilder::ExecutionResult::Status::CompileError
+        && result->rowsAffected == -1
+        && result->error.type() == QSqlError::StatementError
+        && result->error.databaseText().contains(expected);
+}
+
 // A regular table on the fixture connection. Only the instance that created
 // it drops it, and a failed drop is reported: a silent leftover or a DROP of
 // something that was never created would both hide a problem.
@@ -963,6 +1000,12 @@ private slots:
 
     void nested_clause_roundtrip_data();
     void nested_clause_roundtrip();
+
+    // The typed writes (issue #33): the exact SQL per dialect without a database,
+    // then the round-trip on every configured engine
+    void typedWriteCompilation();
+    void typed_write_roundtrip_data();
+    void typed_write_roundtrip();
 
     // SQL Server (issue #13): the generated T-SQL and its refusals need no
     // database; the smoke tests below run on the configured server only
@@ -1869,6 +1912,256 @@ void RegressionTest::nested_clause_roundtrip()
     QCOMPARE(resultKeys(query.select({"k"}).orderBy(QStringLiteral("k"), Order::ASC).perform()),
              (QStringList{QStringLiteral("n3"), QStringLiteral("n4"), QStringLiteral("n5"),
                           QStringLiteral("n6")}));
+}
+
+/***************************************************************************************/
+// The typed writes (issue #33). Compilation only: no connection, no driver.
+
+void RegressionTest::typedWriteCompilation()
+{
+    using namespace QSqlBuilder;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+    const RegValues t(QStringLiteral("reg"));
+    const RegValues aliased(QStringLiteral("reg"), QStringLiteral("r"));
+    QString why;
+
+    // SET in call order, label, amount, flag, which is not alphabetical: the 7 is
+    // widened to the column's qlonglong, the NULL is the bool column's own, and the
+    // WHERE bindings follow the SET ones
+    auto update = Updater(t)
+        .set(t.label, QStringLiteral("O'Brien"))
+        .set(t.amount, 7)
+        .set(t.flag, sqlNull)
+        .where(t.k == QStringLiteral("m2") || t.amount > 5);
+    const QVariantList updateBindings{QStringLiteral("O'Brien"), QVariant::fromValue(qlonglong{7}), nullBool(),
+                                      QStringLiteral("m2"), QVariant::fromValue(qlonglong{5})};
+    const QString postgresSql = QStringLiteral(
+        "UPDATE \"reg\" SET \"label\" = ?, \"amount\" = ?, \"flag\" = ? "
+        "WHERE (\"reg\".\"k\" = ?) OR (\"reg\".\"amount\" > ?);");
+    QVERIFY2(matchesStatement(update.build(), postgresSql, updateBindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(update.build(Dialect::PostgreSQL), postgresSql, updateBindings, &why),
+             qPrintable(why));
+    QVERIFY2(matchesStatement(update.build(Dialect::SQLite), QStringLiteral(
+        "UPDATE \"reg\" SET \"label\" = ?, \"amount\" = ?, \"flag\" = ? "
+        "WHERE (`reg`.`k` = ?) OR (`reg`.`amount` > ?);"), updateBindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(update.build(Dialect::SqlServer), QStringLiteral(
+        "UPDATE [reg] SET [label] = ?, [amount] = ?, [flag] = ? "
+        "WHERE ([reg].[k] = ?) OR ([reg].[amount] > ?);"), updateBindings, &why), qPrintable(why));
+
+    // The exact-order check means what it says here too: a SET value swapped with a
+    // WHERE value, or a value where the statement binds a NULL, is caught
+    auto swapped = updateBindings;
+    std::swap(swapped[0], swapped[3]);
+    QVERIFY2(!matchesStatement(update.build(), postgresSql, swapped, &why),
+             qPrintable(QStringLiteral("a SET/WHERE binding swap was accepted: %1").arg(why)));
+    auto filled = updateBindings;
+    filled[2] = false;
+    QVERIFY2(!matchesStatement(update.build(), postgresSql, filled, &why),
+             "a value where the statement binds a NULL was accepted");
+
+    auto remove = Deleter(t).where(t.k == QStringLiteral("m1"));
+    const QVariantList keyBinding{QStringLiteral("m1")};
+    QVERIFY2(matchesStatement(remove.build(), QStringLiteral("DELETE FROM \"reg\" WHERE \"reg\".\"k\" = ?;"),
+                               keyBinding, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(Dialect::SQLite), QStringLiteral("DELETE FROM \"reg\" WHERE `reg`.`k` = ?;"),
+                               keyBinding, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(remove.build(Dialect::SqlServer), QStringLiteral("DELETE FROM [reg] WHERE [reg].[k] = ?;"),
+                               keyBinding, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(Deleter(t).allRows().build(), QStringLiteral("DELETE FROM \"reg\";"), {}, &why),
+             qPrintable(why));
+    QVERIFY2(matchesStatement(Deleter(t).allRows().build(Dialect::SqlServer), QStringLiteral("DELETE FROM [reg];"),
+                               {}, &why), qPrintable(why));
+
+    // The refusals that are the same on every dialect
+    const auto refusal = [](const CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+    {
+        QVERIFY2(refusal(Updater(aliased).set(t.label, QStringLiteral("x")).where(t.k == QStringLiteral("m1"))
+                              .build(dialect), QStringLiteral("aliased")),
+                 "an aliased UPDATE target compiled");
+        QVERIFY2(refusal(Deleter(aliased).where(t.k == QStringLiteral("m1")).build(dialect), QStringLiteral("aliased")),
+                 "an aliased DELETE target with a predicate compiled");
+        QVERIFY2(refusal(Deleter(aliased).allRows().build(dialect), QStringLiteral("aliased")),
+                 "an aliased DELETE target with allRows() compiled");
+        QVERIFY2(refusal(Updater(t).set(t.label, QStringLiteral("x")).build(dialect), QStringLiteral("without where()")),
+                 "an UPDATE without a predicate compiled");
+        QVERIFY2(refusal(Deleter(t).build(dialect), QStringLiteral("without where()")),
+                 "a DELETE without a predicate compiled");
+    }
+
+    // An alias that spells the target's own name is another reference, typed or dynamic:
+    // the column keeps where it came from
+    const RegValues disguised(QStringLiteral("reg"), QStringLiteral("reg"));
+    QVERIFY2(refusal(Updater(t).set(disguised.label, QStringLiteral("x")).allRows().build(),
+                     QStringLiteral("reg.label")),
+             "a typed column of an aliased reference spelled like the target compiled into SET");
+    QVERIFY2(refusal(Updater(t).set(TableRef(QStringLiteral("roles")).as(QStringLiteral("reg"))[QStringLiteral("label")],
+                                    QStringLiteral("x"))
+                          .allRows()
+                          .build(),
+                     QStringLiteral("reg.label")),
+             "a dynamic column of an aliased reference spelled like the target compiled into SET");
+
+    // One column assigned twice: SQLite folds ASCII case, so LABEL is label there; the
+    // quoted names stay distinct on PostgreSQL, and whether they do on SQL Server is the
+    // collation's, which is not guessed
+    const auto twice = Updater(t).set(t.table["label"], QStringLiteral("first")).set(t.table["LABEL"], QStringLiteral("second")).allRows();
+    const QVariantList both{QStringLiteral("first"), QStringLiteral("second")};
+    QVERIFY2(refusal(twice.build(Dialect::SQLite), QStringLiteral("Duplicate SET column: LABEL")),
+             "label and LABEL compiled as two columns for SQLite");
+    QVERIFY2(matchesStatement(twice.build(), QStringLiteral("UPDATE \"reg\" SET \"label\" = ?, \"LABEL\" = ?;"),
+                               both, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(twice.build(Dialect::SqlServer), QStringLiteral("UPDATE [reg] SET [label] = ?, [LABEL] = ?;"),
+                               both, &why), qPrintable(why));
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void RegressionTest::typed_write_roundtrip_data()
+{
+    addEngineRows();
+}
+
+void RegressionTest::typed_write_roundtrip()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    QString seedError;
+    QVERIFY2(seedRows(db, fixture.table(), engine,
+                      {{"wA", QStringLiteral("seedA"), 10, true},
+                       {"wB", QStringLiteral("seedB"), 20, false},
+                       {"wC", QStringLiteral("seedC"), 30, true}},
+                      &seedError),
+             qPrintable(seedError));
+
+    Query query(db, fixture.table(), QStringLiteral("id"));
+    const RegValues t(fixture.table());
+    const RegValues other(fixture.table(), QStringLiteral("o"));
+    const RegValues aliased(fixture.table(), QStringLiteral("w"));
+    const QString tag = QStringLiteral("[%1] ").arg(engine);
+
+    // The table as text: k, label, amount and flag per row in k order, a NULL spelled out
+    const auto table = [&] {
+        QStringList rows;
+        const QVariantList stored = query.select({"k", "label", "amount", "flag"})
+                                          .orderBy(QStringLiteral("k"), Order::ASC)
+                                          .perform();
+        for (const QVariant& row : stored)
+        {
+            const QVariantMap fields = row.toMap();
+            const auto cell = [&fields](const QString& column, auto show) {
+                const QVariant value = fields.value(column);
+                return value.isNull() ? QStringLiteral("NULL") : show(value);
+            };
+            rows.append(QStringLiteral("%1|%2|%3|%4").arg(
+                cell(QStringLiteral("k"), [](const QVariant& value) { return value.toString(); }),
+                cell(QStringLiteral("label"), [](const QVariant& value) { return value.toString(); }),
+                cell(QStringLiteral("amount"), [](const QVariant& value) { return QString::number(value.toLongLong()); }),
+                cell(QStringLiteral("flag"), [](const QVariant& value) { return QString::number(value.toBool()); })));
+        }
+        return rows;
+    };
+    QCOMPARE(table(), (QStringList{"wA|seedA|10|1", "wB|seedB|20|0", "wC|seedC|30|1"}));
+
+    // SET in call order, a widened integer and a typed NULL; the compound WHERE takes
+    // two rows and leaves the third alone
+    const auto updated = query.update(t)
+                             .set(t.label, QStringLiteral("w're \"updated\" \u0416"))
+                             .set(t.amount, 25)
+                             .set(t.flag, sqlNull)
+                             .where(t.k == QStringLiteral("wA") || (t.amount > 15 && t.flag == true))
+                             .execute();
+    QVERIFY2(updated.succeeded(), qPrintable(tag + updated.error.text()));
+    QCOMPARE(updated.rowsAffected, 2);
+    QCOMPARE(table(), (QStringList{"wA|w're \"updated\" \u0416|25|NULL", "wB|seedB|20|0",
+                                   "wC|w're \"updated\" \u0416|25|NULL"}));
+
+    // The NULL is a stored NULL: isNull() finds it, a comparison with true does not
+    QSet<QString> flagged;
+    for (const QVariant& row : query.select({"k"}).where(t.flag.isNull()).perform())
+        flagged.insert(row.toMap().value(QStringLiteral("k")).toString());
+    QCOMPARE(flagged, (QSet<QString>{QStringLiteral("wA"), QStringLiteral("wC")}));
+    QVERIFY(query.select({"k"}).where(t.flag == true).perform().isEmpty());
+    QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
+
+    // NOT NULL is the database's call: the typed NULL reaches it and comes back as its error
+    const auto nullKey = query.update(t).set(t.k, sqlNull).where(t.k == QStringLiteral("wB")).execute();
+    QCOMPARE(nullKey.status, ExecutionResult::Status::ExecError);
+    QVERIFY2(!nullKey.error.databaseText().isEmpty(), qPrintable(tag + nullKey.error.text()));
+
+    // DELETE by a typed predicate
+    const auto removed = query.delete_(t).where(t.amount >= 25).execute();
+    QVERIFY2(removed.succeeded(), qPrintable(tag + removed.error.text()));
+    QCOMPARE(removed.rowsAffected, 2);
+    QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
+
+    // What the build refuses leaves the rest intact: an aliased target, a column of
+    // another reference, a duplicate, nothing to set, no predicate, set() on the map form
+    QSqlBuilder::ExecutionResult refusal{ExecutionResult::Status::Success, QSqlError(), -1};
+    QVERIFY2(refusedWrite(query.update(aliased).set(t.flag, true).where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("aliased"), &refusal), qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.delete_(aliased).where(t.k == QStringLiteral("wB")), QStringLiteral("aliased"), &refusal),
+             qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.delete_(aliased).allRows(), QStringLiteral("aliased"), &refusal),
+             qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update(t).set(other.flag, true).where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("another table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update(t).set(t.flag, true).set(t.flag, false).where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("Duplicate SET column: flag"), &refusal), qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update(t).where(t.k == QStringLiteral("wB")), QStringLiteral("at least one set()"),
+                          &refusal), qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update(t).set(t.flag, true), QStringLiteral("without where()"), &refusal),
+             qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.delete_(t), QStringLiteral("without where()"), &refusal),
+             qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update({{"flag", true}}).set(t.flag, false).where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("set() needs a table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    // an alias that spells the target's own name is another reference, typed or dynamic
+    const RegValues disguised(fixture.table(), fixture.table());
+    QVERIFY2(refusedWrite(query.update(t).set(disguised.label, QStringLiteral("Ghost")).where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("another table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update(t)
+                              .set(QSqlBuilder::TableRef(fixture.table()).as(fixture.table())[QStringLiteral("label")],
+                                   QStringLiteral("Ghost"))
+                              .where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("another table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    // ...and on SQLite the same column under another case of its ASCII letters; elsewhere
+    // both quoted names compile, and what the engine then says about them is its own
+    auto twice = query.update(t).set(t.label, QStringLiteral("first")).set(t.table["LABEL"], QStringLiteral("second"))
+                     .where(t.k == QStringLiteral("wB"));
+    if (engine == QStringLiteral("sqlite"))
+        QVERIFY2(refusedWrite(std::move(twice), QStringLiteral("Duplicate SET column: LABEL"), &refusal),
+                 qPrintable(tag + refusal.error.text()));
+    else
+        QVERIFY(std::holds_alternative<CompiledQuery>(twice.build()));
+    QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
+
+    // ...and inside a transaction a refused write is a failure like any other
+    const auto tx = query.withTransaction([&] {
+        QVERIFY(query.update(t).set(t.label, QStringLiteral("Ghost")).where(t.k == QStringLiteral("wB")).execute());
+        QVERIFY(refusedWrite(query.delete_(t), QStringLiteral("without where()"), &refusal));
+    });
+    QCOMPARE(tx.status, TransactionStatus::RolledBack);
+    QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
+
+    // The explicit full-table forms
+    const auto all = query.update(t).set(t.flag, true).allRows().execute();
+    QVERIFY2(all.succeeded(), qPrintable(tag + all.error.text()));
+    QCOMPARE(all.rowsAffected, 1);
+    QCOMPARE(table(), (QStringList{"wB|seedB|20|1"}));
+    const auto purged = query.delete_(t).allRows().execute();
+    QVERIFY2(purged.succeeded(), qPrintable(tag + purged.error.text()));
+    QCOMPARE(purged.rowsAffected, 1);
+    QCOMPARE(table(), QStringList());
 }
 
 /***************************************************************************************/

@@ -7,6 +7,10 @@
 #include <QVariant>
 #include <QVersionNumber>
 
+#include <QDate>
+#include <QDateTime>
+#include <QTime>
+
 #include <exception>
 #include <optional>
 #include <stdexcept>
@@ -53,6 +57,7 @@ private slots:
     void test_compile_predicates();
     void test_compile_references();
     void test_compile_declared_columns();
+    void test_compile_typed_writes();
     void test_compile_projection_validation();
     void test_compile_joins();
     void test_compile_join_validation();
@@ -92,6 +97,7 @@ private slots:
     void test_right_join();
     void test_structured_having();
     void test_declared_columns();
+    void test_typed_writes();
     void test_error_reporting();
     void test_column_getter();
 
@@ -298,6 +304,42 @@ struct Orders
 {
     template <typename Left, typename Right>
     auto operator()(const Left& left, const Right& right) const -> decltype(left < right);
+};
+
+// The same for an assignment: the type set() returns, decided without instantiating
+// either body, is Updater for an accepted value and QSqlBuilderInternal::Rejected
+// for a refused one.
+struct Assigns
+{
+    template <typename Column, typename Value>
+    auto operator()(const Column& column, const Value& value) const
+        -> decltype(std::declval<Updater&&>().set(column, value));
+};
+
+struct AssignsInPlace
+{
+    template <typename Column, typename Value>
+    auto operator()(const Column& column, const Value& value) const
+        -> decltype(std::declval<Updater&>().set(column, value));
+};
+
+// The type a Type<T> tag stands for, in a decltype
+template <typename T>
+T typeOf(QSqlBuilderInternal::Type<T>);
+
+// A table for the typed writes, declared with the columns they use alone
+struct Members
+{
+    explicit Members(QString alias = {})
+        : table(QSqlBuilder::aliased(QStringLiteral("members"), alias)) {}
+
+    QSqlBuilder::TableRef table;
+    QSqlBuilder::Column<qlonglong> id     {table, "id"};
+    QSqlBuilder::Column<QString>   name   {table, "name"};
+    QSqlBuilder::Column<qlonglong> roleId {table, "role_id"};
+    QSqlBuilder::Column<bool>      active {table, "active"};
+
+    operator QSqlBuilder::TableRef() const { return table; }
 };
 }
 
@@ -552,6 +594,184 @@ void sqlbuilder_unit_test::test_compile_declared_columns()
     compareStatement((u.active == true && OP::IS_NULL(u.table["deleted_at"]) && OP::EQ(u.id, 7)).build(),
                      QStringLiteral("((\"u\".\"active\" = ?) AND (\"u\".\"deleted_at\" IS NULL)) AND (\"u\".\"id\" = ?)"),
                      {true, 7});
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void sqlbuilder_unit_test::test_compile_typed_writes()
+{
+    using namespace QSqlBuilder;
+    using QSqlBuilderInternal::Rejected;
+    using QSqlBuilderInternal::Type;
+    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+
+    // The value rules of the comparisons, now on assignment: exact, widened, a literal
+    // and the typed NULL are taken...
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<qlonglong>, int>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<bool>, bool>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<QString>, const char*>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<double>, float>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<qlonglong>, SqlNull>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<QDateTime>, SqlNull>, Updater>);
+    // ...and a value of another type is refused by name, QVariant included, as in a comparison
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<bool>, int>, Rejected>);   // set(u.active, 1)
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<QString>, int>, Rejected>); // set(u.name, 42)
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<qlonglong>, QVariant>, Rejected>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<qlonglong>, double>, Rejected>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<QString>, std::nullptr_t>, Rejected>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, Column<qlonglong>, Column<qlonglong>>, Rejected>);
+    // A plain reference stays dynamic, any QVariant, and never takes over a typed column.
+    // sqlNull has no type to take from it, no column is no assignment, and like the other
+    // builder calls set() needs an rvalue.
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, ColumnRef, QVariant>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, ColumnRef, int>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, ColumnRef, SqlNull>, Rejected>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, QString, QVariant>, Rejected>);
+    static_assert(!std::is_invocable_v<AssignsInPlace, Column<bool>, bool>);
+
+    // sqlNull takes the column's type on either Qt: a null QVariant of exactly that type,
+    // for every type a column may have, never an untyped invalid one
+    const auto nullIsTyped = [](auto type) {
+        using T = decltype(typeOf(type));
+        const QVariant null = QSqlBuilderInternal::AssignmentBinding<Column<T>>::bind(SqlNull{});
+        return null.isValid() && null.isNull() && null.userType() == QVariant::fromValue(T{}).userType();
+    };
+    QVERIFY(nullIsTyped(Type<bool>{}));
+    QVERIFY(nullIsTyped(Type<int>{}));
+    QVERIFY(nullIsTyped(Type<uint>{}));
+    QVERIFY(nullIsTyped(Type<qlonglong>{}));
+    QVERIFY(nullIsTyped(Type<qulonglong>{}));
+    QVERIFY(nullIsTyped(Type<double>{}));
+    QVERIFY(nullIsTyped(Type<QString>{}));
+    QVERIFY(nullIsTyped(Type<QByteArray>{}));
+    QVERIFY(nullIsTyped(Type<QDate>{}));
+    QVERIFY(nullIsTyped(Type<QTime>{}));
+    QVERIFY(nullIsTyped(Type<QDateTime>{}));
+
+    const Users u;
+    const Users other("o");
+    const auto nullRole = QSqlBuilderInternal::AssignmentBinding<Column<qlonglong>>::bind(SqlNull{});
+
+    // SET in call order, which is not alphabetical here: name, active, role_id. The NULL
+    // is the column's type and the integers are widened to it; SET binds before WHERE
+    auto update = Updater(u).set(u.name, "Alice").set(u.active, true).set(u.roleId, sqlNull)
+                      .where(u.id == 42 || u.roleId > 5);
+    const QVariantList updateBindings{QStringLiteral("Alice"), true, nullRole,
+                                      QVariant::fromValue(qlonglong{42}), QVariant::fromValue(qlonglong{5})};
+    compareStatement(update.build(), QStringLiteral(
+        "UPDATE \"users\" SET \"name\" = ?, \"active\" = ?, \"role_id\" = ? "
+        "WHERE (\"users\".\"id\" = ?) OR (\"users\".\"role_id\" > ?);"), updateBindings);
+    compareStatement(update.build(QSqlBuilder::Dialect::PostgreSQL), QStringLiteral(
+        "UPDATE \"users\" SET \"name\" = ?, \"active\" = ?, \"role_id\" = ? "
+        "WHERE (\"users\".\"id\" = ?) OR (\"users\".\"role_id\" > ?);"), updateBindings);
+    compareStatement(update.build(QSqlBuilder::Dialect::SQLite), QStringLiteral(
+        "UPDATE \"users\" SET \"name\" = ?, \"active\" = ?, \"role_id\" = ? "
+        "WHERE (`users`.`id` = ?) OR (`users`.`role_id` > ?);"), updateBindings);
+    compareStatement(update.build(QSqlBuilder::Dialect::SqlServer), QStringLiteral(
+        "UPDATE [users] SET [name] = ?, [active] = ?, [role_id] = ? "
+        "WHERE ([users].[id] = ?) OR ([users].[role_id] > ?);"), updateBindings);
+    compareStatement(Updater(u).set(u.active, false).allRows().build(),
+                     QStringLiteral("UPDATE \"users\" SET \"active\" = ?;"), {false});
+
+    auto remove = Deleter(u).where(u.id == 42);
+    const QVariantList idBinding{QVariant::fromValue(qlonglong{42})};
+    compareStatement(remove.build(), QStringLiteral("DELETE FROM \"users\" WHERE \"users\".\"id\" = ?;"), idBinding);
+    compareStatement(remove.build(QSqlBuilder::Dialect::SQLite),
+                     QStringLiteral("DELETE FROM \"users\" WHERE `users`.`id` = ?;"), idBinding);
+    compareStatement(remove.build(QSqlBuilder::Dialect::SqlServer),
+                     QStringLiteral("DELETE FROM [users] WHERE [users].[id] = ?;"), idBinding);
+    compareStatement(Deleter(u).allRows().build(), QStringLiteral("DELETE FROM \"users\";"), {});
+    compareStatement(Deleter(u).allRows().build(QSqlBuilder::Dialect::SqlServer),
+                     QStringLiteral("DELETE FROM [users];"), {});
+
+    // Each identifier component is quoted on its own, in the target as in the assignment
+    const auto app = TableRef::qualified({"app", "us\"ers"});
+    compareStatement(Updater(app).set(app["na.me"], QStringLiteral("x")).allRows().build(),
+                     QStringLiteral("UPDATE \"app\".\"us\"\"ers\" SET \"na.me\" = ?;"), {QStringLiteral("x")});
+    compareStatement(Deleter(app).allRows().build(QSqlBuilder::Dialect::SqlServer),
+                     QStringLiteral("DELETE FROM [app].[us\"ers];"), {});
+
+    // The dynamic form: a plain reference takes any QVariant, a bare name is the
+    // database's to resolve, and a typed column goes dynamic through an explicit ColumnRef
+    const QVariant role = QVariant::fromValue(qlonglong{7});
+    compareStatement(Updater(u).set(u.table["role_id"], role).set(ColumnRef("name"), QStringLiteral("Ann")).allRows().build(),
+                     QStringLiteral("UPDATE \"users\" SET \"role_id\" = ?, \"name\" = ?;"), {role, QStringLiteral("Ann")});
+    compareStatement(Updater(u).set(ColumnRef(u.active), QVariant(true)).where(u.id == 1).build(),
+                     QStringLiteral("UPDATE \"users\" SET \"active\" = ? WHERE \"users\".\"id\" = ?;"),
+                     {QVariant(true), QVariant::fromValue(qlonglong{1})});
+
+    // What a build refuses
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+    // an aliased target, on every dialect
+    for (QSqlBuilder::Dialect dialect : {QSqlBuilder::Dialect::PostgreSQL, QSqlBuilder::Dialect::SQLite,
+                                         QSqlBuilder::Dialect::SqlServer})
+    {
+        QVERIFY2(refusal(Updater(Users("u")).set(u.name, "x").where(u.id == 1).build(dialect), QStringLiteral("aliased")),
+                 "an aliased UPDATE target compiled");
+        QVERIFY2(refusal(Deleter(Users("u")).where(u.id == 1).build(dialect), QStringLiteral("aliased")),
+                 "an aliased DELETE target with a predicate compiled");
+        QVERIFY2(refusal(Deleter(Users("u")).allRows().build(dialect), QStringLiteral("aliased")),
+                 "an aliased DELETE target with allRows() compiled");
+    }
+    // an assignment from another table reference, a duplicate, nothing to set, no predicate
+    QVERIFY2(refusal(Updater(u).set(other.name, "x").where(u.id == 1).build(), QStringLiteral("o.name")),
+             "a column of another table reference compiled into SET");
+    QVERIFY2(refusal(Updater(u).set(u.name, "a").set(u.name, "b").where(u.id == 1).build(),
+                     QStringLiteral("Duplicate SET column: name")),
+             "the same column assigned twice compiled");
+    QVERIFY2(refusal(Updater(u).set(u.name, "a").set(ColumnRef("name"), "b").where(u.id == 1).build(),
+                     QStringLiteral("Duplicate SET column: name")),
+             "a bare name assigned over a qualified one compiled");
+    QVERIFY2(refusal(Updater(u).where(u.id == 1).build(), QStringLiteral("at least one set()")),
+             "an UPDATE without assignments compiled");
+    QVERIFY2(refusal(Updater(u).set(u.name, "a").build(), QStringLiteral("without where()")),
+             "an UPDATE without a predicate compiled");
+    QVERIFY2(refusal(Deleter(u).build(), QStringLiteral("without where()")),
+             "a DELETE without a predicate compiled");
+    // set() belongs to the table reference form, and a blank target is no table
+    QVERIFY2(refusal(Updater("users", {{"name", "a"}}).set(u.active, true).where(u.id == 1).build(),
+                     QStringLiteral("set() needs a table reference")),
+             "set() on the QVariantMap form compiled");
+    QVERIFY2(refusal(Deleter(TableRef("")).allRows().build(), QStringLiteral("nonempty")),
+             "a blank table name compiled");
+
+    // An alias that spells the target's own name is another reference all the same: a
+    // column keeps where it came from, typed or dynamic, while SELECT keeps rendering
+    // the alias and a bare reference keeps writing
+    const auto disguised = TableRef("roles").as("users");
+    QVERIFY2(refusal(Updater(u).set(disguised["name"], "x").allRows().build(), QStringLiteral("users.name")),
+             "a dynamic column of an aliased reference spelled like the target compiled into SET");
+    QVERIFY2(refusal(Updater(u).set(Roles("users").title, "x").allRows().build(), QStringLiteral("users.title")),
+             "a typed column of an aliased reference spelled like the target compiled into SET");
+    compareStatement(Selector(disguised, {disguised["name"]}).build(),
+                     QStringLiteral("SELECT \"users\".\"name\" FROM \"roles\" AS \"users\";"), {});
+    compareStatement(Updater(u).set(ColumnRef("name"), "x").allRows().build(),
+                     QStringLiteral("UPDATE \"users\" SET \"name\" = ?;"), {QStringLiteral("x")});
+
+    // One column assigned twice: SQLite folds ASCII case, so NAME is name there, and no
+    // further than ASCII; the quoted names stay distinct on PostgreSQL, and whether they
+    // do on SQL Server is the collation's, which is not guessed
+    const QVariantList both{QStringLiteral("first"), QStringLiteral("second")};
+    const auto twice = Updater(u).set(u.table["name"], "first").set(u.table["NAME"], "second").allRows();
+    QVERIFY2(refusal(twice.build(QSqlBuilder::Dialect::SQLite), QStringLiteral("Duplicate SET column: NAME")),
+             "name and NAME compiled as two columns for SQLite");
+    compareStatement(twice.build(), QStringLiteral("UPDATE \"users\" SET \"name\" = ?, \"NAME\" = ?;"), both);
+    compareStatement(twice.build(QSqlBuilder::Dialect::SqlServer),
+                     QStringLiteral("UPDATE [users] SET [name] = ?, [NAME] = ?;"), both);
+    // The folding stops at ASCII: the Cyrillic names below differ in their first letter
+    // alone and are two columns on SQLite too. Built from code points, as literals lose
+    // them where the compiler's code page has no Cyrillic
+    const QString lowerName = QString(QChar(0x0438)) + QChar(0x043C) + QChar(0x044F);
+    const QString upperName = QString(QChar(0x0418)) + QChar(0x043C) + QChar(0x044F);
+    compareStatement(Updater(u).set(u.table[lowerName], "first").set(u.table[upperName], "second").allRows()
+                         .build(QSqlBuilder::Dialect::SQLite),
+                     QStringLiteral("UPDATE \"users\" SET \"") + lowerName + "\" = ?, \"" + upperName + "\" = ?;", both);
+    QVERIFY2(refusal(Updater(u).set(u.name, "a").set(ColumnRef("NAME"), "b").where(u.id == 1)
+                          .build(QSqlBuilder::Dialect::SQLite),
+                     QStringLiteral("Duplicate SET column: NAME")),
+             "a bare NAME over a qualified name compiled for SQLite");
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -1548,6 +1768,147 @@ void sqlbuilder_unit_test::test_declared_columns()
     QVERIFY(query.select(ghost.table, {ghost.vanished}).perform().isEmpty());
     QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("vanished")),
              qPrintable(query.lastError().text()));
+}
+
+void sqlbuilder_unit_test::test_typed_writes()
+{
+    using namespace QSqlBuilder;
+    SKIP_WITHOUT_SQLITE();
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                                "role_id INTEGER, active INTEGER, note TEXT)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO members VALUES (1, 'Ann', 10, 1, 'a'), (2, 'Bob', 20, 0, 'b'), "
+                                "(3, 'Cy', 30, 1, NULL)")));
+
+    Query query(QStringLiteral("members"));
+    const Members m;
+    const Members other("o");
+
+    // The table as text, a NULL spelled out, row by row in id order
+    const auto table = [&] {
+        QStringList rows;
+        const auto stored = query.select({"id", "name", "role_id", "active", "note"})
+                                 .orderBy(QStringLiteral("id"), Order::ASC)
+                                 .perform();
+        for (const auto& row : stored)
+        {
+            QStringList fields;
+            for (const char* column : {"id", "name", "role_id", "active", "note"})
+            {
+                const QVariant value = row.toMap().value(QLatin1String(column));
+                fields.append(value.isNull() ? QStringLiteral("NULL") : value.toString());
+            }
+            rows.append(fields.join(QLatin1Char('|')));
+        }
+        return rows;
+    };
+    // A refused write stops at the build: nothing reaches the driver and the message says why
+    const auto refusedWrite = [](const QSqlBuilder::ExecutionResult& result, const QString& expected) {
+        return result.status == QSqlBuilder::ExecutionResult::Status::CompileError
+            && result.rowsAffected == -1 && result.error.type() == QSqlError::StatementError
+            && result.error.databaseText().contains(expected);
+    };
+    QCOMPARE(table(), (QStringList{"1|Ann|10|1|a", "2|Bob|20|0|b", "3|Cy|30|1|NULL"}));
+
+    // The README shape, on the connection's dialect: the SET order and the bindings of the
+    // offline build, the WHERE in SQLite's strict quoting
+    auto rename = query.update(m).set(m.name, "Alice").set(m.active, true).set(m.roleId, sqlNull).where(m.id == 2);
+    const auto compiled = rename.build();
+    const auto* built = std::get_if<CompiledQuery>(&compiled);
+    QVERIFY(built);
+    QCOMPARE(built->sql(), QStringLiteral("UPDATE \"members\" SET \"name\" = ?, \"active\" = ?, \"role_id\" = ? "
+                                          "WHERE `members`.`id` = ?;"));
+    QCOMPARE(built->bindings().size(), 4);
+    QCOMPARE(built->bindings().at(0).userType(), QVariant(QString()).userType());
+    QCOMPARE(built->bindings().at(1).userType(), QVariant(bool()).userType());
+    QCOMPARE(built->bindings().at(2).userType(), QVariant::fromValue(qlonglong{}).userType());
+    QVERIFY(built->bindings().at(2).isNull());
+    QCOMPARE(built->bindings().at(3).userType(), QVariant::fromValue(qlonglong{}).userType());
+    const auto renamed = std::move(rename).execute();
+    QVERIFY2(renamed.succeeded(), qPrintable(renamed.error.text()));
+    QCOMPARE(renamed.rowsAffected, 1);
+    QVERIFY(!query.hasError());
+    QCOMPARE(table(), (QStringList{"1|Ann|10|1|a", "2|Alice|NULL|1|b", "3|Cy|30|1|NULL"}));
+
+    // A widened integer and a dynamic reference under a compound WHERE: row 3 alone
+    // matches, and the NULL role of row 2 matches nothing, as SQL has it
+    const auto retitled = query.update(m)
+                              .set(m.roleId, 7)
+                              .set(m.table["note"], QVariant(QStringLiteral("retitled")))
+                              .where(m.roleId > 15 && m.active == true)
+                              .execute();
+    QVERIFY2(retitled.succeeded(), qPrintable(retitled.error.text()));
+    QCOMPARE(retitled.rowsAffected, 1);
+    QCOMPARE(table(), (QStringList{"1|Ann|10|1|a", "2|Alice|NULL|1|b", "3|Cy|7|1|retitled"}));
+
+    // NOT NULL is the database's call: the typed NULL reaches it and comes back as its error
+    const auto nullName = query.update(m).set(m.name, sqlNull).where(m.id == 1).execute();
+    QCOMPARE(nullName.status, ExecutionResult::Status::ExecError);
+    QVERIFY2(nullName.error.databaseText().contains(QStringLiteral("NOT NULL")), qPrintable(nullName.error.text()));
+
+    // DELETE by a typed predicate
+    const auto removed = query.delete_(m).where(m.name == QStringLiteral("Alice")).execute();
+    QVERIFY2(removed.succeeded(), qPrintable(removed.error.text()));
+    QCOMPARE(removed.rowsAffected, 1);
+    QCOMPARE(table(), (QStringList{"1|Ann|10|1|a", "3|Cy|7|1|retitled"}));
+
+    // What the build refuses leaves the data intact: each stops before the driver
+    const QStringList before = table();
+    auto aliased = query.update(Members("m")).set(m.name, "Ghost").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(aliased).execute(), QStringLiteral("aliased")), qPrintable(query.lastError().text()));
+    auto foreign = query.update(m).set(other.name, "Ghost").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(foreign).execute(), QStringLiteral("another table reference")),
+             qPrintable(query.lastError().text()));
+    auto twice = query.update(m).set(m.name, "Ghost").set(m.name, "Twice").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(twice).execute(), QStringLiteral("Duplicate SET column: name")),
+             qPrintable(query.lastError().text()));
+    auto nothing = query.update(m).where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(nothing).execute(), QStringLiteral("at least one set()")),
+             qPrintable(query.lastError().text()));
+    auto unguarded = query.update(m).set(m.name, "Ghost");
+    QVERIFY2(refusedWrite(std::move(unguarded).execute(), QStringLiteral("without where()")),
+             qPrintable(query.lastError().text()));
+    auto purge = query.delete_(m);
+    QVERIFY2(refusedWrite(std::move(purge).execute(), QStringLiteral("without where()")),
+             qPrintable(query.lastError().text()));
+    auto purgeAliased = query.delete_(Members("m")).allRows();
+    QVERIFY2(refusedWrite(std::move(purgeAliased).execute(), QStringLiteral("aliased")),
+             qPrintable(query.lastError().text()));
+    auto legacy = query.update({{"name", "Ghost"}}).set(m.active, true).where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(legacy).execute(), QStringLiteral("set() needs a table reference")),
+             qPrintable(query.lastError().text()));
+    // an alias that spells the target's own name is another reference, typed or dynamic
+    auto disguisedTyped = query.update(m).set(Members("members").name, "Ghost").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(disguisedTyped).execute(), QStringLiteral("another table reference")),
+             qPrintable(query.lastError().text()));
+    auto disguisedDynamic = query.update(m).set(TableRef("roles").as("members")["name"], "Ghost").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(disguisedDynamic).execute(), QStringLiteral("another table reference")),
+             qPrintable(query.lastError().text()));
+    // the same SQLite column under another case of its ASCII letters: SQLite would take the
+    // second value for the first column in silence
+    auto otherCase = query.update(m).set(m.name, "Ghost").set(m.table["NAME"], "Twice").where(m.id == 1);
+    QVERIFY2(refusedWrite(std::move(otherCase).execute(), QStringLiteral("Duplicate SET column: NAME")),
+             qPrintable(query.lastError().text()));
+    QVERIFY(!query.update(m).set(m.name, "Ghost").perform());
+    QCOMPARE(table(), before);
+
+    // ...and inside a transaction a refused write is a failure like any other
+    const auto tx = query.withTransaction([&] {
+        const auto renamed = query.update(m).set(m.name, "Ghost").where(m.id == 1).execute();
+        QVERIFY(renamed.succeeded());
+        const auto unconditional = query.delete_(m).execute();
+        QVERIFY(refusedWrite(unconditional, QStringLiteral("without where()")));
+    });
+    QCOMPARE(tx.status, TransactionStatus::RolledBack);
+    QCOMPARE(table(), before);
+
+    // The explicit full-table forms
+    const auto all = query.update(m).set(m.active, false).allRows().execute();
+    QVERIFY2(all.succeeded(), qPrintable(all.error.text()));
+    QCOMPARE(all.rowsAffected, 2);
+    QCOMPARE(table(), (QStringList{"1|Ann|10|0|a", "3|Cy|7|0|retitled"}));
+    QVERIFY(query.delete_(m).allRows().perform());
+    QCOMPARE(table(), QStringList());
 }
 
 void sqlbuilder_unit_test::test_error_reporting()

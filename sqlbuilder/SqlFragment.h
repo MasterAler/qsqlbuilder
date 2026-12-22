@@ -39,6 +39,17 @@ struct ReferenceRenderer
                                   IdentifierQuotes quotes);
     static QString outputName(const QSqlBuilder::Projection& projection);
     static QStringList qualifier(const QSqlBuilder::TableRef& table);
+
+    // The checks of a structured write (UPDATE, DELETE, INSERT), each a CompileError
+    // message or null. No dialect takes an alias in a write target.
+    static QString aliasedTargetProblem(const QSqlBuilder::TableRef& target, const QString& statement);
+    // A column of an aliased reference belongs to another table, whatever its alias spells
+    // (a target is never aliased); a qualified one must carry the target's own path; a bare
+    // name is the database's to resolve.
+    static QString foreignColumnProblem(const QSqlBuilder::TableRef& target,
+                                        const QSqlBuilder::ColumnRef& column, const QString& statement);
+    // The last component, the name SET and an INSERT column list render without a qualifier.
+    static QString unqualifiedName(const QSqlBuilder::ColumnRef& column);
 };
 
 }

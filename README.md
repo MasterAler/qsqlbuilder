@@ -106,13 +106,15 @@ auto built = Selector("my_table", {"id", "name"})
 ```
 
 The other standalone forms are `Inserter(table, fields).values(row)`,
-`Updater(table, values)` and `Deleter(table, clause)`. Use a builder from a
-connected `Query` to call `perform()`. Calling it on a standalone builder
-throws `std::logic_error`.
+`Updater(table, values)` and `Deleter(table, clause)`, and the structured ones
+`Updater(table)` and `Deleter(table)` with a `TableRef` (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
+Use a builder from a connected `Query` to call `perform()`. Calling it on a standalone
+builder throws `std::logic_error`.
 
 - Predicate arguments, INSERT rows, UPDATE values and pagination counts are
   bound as typed `QVariant`s. Whitespace, Unicode and bytes are passed to Qt
-  unchanged. UPDATE binds SET values in `QVariantMap` key order before WHERE.
+  unchanged. `update(values)` binds SET values in `QVariantMap` key order before
+  WHERE; `update(table)` binds its `set()` calls in call order, also before WHERE.
   INSERT binds left to right within each row, in the order of `values()` calls.
 - Comparisons and nonempty IN follow SQL's NULL semantics. Use `OP::IS_NULL`
   or `!OP::IS_NULL` to match NULL or non-NULL rows. Empty IN compiles to
@@ -270,7 +272,75 @@ stays for the untyped case. The types are those the Qt SQL drivers bind natively
 `QByteArray`, `QDate`, `QTime` and `QDateTime`. What the compiler checks is your
 C++ side, the names you use and the types you compare with; whether the
 database has the column and agrees with the type is still its call, as with
-`u["id"]`. `insert()`, `update()`, `orderBy()` and `groupBy()` keep taking names.
+`u["id"]`. `update(u)` and `delete_(u)` write through the same columns (next
+section); `insert()`, `orderBy()` and `groupBy()` keep taking names.
+
+### Typed UPDATE and DELETE
+
+A declared table is a write target too. `update()` and `delete_()` take the
+struct, or any `TableRef`, and `set()` assigns through its columns:
+
+```cpp
+using namespace QSqlBuilder;
+
+const Users u;
+Query query(db);
+
+auto updated = query.update(u)
+    .set(u.name, "Alice")
+    .set(u.active, true)
+    .set(u.roleId, sqlNull)       // a NULL of the column's own type
+    .where(u.id == 42)
+    .execute();
+// UPDATE "users" SET "name" = ?, "active" = ?, "role_id" = ? WHERE "users"."id" = ?;
+
+auto removed = query.delete_(u)
+    .where(u.id == 42)
+    .execute();
+// DELETE FROM "users" WHERE "users"."id" = ?;
+```
+
+- A `Column<T>` takes a value by the rules of its comparisons: its own type, an
+  integer widened to it, a string literal for text, and `sqlNull` for a typed SQL
+  NULL. The binding carries the declared type, so `set(u.id, 42)` binds a
+  `qlonglong` and `set(u.roleId, sqlNull)` a NULL `qlonglong`, never an untyped
+  `QVariant`. Whether the column may be NULL is for the database to say.
+- A value of another type does not compile, with the rule named:
+
+  ```cpp
+  query.update(u).set(u.active, 1);              // a bool column takes bool
+  query.update(u).set(u.name, 42);               // a text column takes strings
+  query.update(u).set(u.id, QVariant(7));        // QVariant is no value of a typed column
+  query.update(u).set(u.table["name"], sqlNull); // a plain reference has no type for sqlNull
+  query.update(u).set("name", "Alice");          // a column reference, not a name
+  ```
+
+- The dynamic form stays: a plain `ColumnRef` takes any `QVariant`, as in
+  `set(u.table["name"], variant)`. For a typed column with an untyped value, pass
+  it as a plain reference, as `OP::EQ` does for a comparison:
+  `set(QSqlBuilder::ColumnRef(u.id), variant)`. A plain reference never takes
+  over a typed column, and it takes no `sqlNull`: without a type it binds a typed
+  NULL `QVariant` the explicit way, `QVariant(QMetaType::fromType<QString>())` on
+  Qt 6 or `QVariant(QVariant::String)` on Qt 5.15.
+- SET renders in call order with unqualified names, and its values bind before the
+  WHERE ones. Each identifier component is quoted for the dialect, the target as
+  well: `UPDATE "app"."users" SET "name" = ?`, or `[app].[users]` and `[name]` on
+  SQL Server.
+- The build refuses, on every dialect, an aliased target (`Users("u")`), a column
+  of another table reference (a column keeps the alias it was made through, so
+  `Roles("users").title` is not a column of `users`), a column assigned twice and
+  an UPDATE with nothing to set. Twice is by the engine's own rule for names:
+  `name` and `NAME` are one column on SQLite, which folds ASCII case and would
+  have kept the second value in silence, and two on PostgreSQL. A bare
+  `ColumnRef("name")` is the database's to resolve.
+- Without `where()` both statements fail compilation until `allRows()` allows the
+  whole table: `query.delete_(u).allRows()` is `DELETE FROM "users";`. A refused
+  write reports `ExecutionResult::Status::CompileError` and leaves the data intact.
+
+The legacy `update({{"name", "Alice"}})` form keeps working with its trusted SQL
+target string and `QVariantMap` key order; it takes no `set()`. The standalone
+builders compile offline: `Updater(u).set(u.name, "Alice").allRows().build(Dialect::SqlServer)`
+is `UPDATE [users] SET [name] = ?;`, and `build()` alone is PostgreSQL.
 
 ### Raw SQL (something too complex to be generated)
 
@@ -309,7 +379,9 @@ bool ok = query.delete_(OP::IN("id", {11, 22, 33})).perform();
 ```
 Pretty simple, result means "affected rows > 0". The clause is mandatory:
 deleting every row takes an explicit one, for example
-`query.delete_(OP::Clause::trustedSql("1 = 1"))`.
+`query.delete_(OP::Clause::trustedSql("1 = 1"))`. Over a declared table
+`delete_(u)` takes the clause from `where()` and `allRows()` is the explicit
+whole-table form (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
 
 `execute()` returns the outcome instead of the `bool`: the affected-row
 count, zero included, or the error.
@@ -334,7 +406,10 @@ bool ok = query
 Same as DELETE, result means "affected rows > 0", and `execute()` reports
 zero rows apart from errors. An empty UPDATE value map fails compilation.
 An UPDATE without `where()` rewrites the whole table, so it fails compilation
-too until `allRows()` allows exactly that:
+too until `allRows()` allows exactly that. The map takes a trusted SQL target
+string and binds in key order; `update(u)` over a declared table assigns with
+`set()` in call order and quotes the target (see
+[Typed UPDATE and DELETE](#typed-update-and-delete)):
 
 ```cpp
 bool ok = query.update({{"descr", "OLOLOLO"}}).allRows().perform();
@@ -661,7 +736,7 @@ SQL Server ran in the `mcr.microsoft.com/mssql/server:2022-latest` container (De
 
 The `unit`, `prepared` and `regression` tests run without an external server. They use disposable SQLite databases. Tests that need successful `INSERT ... RETURNING` skip on SQLite versions before 3.35. The insert result regression also checks refusal before a write on older SQLite.
 
-The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server.
+The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE, the typed `set()` UPDATE and `DELETE` of a declared table, and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. The typed writes round-trip on every engine too: a typed NULL stored and found again, NOT NULL left to the engine's error, and the data intact after each refused build. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server.
 
 Its PostgreSQL rows are opt-in through the same `QSQLBUILDER_TEST_PG*` variables as the integration suite below and skip with a message when they are not set. Its SQL Server rows are opt-in through `QSQLBUILDER_TEST_MSSQL_ODBC`, a full ODBC connection string, and `QSQLBUILDER_TEST_MSSQL_DB`, the disposable `qsqlbuilder*` database it targets. Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables and never reuses existing ones.
 
