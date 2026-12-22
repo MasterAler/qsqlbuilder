@@ -78,7 +78,7 @@ inline TableRef aliased(QString name, const QString& alias)
 // from, so it goes wherever a ColumnRef goes and compiles to the same SQL, and it takes
 // typed comparisons besides: values of its own type, and columns of a compatible type.
 // A typed UPDATE assigns to it by the same rules: set(column, value) with a value of the
-// column's type, or sqlNull for a NULL of that type.
+// column's type, or sqlNull for a NULL of that type; a typed INSERT checks its rows by them.
 // What the compiler checks ends there: whether the database has the column, and whether
 // its type agrees, it decides itself, as with table["name"].
 template <typename T>

@@ -29,6 +29,7 @@ add_library(QSqlBuilder STATIC
     Column.h
     Inserter.h
     InsertResult.h
+    TypedInserter.h
     Deleter.h
     Updater.h)
 

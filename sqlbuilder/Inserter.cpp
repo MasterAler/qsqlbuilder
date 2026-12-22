@@ -11,17 +11,33 @@ using namespace QSqlBuilderInternal;
 
 struct Inserter::InserterPrivate
 {
+    // The legacy form: a trusted SQL target string
     QString table;
-    QStringList fields;
+    // The structured form: a quoted table reference, its fields checked at build like UPDATE
+    std::optional<TableRef> target;
+    // The legacy names as bare references, rendered as given; a structured target quotes them
+    QList<ColumnRef> fields;
     QString primaryKey;
     QList<QVariantList> rows;
     std::optional<QString> legacyReturning;
-    std::optional<QStringList> returning;
+    std::optional<QList<ColumnRef>> returning;
 };
+
+// Legacy names as bare references: one component each, rendered as given
+namespace
+{
+QList<ColumnRef> bareReferences(const QStringList& names)
+{
+    QList<ColumnRef> fields;
+    for (const QString& name : names)
+        fields.append(ColumnRef(name));
+    return fields;
+}
+}
 
 Inserter::Inserter(const Query* q, const QStringList& fields)
     : m_context(Query::contextOf(q))
-    , impl(new InserterPrivate{q->m_tableName, fields, q->m_primaryKey, {}})
+    , impl(new InserterPrivate{q->m_tableName, {}, bareReferences(fields), q->m_primaryKey, {}, {}, {}})
 { }
 
 Inserter::Inserter(const QString& table, const QStringList& fields, const QString& returning)
@@ -31,7 +47,12 @@ Inserter::Inserter(const QString& table, const QStringList& fields, const QStrin
 }
 
 Inserter::Inserter(const QString& table, const QStringList& fields)
-    : impl(new InserterPrivate{table, fields, {}, {}})
+    : impl(new InserterPrivate{table, {}, bareReferences(fields), {}, {}, {}, {}})
+{ }
+
+Inserter::Inserter(std::shared_ptr<QueryContext> context, TableRef table, QList<ColumnRef> fields)
+    : m_context(std::move(context))
+    , impl(new InserterPrivate{{}, std::move(table), std::move(fields), {}, {}, {}, {}})
 { }
 
 Inserter::~Inserter() = default;
@@ -60,8 +81,13 @@ InserterPerformer InserterPerformer::values(const QVariantList& data) &&
 
 InserterPerformer InserterPerformer::returning(QStringList columns) &&
 {
-    impl->returning = std::move(columns);
+    impl->returning = bareReferences(columns);
     return std::move(*this);
+}
+
+void InserterPerformer::returningColumns(QList<ColumnRef> columns)
+{
+    impl->returning = std::move(columns);
 }
 
 CompilationResult InserterPerformer::build() const
@@ -80,7 +106,7 @@ CompilationResult InserterPerformer::build(Dialect dialect) const
 CompilationResult InserterPerformer::compile(const DialectTraits& traits,
                                              const std::optional<QString>& legacyReturning) const
 {
-    if (impl->table.trimmed().isEmpty())
+    if (!impl->target && impl->table.trimmed().isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("INSERT requires a target table")};
     if (impl->fields.isEmpty() || impl->rows.isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("INSERT requires fields and at least one row of values")};
@@ -94,6 +120,12 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
         if (row.size() != impl->fields.size())
             return QSqlBuilder::CompileError{QStringLiteral("INSERT row size must match the field count")};
     }
+
+    // Refused before the returned columns are read against the target
+    if (impl->target)
+        if (const QString problem = ReferenceRenderer::aliasedTargetProblem(*impl->target, QStringLiteral("INSERT"));
+            !problem.isNull())
+            return QSqlBuilder::CompileError{problem};
 
     SqlFragment resultColumns;
     const bool returnsRows = impl->returning || legacyReturning;
@@ -109,8 +141,14 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
                 return CompileError{QStringLiteral("returning() requires at least one column")};
 
             QSet<QString> seen;
-            for (const QString& name : *impl->returning)
+            for (const ColumnRef& column : *impl->returning)
             {
+                if (impl->target)
+                    if (const QString problem = ReferenceRenderer::foreignColumnProblem(
+                            *impl->target, column, QStringLiteral("INSERT")); !problem.isNull())
+                        return QSqlBuilder::CompileError{problem};
+
+                const QString name = ReferenceRenderer::unqualifiedName(column);
                 if (seen.contains(name))
                     return CompileError{QStringLiteral("Duplicate INSERT result column: %1").arg(name)};
                 if (!seen.isEmpty())
@@ -140,8 +178,36 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
         }
     }
 
-    auto sql = SqlFragment::trustedSyntax(QStringLiteral("INSERT INTO %1 (%2)")
-                                              .arg(impl->table, impl->fields.join(QStringLiteral(", "))));
+    auto sql = SqlFragment::trustedSyntax(QStringLiteral("INSERT INTO "));
+    if (impl->target)
+        sql.append(ReferenceRenderer::table(*impl->target, traits.quotes));
+    else
+        sql.append(SqlFragment::trustedSyntax(impl->table));
+    sql.append(SqlFragment::trustedSyntax(QStringLiteral(" (")));
+    QStringList names;
+    for (auto field = impl->fields.cbegin(); field != impl->fields.cend(); ++field)
+    {
+        if (field != impl->fields.cbegin())
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
+
+        // The structured target takes its own columns, each named once, by the engine's
+        // rule for names; the legacy names are trusted SQL, rendered as given
+        const QString name = ReferenceRenderer::unqualifiedName(*field);
+        if (impl->target)
+        {
+            if (const QString problem = ReferenceRenderer::foreignColumnProblem(
+                    *impl->target, *field, QStringLiteral("INSERT")); !problem.isNull())
+                return QSqlBuilder::CompileError{problem};
+            for (const QString& seen : names)
+                if (sameIdentifier(seen, name, traits.identifierCase))
+                    return QSqlBuilder::CompileError{QStringLiteral("Duplicate INSERT column: %1").arg(name)};
+            names.append(name);
+            sql.append(ReferenceRenderer::identifier({name}, traits.quotes));
+        }
+        else
+            sql.append(SqlFragment::trustedSyntax(name));
+    }
+    sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     if (returnsRows && traits.insertResult == InsertResultSyntax::OutputInserted)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OUTPUT "))).append(resultColumns);
     sql.append(SqlFragment::trustedSyntax(QStringLiteral(" VALUES ")));
@@ -177,7 +243,7 @@ InsertResult InserterPerformer::execute() &&
         {
             QVariantMap row;
             for (int i = 0; i < impl->returning->size(); ++i)
-                row.insert(impl->returning->at(i), values.at(i));
+                row.insert(ReferenceRenderer::unqualifiedName(impl->returning->at(i)), values.at(i));
             result.rows.append(std::move(row));
         }
 

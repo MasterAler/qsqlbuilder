@@ -12,6 +12,8 @@
 // complete: update(table) and delete_(table) are templates and return these by value
 #include "Deleter.h"
 #include "Updater.h"
+// the typed insert(table, columns...): its builder templates return by value too
+#include "TypedInserter.h"
 
 QT_FORWARD_DECLARE_CLASS(QSqlDatabase)
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
@@ -112,6 +114,36 @@ public:
      * \return          -- insert query generator
      */
     Inserter insert(const QStringList& fields) const;
+
+    // A typed INSERT into `table` of the declared columns, in the order given: values() then
+    // takes one value per column, by the rules of the column's comparisons, and sqlNull.
+    // A declared table stands in for its TableRef. A template: a braced list deduces nothing,
+    // so insert({"name"}) keeps finding the QStringList form alone.
+    template <typename Table, typename... Columns,
+              std::enable_if_t<QSqlBuilderInternal::typedInsert<Table, Columns...>, int> = 0>
+    QSqlBuilder::TypedInserter<typename Columns::value_type...> insert(Table&& table, const Columns&... columns) const;
+
+    // No column: the arity is known here.
+    template <typename Table, typename... Columns,
+              std::enable_if_t<QSqlBuilderInternal::typedInsertWithoutColumns<Table, Columns...>, int> = 0>
+    QSqlBuilderInternal::Rejected insert(Table&&, const Columns&...) const
+    {
+        static_assert(QSqlBuilderInternal::AlwaysFalse<Table>::value,
+                      "insert(table, columns...) names at least one column: insert(u, u.name). "
+                      "For plain names use insert({\"name\"})");
+        return {};
+    }
+
+    // A column that is no Column<T> (Column.h), or a table that is no table reference.
+    template <typename Table, typename... Columns,
+              std::enable_if_t<QSqlBuilderInternal::notTypedInsert<Table, Columns...>, int> = 0>
+    QSqlBuilderInternal::Rejected insert(Table&&, const Columns&...) const
+    {
+        static_assert(QSqlBuilderInternal::AlwaysFalse<Table, Columns...>::value,
+                      "insert(table, columns...) takes a TableRef or a declared table and its Column<T> "
+                      "members (Column.h). For plain names use insert({\"name\"})");
+        return {};
+    }
 
     /*!
      * \brief delete_       -- creates DELETE query generator over the Query's table
@@ -250,3 +282,13 @@ private:
     QString m_tableName;
     QString m_primaryKey;
 };
+
+template <typename Table, typename... Columns,
+          std::enable_if_t<QSqlBuilderInternal::typedInsert<Table, Columns...>, int>>
+QSqlBuilder::TypedInserter<typename Columns::value_type...>
+Query::insert(Table&& table, const Columns&... columns) const
+{
+    const QSqlBuilder::TableRef target = std::forward<Table>(table);
+    return QSqlBuilder::TypedInserter<typename Columns::value_type...>(
+        contextOf(this), target, QSqlBuilderInternal::references(columns...));
+}
