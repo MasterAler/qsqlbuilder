@@ -5,6 +5,7 @@
 #include <QSqlRecord>
 #include <QSqlError>
 #include <QJsonDocument>
+#include <QLoggingCategory>
 #include <QDebug>
 #include <QUuid>
 
@@ -254,7 +255,8 @@ void builder_test::initTestCase()
     QVERIFY2(setupError.isEmpty(), qPrintable(setupError));
 
     QVERIFY2(m_db.open(), qPrintable(m_db.lastError().text()));
-    Query::setQueryLoggingEnabled(true);
+    // The SQL template of every statement in the log of the suite; bound values never
+    QLoggingCategory::setFilterRules(QStringLiteral("qsqlbuilder.sql.debug=true"));
 
     // Verify the fixture connection against the setup connection before running any tests.
     {

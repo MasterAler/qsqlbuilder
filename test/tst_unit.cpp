@@ -9,6 +9,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QLoggingCategory>
 #include <QTime>
 
 #include <exception>
@@ -144,6 +145,8 @@ private slots:
     // #27, step 5: a predicate clause moves for real, and what it leaves never runs
     void test_clause_moves();
     void test_empty_clause_never_runs();
+    // ...and logging goes through QLoggingCategory
+    void test_logging_categories();
 
 private:
     bool exec(const QString& sql);
@@ -175,8 +178,6 @@ void sqlbuilder_unit_test::initTestCase()
         qWarning() << "QSQLITE driver is not available, SQLite-backed tests will be skipped";
         return;
     }
-
-    Query::setQueryLoggingEnabled(false);
 
     QVERIFY(exec(QStringLiteral("CREATE TABLE some_object ("
                                 "_id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -554,6 +555,69 @@ OP::Clause emptyClause()
     Q_UNUSED(taken)
     return clause;
 }
+
+// What the library logs while the capture is alive; QtTest's own handler is back afterwards
+class MessageCapture
+{
+public:
+    struct Message
+    {
+        QtMsgType type;
+        QString category;
+        QString text;
+    };
+
+    MessageCapture() : previous(qInstallMessageHandler(&record)) { messages.clear(); }
+    ~MessageCapture() { qInstallMessageHandler(previous); }
+    MessageCapture(const MessageCapture&) = delete;
+    MessageCapture& operator=(const MessageCapture&) = delete;
+
+    // The texts logged in a category since the capture began
+    static QStringList textsOf(const char* category)
+    {
+        QStringList texts;
+        for (const Message& message : messages)
+            if (message.category == QLatin1String(category))
+                texts.append(message.text);
+        return texts;
+    }
+
+    static QList<Message> messages;
+
+private:
+    static void record(QtMsgType type, const QMessageLogContext& context, const QString& text)
+    {
+        messages.append(Message{type, QString::fromLatin1(context.category), text});
+    }
+
+    QtMessageHandler previous;
+};
+
+QList<MessageCapture::Message> MessageCapture::messages;
+
+// Logging rules for the rest of the scope, and the defaults back when it ends, whatever way
+// it ends
+class LoggingRules
+{
+public:
+    explicit LoggingRules(const QString& rules) { QLoggingCategory::setFilterRules(rules); }
+    ~LoggingRules() { QLoggingCategory::setFilterRules(QString()); }
+    LoggingRules(const LoggingRules&) = delete;
+    LoggingRules& operator=(const LoggingRules&) = delete;
+};
+
+// A named connection of a test, removed when the scope ends, whatever way it ends
+struct RemoveConnection
+{
+    explicit RemoveConnection(QString connectionName) : name(std::move(connectionName)) {}
+    ~RemoveConnection()
+    {
+        if (QSqlDatabase::contains(name))
+            QSqlDatabase::removeDatabase(name);
+    }
+
+    QString name;
+};
 
 // Whether a type can be iterated or indexed like a container
 struct Begins
@@ -5458,6 +5522,111 @@ void sqlbuilder_unit_test::test_empty_clause_never_runs()
     QCOMPARE(rowCount(), 2);
     QCOMPARE(tagged(moved), 1);
     QCOMPARE(tagged(keep), 1);
+}
+
+void sqlbuilder_unit_test::test_logging_categories()
+{
+    // Step 5 of #27: SQL logging is a QLoggingCategory, off until a rule turns it on, and it
+    // logs the template alone; the transaction diagnostics have a category of their own
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    if (!qgetenv("QT_LOGGING_RULES").isEmpty())
+        QSKIP("QT_LOGGING_RULES is set here: the rules in force are not the defaults under test");
+
+    Query query(fixtureDatabase());
+    const QString secret = QStringLiteral("BOUND-VALUE-7f3a9c");
+    // What the library sends: the four compiled statements and the two forms of raw SQL. The
+    // row the INSERT puts in is the one the UPDATE changes and the DELETE takes out again
+    const auto send = [&] {
+        query.select(TARGET_TABLE, {QStringLiteral("_id")}).where(OP::EQ("name", secret)).execute();
+        query.insert(TARGET_TABLE, {QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+            .values({71, secret, secret}).execute();
+        query.update(TARGET_TABLE).set("descr", secret).where(OP::EQ("name", secret)).execute();
+        query.deleteFrom(TARGET_TABLE).where(OP::EQ("name", secret)).execute();
+        query.executeSql(QStringLiteral("SELECT _id FROM some_object WHERE _otype = 71"));
+        query.executeSql(QStringLiteral("SELECT _id FROM some_object WHERE name = ?"), {secret});
+    };
+    const auto templateOf = [](const CompilationResult& result) {
+        if (const auto* compiled = std::get_if<CompiledQuery>(&result))
+            return compiled->sql();
+        return QStringLiteral("not compiled: ") + std::get<CompileError>(result).message;
+    };
+    const TableRef table(TARGET_TABLE);
+    const Dialect sqlite = Dialect::SQLite;
+    const QStringList templates{
+        templateOf(Selector(TARGET_TABLE, {QStringLiteral("_id")}).where(OP::EQ("name", secret)).build(sqlite)),
+        templateOf(Inserter(TARGET_TABLE, {QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+                       .values({71, secret, secret}).build(sqlite)),
+        templateOf(Updater(table).set("descr", secret).where(OP::EQ("name", secret)).build(sqlite)),
+        templateOf(Deleter(table).where(OP::EQ("name", secret)).build(sqlite)),
+        QStringLiteral("SELECT _id FROM some_object WHERE _otype = 71"),
+        QStringLiteral("SELECT _id FROM some_object WHERE name = ?"),
+    };
+
+    // Off by default: the global setter is gone, and no rule is set
+    {
+        const MessageCapture capture;
+        send();
+        QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+        QVERIFY(MessageCapture::messages.isEmpty());
+    }
+
+    // A rule turns it on: each statement logs its template once, as it is written, and none
+    // of the bound values is in it
+    {
+        const LoggingRules rules(QStringLiteral("qsqlbuilder.sql.debug=true"));
+        const MessageCapture capture;
+        send();
+        QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+        QCOMPARE(MessageCapture::textsOf("qsqlbuilder.sql"), templates);
+        QCOMPARE(MessageCapture::messages.size(), templates.size());
+        for (const MessageCapture::Message& message : MessageCapture::messages)
+        {
+            QCOMPARE(message.type, QtDebugMsg);
+            QVERIFY2(!message.text.contains(secret), "a bound value was logged");
+        }
+    }
+
+    // ...and a rule turns it off again, under the prefix of the library
+    {
+        const LoggingRules rules(QStringLiteral("qsqlbuilder.*.debug=false"));
+        const MessageCapture capture;
+        send();
+        QVERIFY(MessageCapture::messages.isEmpty());
+    }
+
+    // The transaction diagnostic goes to its own category, as a warning that is on by default
+    QVERIFY(!addConnection(QStringLiteral("log_broken"), databaseFile()).isEmpty());
+    RemoveConnection remove(QStringLiteral("log_broken"));
+    {
+        QSqlDatabase db = QSqlDatabase::database(QStringLiteral("log_broken"), false);
+        Query broken(db);
+        QVERIFY(db.open());
+        const auto failsRollback = [&] {
+            db.close();
+            throw std::runtime_error("boom");
+        };
+        {
+            const LoggingRules rules(QStringLiteral("qsqlbuilder.sql.debug=true"));
+            const MessageCapture capture;
+            QVERIFY_EXCEPTION_THROWN(broken.transact(failsRollback), std::runtime_error);
+            QCOMPARE(MessageCapture::textsOf("qsqlbuilder.transaction"),
+                     QStringList{QStringLiteral("ROLLBACK failed after an exception: "
+                                                "database connection is not open QSqlBuilder::Query")});
+            QCOMPARE(MessageCapture::messages.size(), 1);
+            QCOMPARE(MessageCapture::messages.first().type, QtWarningMsg);
+        }
+        QVERIFY(db.open());
+
+        // ...which its own rule silences
+        {
+            const LoggingRules rules(QStringLiteral("qsqlbuilder.transaction.warning=false"));
+            const MessageCapture capture;
+            QVERIFY_EXCEPTION_THROWN(broken.transact(failsRollback), std::runtime_error);
+            QVERIFY(MessageCapture::messages.isEmpty());
+        }
+        QVERIFY(db.open());
+    }
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)

@@ -7,14 +7,13 @@
 #include "Updater.h"
 
 #include <QHash>
+#include <QLoggingCategory>
 #include <QSet>
 #include <QSqlRecord>
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QSqlDriver>
 #include <QThread>
-
-#include <QDebug>
 
 #include <exception>
 #include <stdexcept>
@@ -47,6 +46,16 @@ static QSqlQuery detachedQuery()
 
 namespace {
 
+// The SQL template of each statement sent, the raw SQL included, and never a bound value.
+// Debug level, and off until a logging rule turns it on: setFilterRules("qsqlbuilder.sql.debug=true"),
+// the QT_LOGGING_RULES environment variable or the [Rules] of a qtlogging.ini. The severity
+// argument keeps it off; a category declared without one has debug on by default.
+Q_LOGGING_CATEGORY(sqlLog, "qsqlbuilder.sql", QtWarningMsg)
+
+// What a transaction could not finish, as the warning that is on by default and that its own
+// rule silences: qsqlbuilder.transaction.warning=false
+Q_LOGGING_CATEGORY(transactionLog, "qsqlbuilder.transaction", QtWarningMsg)
+
 // The transactions this thread runs, by connection name: Query objects on one
 // connection have separate contexts but a single database transaction, and a
 // connection is used from one thread only, as Qt requires, so nothing is
@@ -64,8 +73,6 @@ QSqlError callFailure(const QSqlError& error, QSqlError::ErrorType type, const Q
 }
 
 /**********************************************************************************/
-
-std::atomic<bool> QueryContext::LOG_QUERIES { false };
 
 TransactionScope::TransactionScope(const QSqlDatabase& db)
     : m_connectionName(db.connectionName())
@@ -240,8 +247,7 @@ QSqlQuery QueryContext::executeSql(const QString& sql)
     QSqlQuery sqlQuery(m_DB);
     const bool executed = sqlQuery.exec(sql);
 
-    if (QueryContext::LOG_QUERIES.load(std::memory_order_relaxed))
-        qDebug() << sqlQuery.lastQuery();
+    qCDebug(sqlLog).noquote() << sqlQuery.lastQuery();
 
     recordFailure(executed ? sqlQuery.lastError()
                            : callFailure(sqlQuery.lastError(), QSqlError::StatementError,
@@ -268,8 +274,7 @@ QSqlQuery QueryContext::executeSql(const QString& sql, const QVariantList& bindi
     const bool executed = sqlQuery.exec();
 
     // the SQL template alone: the bound values are not logged
-    if (QueryContext::LOG_QUERIES.load(std::memory_order_relaxed))
-        qDebug() << sqlQuery.lastQuery();
+    qCDebug(sqlLog).noquote() << sqlQuery.lastQuery();
 
     recordFailure(executed ? sqlQuery.lastError()
                            : callFailure(sqlQuery.lastError(), QSqlError::StatementError,
@@ -296,8 +301,7 @@ QSqlBuilderInternal::PreparedResult QueryContext::executeCompiled(
 
     const auto& statement = std::get<CompiledQuery>(compilation);
     QSqlQuery query(m_DB);
-    if (LOG_QUERIES.load(std::memory_order_relaxed))
-        qDebug() << statement.sql();
+    qCDebug(sqlLog).noquote() << statement.sql();
 
     if (!query.prepare(statement.sql()))
         return {Status::PrepareError, recordFailure(callFailure(query.lastError(), QSqlError::StatementError,
@@ -370,11 +374,6 @@ std::shared_ptr<QueryContext> Query::contextOf(const Query* query)
         throw std::logic_error("Query: used after move");
 
     return query->impl;
-}
-
-void Query::setQueryLoggingEnabled(bool enabled)
-{
-    QueryContext::LOG_QUERIES.store(enabled, std::memory_order_relaxed);
 }
 
 QSqlQuery Query::executeSql(const QString& sql) const &
@@ -516,7 +515,8 @@ QSqlBuilder::TransactionResult Query::transact(std::function<void()> operations)
         {
             // no result to carry it: the callback's own exception is what propagates
             context->m_lastError = rollbackError;
-            qWarning("ROLLBACK failed after an exception: %s", qPrintable(rollbackError.text()));
+            qCWarning(transactionLog, "ROLLBACK failed after an exception: %s",
+                      qPrintable(rollbackError.text()));
         }
         std::rethrow_exception(thrown);
     }

@@ -65,12 +65,6 @@ public:
     Query& operator=(Query&&) noexcept;
 
     /*!
-     * \brief setQueryLoggingEnabled -- globally enables debug logging of SQL queries via qDebug()
-     * \param enabled                -- logging enabled/disabled
-     */
-    static void setQueryLoggingEnabled(bool enabled);
-
-    /*!
      * \brief select    -- creates SELECT query generator
      * \param table     -- the table to read; the string is one identifier
      * \param fields    -- column names in SELECT ... FROM, one identifier each

@@ -73,7 +73,34 @@ Errors are recorded in that context and read through `lastError()` of a living `
 - Use the connection and its builders in the thread that opened it. An operation attempted from another thread reports a connection error.
 - To migrate from `Config`, open the connection in the application and pass it to each `Query` as shown above. Queries on the same connection participate in the same transaction. Finish using raw `QSqlQuery` cursors before closing the connection.
 
-Enable SQL template logging with `Query::setQueryLoggingEnabled(true)`.
+### Logging
+
+Nothing is logged until a Qt logging rule asks for it. The library has two categories:
+
+- `qsqlbuilder.sql`, debug level: the SQL template of every statement sent, the raw SQL of
+  `executeSql()` included, without the quotes `qDebug()` would put around it. Bound values
+  are never logged.
+- `qsqlbuilder.transaction`, warning level and on by default: a ROLLBACK that failed after
+  an exception in `transact()`, which has no result of its own to report it.
+
+Turn the SQL log on with a rule, in code:
+
+```cpp
+QLoggingCategory::setFilterRules("qsqlbuilder.sql.debug=true");
+```
+
+The same rule works before the application starts, as the environment variable
+`QT_LOGGING_RULES="qsqlbuilder.sql.debug=true"`, or in the `[Rules]` section of a
+`qtlogging.ini`:
+
+```ini
+[Rules]
+qsqlbuilder.sql.debug=true
+```
+
+`qsqlbuilder.transaction.warning=false` silences the transaction warning alone, and
+`qsqlbuilder.*.debug=false` turns off what other rules turned on. There is no
+`Query::setQueryLoggingEnabled()` any more.
 
 ### CRUD with an explicit table
 
@@ -140,6 +167,8 @@ The fifth step of the API work changed these:
 | `Join` and `Order`, classes holding a `Q_ENUM`: `Join::JoinType`, `Order::OrderType`; `QVariant(Join::LEFT).toString()` was `"LEFT"` | `enum class Join`, `enum class Order`; the enumerators are spelled as before, `Join::LEFT` and `Order::DESC`. No metatype spells them any more: `QVariant(Join::LEFT).toString()` is not the keyword, and on Qt 5 it does not compile without `Q_DECLARE_METATYPE`. The library maps each enumerator to its SQL keyword itself |
 | `InserterPerformer`, `QSqlBuilder::TypedInserterPerformer` | `RowInserter`, `QSqlBuilder::TypedRowInserter`: the INSERT with at least one row, the state the first `values()` returns |
 | `query.update(t).set(...).where(std::move(clause))` and `deleteFrom(t).where(std::move(clause))`, which took a clause by rvalue reference alone | `where(clause)` takes a named clause on every builder, as `having()` and `join()` always did; `std::move` hands it over and leaves it empty |
+| `Query::setQueryLoggingEnabled(true)` | a logging rule: `QLoggingCategory::setFilterRules("qsqlbuilder.sql.debug=true")` or `QT_LOGGING_RULES` (see [Logging](#logging)) |
+| `std::move(clause)` into a builder, after which the clause still built its predicate | the move hands the clause over for real; the empty clause fails to build wherever it is used next |
 
 ### Compiling and binding
 
@@ -152,8 +181,8 @@ prepares and executes, and each statement returns its own result: a
 an `ExecutionResult` with the affected-row count from an UPDATE or a DELETE.
 A statement that ran and matched no row is a success with a count of zero; `-1`
 means the driver reports no count. `Query::lastError()` and `hasError()` keep
-the diagnostics of the connection's context. With logging enabled, generated
-CRUD logs the SQL template with placeholders.
+the diagnostics of the connection's context. With the `qsqlbuilder.sql` rule on,
+each statement logs its SQL template with the placeholders (see [Logging](#logging)).
 
 Construct a builder directly to inspect its SQL before registering a database:
 

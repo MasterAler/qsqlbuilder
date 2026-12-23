@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <memory>
 #include <optional>
 #include <QString>
@@ -111,9 +110,6 @@ struct QueryContext
 
     QSqlDatabase        m_DB;
     QSqlError           m_lastError;
-
-    // atomic: workers may log while the flag is reconfigured
-    static std::atomic<bool> LOG_QUERIES;
 
 private:
     QueryContext() = default;
