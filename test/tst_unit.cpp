@@ -836,6 +836,9 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
     static_assert(std::is_invocable_v<Executes, Rows>);
     static_assert(!std::is_invocable_v<Performs, Rows>);
     static_assert(!std::is_invocable_v<ValuesInPlace, Full, const char*, bool, int>);
+    // ...and the row state is not to be made by hand either: its only constructor is private,
+    // so a TypedRowInserter comes from values() alone, as a RowInserter does
+    static_assert(!std::is_constructible_v<Rows, RowInserter> && !std::is_default_constructible_v<Rows>);
 
     const Users u;
     const Roles r;
@@ -1819,9 +1822,12 @@ void sqlbuilder_unit_test::test_compile_validation()
     using QSqlBuilder::CompileError;
     QVERIFY(std::holds_alternative<CompileError>(Selector("sample", {}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {}).values({}).build()));
-    QVERIFY(std::holds_alternative<CompileError>(RowInserter(Inserter("sample", {"id"})).build()));
+    QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).values({2, 3}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).returning({}).build()));
+    // A RowInserter comes from values() alone: its constructor from an Inserter is Inserter's
+    // own, and there is no other way to one without a row
+    static_assert(!std::is_constructible_v<RowInserter, Inserter> && !std::is_default_constructible_v<RowInserter>);
     QVERIFY(std::holds_alternative<CompileError>(Updater(QSqlBuilder::TableRef("sample")).build()));
     QVERIFY(std::holds_alternative<CompileError>(Updater(QSqlBuilder::TableRef("sample")).set("a", 1).build()));
     QVERIFY_EXCEPTION_THROWN(Selector("sample", {"id"}).execute(), std::logic_error);
@@ -5661,8 +5667,6 @@ void sqlbuilder_unit_test::test_builders_move_noexcept()
     static_assert(movesCleanly<TypedInserter<int>> && movesCleanly<TypedRowInserter<int>>);
     static_assert(movesCleanly<TypedInserter<QString, bool, qlonglong>>
                   && movesCleanly<TypedRowInserter<QString, bool, qlonglong>>);
-    // ...and the constructor that hands an Inserter over to its row state
-    static_assert(std::is_nothrow_constructible_v<RowInserter, Inserter>);
 
     // The fluent calls take the builder as an rvalue and return it by value
     static_assert(std::is_same_v<std::invoke_result_t<Wheres, Selector, OP::Clause>, Selector>);

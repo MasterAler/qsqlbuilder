@@ -102,8 +102,10 @@ checked against them: arity and value rules select one of three overloads
 written once for both builder states, the refusals instantiating a tag that
 names the problem, `Counts<columns, values>` or
 `ValueMismatch<position, expected, actual>`. Nothing can be built or executed
-before a row is in, the two states wrapping `Inserter` and `RowInserter`
-rather than keeping a statement of their own: rows are appended through the
+before a row is in: the two states wrap `Inserter` and `RowInserter` rather than
+keeping a statement of their own, and the row state is reached through
+`values()` alone, the constructors from the state before being private (#27,
+stage 5 review): rows are appended through the
 existing `values(QVariantList)`, and the SQL, dialects, limits and execution
 stay non-template. Fields and returned columns are references validated like
 the UPDATE's, and the string-list `insert()` is untouched.

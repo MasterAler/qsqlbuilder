@@ -491,7 +491,9 @@ in one statement. Use `returning()` to request result columns.
 
 `insert()` returns an `Inserter`, which takes `values()` alone; the first row
 turns it into a `RowInserter`, where `values()`, `returning()`, `build()` and
-`execute()` are. Nothing can be built or run before that first row.
+`execute()` are. Nothing can be built or run before that first row, and a
+`RowInserter` cannot be made in any other way: its constructor from an
+`Inserter` is private.
 
 ```cpp
 using namespace QSqlBuilder;
@@ -558,7 +560,8 @@ auto result = query.insert(u, u.name, u.active, u.roleId)
   `Inserter`'s, composed rather than copied: the dialects, `RETURNING` and
   `OUTPUT INSERTED`, the limits and the execution are the ones described under
   [Insert](#insert), with the target and the fields quoted and the fields named
-  without qualifiers.
+  without qualifiers. `TypedRowInserter` is reached the same way: its only
+  constructor is private, so the first `values()` is the one way to it.
 - The build refuses, on every dialect, an aliased target, a field of another
   table reference (an alias spelled like the target included), a field named
   twice, by ASCII case on SQLite, and a returned column that is not the
