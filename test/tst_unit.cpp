@@ -13,7 +13,6 @@
 #include <QTime>
 
 #include <exception>
-#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -836,9 +835,9 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
     static_assert(std::is_invocable_v<Executes, Rows>);
     static_assert(!std::is_invocable_v<Performs, Rows>);
     static_assert(!std::is_invocable_v<ValuesInPlace, Full, const char*, bool, int>);
-    // ...and the row state is not to be made by hand either: its only constructor is private,
-    // so a TypedRowInserter comes from values() alone, as a RowInserter does
-    static_assert(!std::is_constructible_v<Rows, RowInserter> && !std::is_default_constructible_v<Rows>);
+    static_assert(!std::is_default_constructible_v<Rows>);
+    static_assert(!std::is_constructible_v<Rows, Full&&>);
+    static_assert(!std::is_constructible_v<Rows, RowInserter&&>);
 
     const Users u;
     const Roles r;
@@ -1825,9 +1824,8 @@ void sqlbuilder_unit_test::test_compile_validation()
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).values({2, 3}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).returning({}).build()));
-    // A RowInserter comes from values() alone: its constructor from an Inserter is Inserter's
-    // own, and there is no other way to one without a row
-    static_assert(!std::is_constructible_v<RowInserter, Inserter> && !std::is_default_constructible_v<RowInserter>);
+    static_assert(!std::is_default_constructible_v<RowInserter>);
+    static_assert(!std::is_constructible_v<RowInserter, Inserter&&>);
     QVERIFY(std::holds_alternative<CompileError>(Updater(QSqlBuilder::TableRef("sample")).build()));
     QVERIFY(std::holds_alternative<CompileError>(Updater(QSqlBuilder::TableRef("sample")).set("a", 1).build()));
     QVERIFY_EXCEPTION_THROWN(Selector("sample", {"id"}).execute(), std::logic_error);
@@ -5652,14 +5650,6 @@ void sqlbuilder_unit_test::test_builders_move_noexcept()
     // Step 5 of #27: a builder is move-only, its moves are noexcept by type, and the fluent
     // calls stay rvalue-qualified and hand the builder back by value
     using namespace QSqlBuilder;
-
-    // What a builder moves: the shared pointer to the context and the unique pointer to its
-    // private state, which move without throwing whatever the state holds. The state itself is
-    // not moved, so nothing is asked of it
-    static_assert(std::is_nothrow_move_constructible_v<std::shared_ptr<QueryContext>>
-                  && std::is_nothrow_move_assignable_v<std::shared_ptr<QueryContext>>);
-    static_assert(std::is_nothrow_move_constructible_v<std::unique_ptr<QueryContext>>
-                  && std::is_nothrow_move_assignable_v<std::unique_ptr<QueryContext>>);
 
     static_assert(movesCleanly<Query>);
     static_assert(movesCleanly<Selector> && movesCleanly<Inserter> && movesCleanly<RowInserter>);

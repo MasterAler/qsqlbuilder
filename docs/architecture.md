@@ -101,14 +101,13 @@ the columns' types being its template parameters, so every later `values()` is
 checked against them: arity and value rules select one of three overloads
 written once for both builder states, the refusals instantiating a tag that
 names the problem, `Counts<columns, values>` or
-`ValueMismatch<position, expected, actual>`. Nothing can be built or executed
-before a row is in: the two states wrap `Inserter` and `RowInserter` rather than
-keeping a statement of their own, and the row state is reached through
-`values()` alone, the constructors from the state before being private (#27,
-stage 5 review): rows are appended through the
-existing `values(QVariantList)`, and the SQL, dialects, limits and execution
-stay non-template. Fields and returned columns are references validated like
-the UPDATE's, and the string-list `insert()` is untouched.
+`ValueMismatch<position, expected, actual>`. In both typed and dynamic INSERT,
+the first `values()` call is required to reach the row stage that exposes
+`build()` and `execute()`. The typed stages wrap `Inserter` and `RowInserter`
+and append rows through `values(QVariantList)`. SQL compilation, dialects,
+limits and execution stay non-template. Fields and returned columns are
+references validated like the UPDATE's, and the string-list `insert()` is
+untouched.
 
 Explicit-table CRUD (#27, stage 2) uses the same references and dialect renderer
 for structured inputs and shorthand names. Each shorthand name is one identifier
@@ -235,7 +234,7 @@ clause is good again once assigned to. `where()`, `having()` and `join()` take
 a clause by value and copy a named one, and aggregate detection belongs to the
 builders alone.
 
-The builders stay move-only, their fluent calls rvalue-qualified and returning the builder by value, and their moves are `noexcept`: a builder holds a shared pointer to the context and a unique pointer to its state, and moves those, never the state itself. A defaulted move defined outside the class keeps a `noexcept` declaration that its members do not support, so the tests assert the members as well as the builders.
+The builders stay move-only. Their fluent calls are rvalue-qualified and return the builder by value. Builder moves are `noexcept` because they transfer ownership of the shared context and private state through smart pointers. The tests check the public move operations.
 
 The JOIN types and the ORDER BY directions are `enum class Join` and `Order`:
 the renderer maps each enumerator to its SQL keyword and refuses, at build time

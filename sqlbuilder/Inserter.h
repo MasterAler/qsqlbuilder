@@ -69,10 +69,8 @@ private:
 
 /*!
  * \brief The RowInserter class
- * is an INSERT with at least one row of values in it, the state Inserter::values()
- * returns, and the only way to one: its constructor from an Inserter is Inserter's own.
- * It takes more rows, returning(), build() and execute(); none of them exists
- * before a row is in.
+ * is the INSERT stage returned by the first Inserter::values() call.
+ * It takes more rows, returning(), build() and execute().
  */
 class RowInserter
 {
@@ -113,8 +111,6 @@ public:
 
 private:
     friend class Inserter;
-    // For Inserter::values() alone, which puts the first row in right after: nothing else
-    // makes a RowInserter
     RowInserter(Inserter&& inserter) noexcept;
     RowInserter returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;
     QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits) const;

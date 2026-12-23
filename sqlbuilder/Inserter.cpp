@@ -97,8 +97,7 @@ CompilationResult RowInserter::build(Dialect dialect) const
 
 CompilationResult RowInserter::compile(const DialectTraits& traits) const
 {
-    // The fields may be empty, as given; the rows cannot, a RowInserter coming from values()
-    // alone. The second half is that invariant, kept as a guard on the statement itself
+    // Keep the row invariant checked at the SQL compilation boundary.
     if (impl->fields.isEmpty() || impl->rows.isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("INSERT requires fields and at least one row of values")};
     if (traits.maxInsertRows && impl->rows.size() > traits.maxInsertRows)
