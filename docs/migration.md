@@ -29,7 +29,9 @@ using namespace QSqlBuilder;
 
 Query q(db);
 const auto result = q.select("users", {"id", "name"})
-    .where(OP::EQ("active", true)).limit(1).execute();
+    .where(OP::EQ("active", true))
+    .orderBy("id", Order::ASC)
+    .limit(1).execute();
 if (result) {
     for (const auto& row : result.rows)
         qDebug() << row.value("name");
