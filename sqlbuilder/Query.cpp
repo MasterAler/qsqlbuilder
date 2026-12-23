@@ -456,6 +456,16 @@ Inserter Query::insert(const QStringList& fields) const
     return Inserter(this, fields);
 }
 
+Inserter Query::insert(const QString& table, const QStringList& fields) const
+{
+    return Inserter(contextOf(this), QSqlBuilder::TableRef(table), fields);
+}
+
+Inserter Query::insert(QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields) const
+{
+    return Inserter(contextOf(this), std::move(table), std::move(fields));
+}
+
 Deleter Query::delete_(OP::Clause&& whereClause) const
 {
     return Deleter(this, std::forward<OP::Clause>(whereClause));

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <initializer_list>
 #include <memory>
+#include <type_traits>
+#include <utility>
 #include "CompiledQuery.h"
 #include "Dialect.h"
 #include "InsertResult.h"
@@ -13,7 +16,6 @@ namespace QSqlBuilderInternal { struct DialectTraits; }
 namespace QSqlBuilder
 {
 template <typename... Types> class TypedInserter;
-template <typename... Types> class TypedInserterPerformer;
 }
 
 /*!
@@ -24,9 +26,8 @@ template <typename... Types> class TypedInserterPerformer;
  * Two forms share the class:
  * - the legacy one, \c insert(fields) or \c Inserter(table, fields): a trusted SQL
  *   target string and field names rendered as given;
- * - the structured one behind the typed \c insert(table, columns...) of
- *   TypedInserter.h: a quoted table reference and column references, checked
- *   at build like UPDATE.
+ * - the structured one: a quoted table and columns, validated like UPDATE.
+ *   Both dynamic and typed INSERT use it.
  */
 class Inserter
 {
@@ -56,8 +57,9 @@ public:
     InserterPerformer values(const QVariantList& data) &&;
 
 private:
+    friend class Query;
     template <typename... Types> friend class QSqlBuilder::TypedInserter;
-    // The structured form for the typed insert(): a null context compiles offline
+    Inserter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, const QStringList& fields);
     Inserter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields);
 
     struct InserterPrivate;
@@ -98,6 +100,14 @@ public:
     InserterPerformer values(const QVariantList& data) &&;
 
     InserterPerformer returning(QStringList columns) &&;
+    InserterPerformer returning(std::initializer_list<QSqlBuilder::ColumnRef> columns) &&;
+
+    // Deduction keeps a braced list of QString arguments out of QList<ColumnRef>.
+    template <typename Column, std::enable_if_t<std::is_same_v<Column, QSqlBuilder::ColumnRef>, int> = 0>
+    InserterPerformer returning(QList<Column> columns) &&
+    {
+        return std::move(*this).returningColumns(std::move(columns));
+    }
     QSqlBuilder::CompilationResult build() const;
     QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
     QSqlBuilder::InsertResult execute() &&;
@@ -110,9 +120,7 @@ public:
     QList<int> perform() &&;
 
 private:
-    template <typename... Types> friend class QSqlBuilder::TypedInserterPerformer;
-    // returning() of the typed insert(): references of the target, checked at build like the fields
-    void returningColumns(QList<QSqlBuilder::ColumnRef> columns);
+    InserterPerformer returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;
     QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits,
                                           const std::optional<QString>& legacyReturning) const;
 

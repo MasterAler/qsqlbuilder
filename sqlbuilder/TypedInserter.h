@@ -39,16 +39,23 @@ template <typename Table, typename... Columns>
 inline constexpr bool typedInsert = sizeof...(Columns) >= 1
     && std::is_convertible_v<Table&&, QSqlBuilder::TableRef> && areTypedColumns<Columns...>;
 
-// The two refusals: a table reference with no column, whose arity is known there, and
-// anything that is neither that nor Column<T> members. The string-list form of insert()
-// is left to its own overload: a template's forwarding reference beats its const& even
-// where a conversion would do, and on Qt 5 a QList<QString> reaches QStringList by one.
+// The diagnostic overload must leave dynamic INSERT calls to their own overloads
+// even when their table or list argument needs an implicit conversion.
+template <typename Table, typename... Columns>
+inline constexpr bool dynamicInsert = false;
+template <typename Table, typename Fields>
+inline constexpr bool dynamicInsert<Table, Fields> =
+    (std::is_convertible_v<Table&&, QSqlBuilder::TableRef> &&
+     std::is_convertible_v<const Fields&, QList<QSqlBuilder::ColumnRef>>) ||
+    (std::is_convertible_v<Table&&, QString> && std::is_convertible_v<const Fields&, QStringList>);
+
 template <typename Table, typename... Columns>
 inline constexpr bool typedInsertWithoutColumns = sizeof...(Columns) == 0
     && std::is_convertible_v<Table&&, QSqlBuilder::TableRef>;
 template <typename Table, typename... Columns>
 inline constexpr bool notTypedInsert = !typedInsert<Table, Columns...>
     && !typedInsertWithoutColumns<Table, Columns...>
+    && !dynamicInsert<Table, Columns...>
     && !(sizeof...(Columns) == 0 && std::is_convertible_v<Table&&, QStringList>);
 
 // The diagnostics. Each is instantiated only where its refusal is written, so that the
@@ -177,8 +184,7 @@ public:
     // Checked at build like the fields
     TypedInserterPerformer returning(std::initializer_list<ColumnRef> columns) &&
     {
-        m_performer.returningColumns(QList<ColumnRef>(columns.begin(), columns.end()));
-        return std::move(*this);
+        return TypedInserterPerformer(std::move(m_performer).returning(columns));
     }
 
     QSqlBuilder::CompilationResult build() const { return m_performer.build(); }

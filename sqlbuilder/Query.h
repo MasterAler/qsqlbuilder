@@ -89,6 +89,8 @@ public:
      * \return          -- insert query generator
      */
     Inserter insert(const QStringList& fields) const;
+    Inserter insert(const QString& table, const QStringList& fields) const;
+    Inserter insert(QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields) const;
 
     // A typed INSERT into `table` of the declared columns, in the order given: values() then
     // takes one value per column, by the rules of the column's comparisons, and sqlNull.
@@ -105,7 +107,7 @@ public:
     {
         static_assert(QSqlBuilderInternal::AlwaysFalse<Table>::value,
                       "insert(table, columns...) names at least one column: insert(u, u.name). "
-                      "For plain names use insert({\"name\"})");
+                      "For plain names use insert(\"table\", {\"name\"})");
         return {};
     }
 
@@ -116,7 +118,7 @@ public:
     {
         static_assert(QSqlBuilderInternal::AlwaysFalse<Table, Columns...>::value,
                       "insert(table, columns...) takes a TableRef or a declared table and its Column<T> "
-                      "members (Column.h). For plain names use insert({\"name\"})");
+                      "members (Column.h). For dynamic columns use insert(table, {table[\"name\"]})");
         return {};
     }
 

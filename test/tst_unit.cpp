@@ -108,6 +108,7 @@ private slots:
     void test_everyday_predicates();
     void test_typed_writes();
     void test_typed_insert();
+    void test_dynamic_insert();
     void test_error_reporting();
     void test_column_getter();
 
@@ -3231,6 +3232,96 @@ void sqlbuilder_unit_test::test_typed_insert()
     });
     QCOMPARE(tx.status, TransactionStatus::RolledBack);
     QCOMPARE(table(), before);
+}
+
+void sqlbuilder_unit_test::test_dynamic_insert()
+{
+    using namespace QSqlBuilder;
+    using QSqlBuilderInternal::Rejected;
+
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, const char*, QStringList>, Inserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QString, QList<QString>>, Inserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users, QList<ColumnRef>>, Inserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users, Column<QString>, Column<qlonglong>>,
+                                 TypedInserter<QString, qlonglong>>);
+    static_assert(std::is_same_v<std::invoke_result_t<Values, TypedInserter<QString, qlonglong>, int, const char*>,
+                                 Rejected>);
+
+    SKIP_WITHOUT_SQLITE();
+    QVERIFY(exec(QStringLiteral("CREATE TABLE dynamic_users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")));
+    const Query query(fixtureDatabase());
+    const TableRef table("dynamic_users");
+    const QString name = QStringLiteral("dynamic_users");
+    const QStringList names{"name", "age"};
+    const QList<ColumnRef> columns{table["name"], table["age"]};
+    const QVariantList first{QStringLiteral("Alice"), 25};
+    const QVariantList second{QStringLiteral("Bob"), 30};
+
+    auto insert = query.insert(name, names).values(first).values(second);
+    const QVariantList bindings{first.at(0), first.at(1), second.at(0), second.at(1)};
+    compareStatement(insert.build(), QStringLiteral(
+        "INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?), (?, ?);"), bindings);
+    const auto plain = std::move(insert).execute();
+    QVERIFY2(plain, qPrintable(plain.error.text()));
+    QCOMPARE(plain.rowsAffected, 2);
+    QVERIFY(plain.rows.isEmpty());
+
+    const Users u;
+    static_assert(std::is_same_v<decltype(query.insert(u, {u.name, u.roleId})), Inserter>);
+    compareStatement(query.insert(u, {u.name, u.roleId}).values({17, "text"}).build(Dialect::PostgreSQL),
+                     QStringLiteral("INSERT INTO \"users\" (\"name\", \"role_id\") VALUES (?, ?);"),
+                     {17, QStringLiteral("text")});
+
+    const QList<ColumnRef> returnedColumns{table["id"], table["name"]};
+    const auto returned = [&] {
+        return query.insert(table, columns).values(first).values(second).returning(returnedColumns);
+    };
+    compareStatement(returned().build(Dialect::PostgreSQL), QStringLiteral(
+        "INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?), (?, ?) RETURNING \"id\", \"name\";"), bindings);
+    compareStatement(returned().build(Dialect::SQLite), QStringLiteral(
+        "INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?), (?, ?) RETURNING `id`, `name`;"), bindings);
+    compareStatement(returned().build(Dialect::SqlServer), QStringLiteral(
+        "INSERT INTO [dynamic_users] ([name], [age]) OUTPUT INSERTED.[id], INSERTED.[name] VALUES (?, ?), (?, ?);"),
+        bindings);
+    const QStringList returnedNames{"id"};
+    const QString returnedName = returnedNames.first();
+    compareStatement(query.insert("dynamic_users", {"name", "age"}).values(first)
+                         .returning(returnedNames).build(Dialect::PostgreSQL),
+                     QStringLiteral("INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?) RETURNING \"id\";"),
+                     first);
+    auto one = query.insert("dynamic_users", {"name", "age"}).values(first).returning({"id"});
+    static_assert(std::is_same_v<decltype(std::declval<InserterPerformer>().returning({returnedName})),
+                                 InserterPerformer>);
+    compareStatement(one.build(Dialect::PostgreSQL),
+                     QStringLiteral("INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?) RETURNING \"id\";"),
+                     first);
+
+    const auto rejects = [](const auto& builder) {
+        return std::holds_alternative<CompileError>(builder.build(Dialect::PostgreSQL));
+    };
+    QVERIFY(rejects(query.insert(table, {}).values({})));
+    QVERIFY(rejects(query.insert("dynamic_users", {}).values({})));
+    QVERIFY(rejects(query.insert({}).values({})));
+    QVERIFY(rejects(query.insert(table, columns).values(first).values({1})));
+    QVERIFY(rejects(query.insert(table.as("u"), columns).values(first)));
+    QVERIFY(rejects(query.insert(table, {table["name"], table["name"]}).values(first)));
+    QVERIFY(rejects(query.insert(table, {u.name, table["age"]}).values(first)));
+    QVERIFY(rejects(query.insert(table, columns).values(first).returning({})));
+    QVERIFY(rejects(query.insert(table, columns).values(first).returning({u.id})));
+    QVERIFY(rejects(query.insert(table, columns).values(first).returning({table["id"], table["id"]})));
+
+    if (m_returningSupported)
+    {
+        const auto single = std::move(one).execute();
+        QVERIFY2(single, qPrintable(single.error.text()));
+        QCOMPARE(single.rows.size(), 1);
+        const auto result = returned().execute();
+        QVERIFY2(result, qPrintable(result.error.text()));
+        QCOMPARE(result.rows.size(), 2);
+        QCOMPARE(result.rows.at(0).value("name").toString(), QStringLiteral("Alice"));
+        QCOMPARE(result.rows.at(1).value("name").toString(), QStringLiteral("Bob"));
+        QVERIFY(result.rows.at(0).value("id").toInt() > 0);
+    }
 }
 
 void sqlbuilder_unit_test::test_error_reporting()

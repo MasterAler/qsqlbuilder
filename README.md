@@ -360,6 +360,32 @@ target string and `QVariantMap` key order; it takes no `set()`. The standalone
 builders compile offline: `Updater(u).set(u.name, "Alice").allRows().build(Dialect::SqlServer)`
 is `UPDATE [users] SET [name] = ?;`, and `build()` alone is PostgreSQL.
 
+### Dynamic and typed INSERT
+
+For dynamic INSERT, pass a table and a list of column names or references.
+Each `values()` takes a `QVariantList`, so repeated calls insert multiple rows
+in one statement. Use `returning()` to request result columns.
+
+```cpp
+using namespace QSqlBuilder;
+
+Query query(db);
+auto result = query.insert("users", {"name", "role_id"})
+    .values({"Alice", 42}).values({"Bob", 17}).returning({"id"}).execute();
+
+const TableRef table("users");
+auto other = query.insert(table, {table["name"], table["role_id"]})
+    .values({"Eve", 19}).returning({table["id"]}).execute();
+```
+
+`insert(u, u.name, u.age)` is typed when `name` and `age` are declared
+`Column<T>` members. It checks row arity and types at compile time, and
+`sqlNull` takes its type from the column. `insert(u, {u.name, u.age})`
+selects the dynamic overload: the list holds `ColumnRef` values and loses the
+declared column types. Each row is a `QVariantList`. The builder checks arity
+at build time, the database checks value compatibility, and a typed NULL is
+passed as a typed `QVariant`.
+
 ### Typed INSERT
 
 A declared table names the fields of an INSERT, and their types check every row:

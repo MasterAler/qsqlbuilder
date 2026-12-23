@@ -23,7 +23,6 @@ struct Inserter::InserterPrivate
     std::optional<QList<ColumnRef>> returning;
 };
 
-// Legacy names as bare references: one component each, rendered as given
 namespace
 {
 QList<ColumnRef> bareReferences(const QStringList& names)
@@ -48,6 +47,10 @@ Inserter::Inserter(const QString& table, const QStringList& fields, const QStrin
 
 Inserter::Inserter(const QString& table, const QStringList& fields)
     : impl(new InserterPrivate{table, {}, bareReferences(fields), {}, {}, {}, {}})
+{ }
+
+Inserter::Inserter(std::shared_ptr<QueryContext> context, TableRef table, const QStringList& fields)
+    : Inserter(std::move(context), std::move(table), bareReferences(fields))
 { }
 
 Inserter::Inserter(std::shared_ptr<QueryContext> context, TableRef table, QList<ColumnRef> fields)
@@ -81,13 +84,18 @@ InserterPerformer InserterPerformer::values(const QVariantList& data) &&
 
 InserterPerformer InserterPerformer::returning(QStringList columns) &&
 {
-    impl->returning = bareReferences(columns);
+    return std::move(*this).returningColumns(bareReferences(columns));
+}
+
+InserterPerformer InserterPerformer::returningColumns(QList<ColumnRef> columns) &&
+{
+    impl->returning = std::move(columns);
     return std::move(*this);
 }
 
-void InserterPerformer::returningColumns(QList<ColumnRef> columns)
+InserterPerformer InserterPerformer::returning(std::initializer_list<ColumnRef> columns) &&
 {
-    impl->returning = std::move(columns);
+    return std::move(*this).returningColumns(QList<ColumnRef>(columns));
 }
 
 CompilationResult InserterPerformer::build() const
@@ -261,7 +269,7 @@ QList<int> InserterPerformer::perform() &&
     auto& context = QueryContext::forExecution(m_context.get());
     const auto traits = context.versionedDialectTraits();
     QString returning = impl->primaryKey;
-    if (!impl->returning && returning.isEmpty() && traits.insertResult != InsertResultSyntax::Unsupported)
+    if (!impl->target && !impl->returning && returning.isEmpty() && traits.insertResult != InsertResultSyntax::Unsupported)
     {
         if (!context.checkConnection())
             return {};
