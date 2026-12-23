@@ -1,48 +1,42 @@
 #pragma once
 
+#include <initializer_list>
 #include <memory>
+#include <type_traits>
+#include <utility>
 #include "CompiledQuery.h"
 #include "Dialect.h"
 #include "InsertResult.h"
 #include "SqlReferences.h"
 
-QT_FORWARD_DECLARE_CLASS(Query)
 QT_FORWARD_DECLARE_CLASS(InserterPerformer)
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
 namespace QSqlBuilder
 {
 template <typename... Types> class TypedInserter;
-template <typename... Types> class TypedInserterPerformer;
 }
 
 /*!
  * \brief The Inserter class
  * is a INSERT SQL query generator. Two classes are
- * used, so that performing a query without providing values is not possible.
+ * used, so that executing a query without providing values is not possible.
  *
- * Two forms share the class:
- * - the legacy one, \c insert(fields) or \c Inserter(table, fields): a trusted SQL
- *   target string and field names rendered as given;
- * - the structured one behind the typed \c insert(table, columns...) of
- *   TypedInserter.h: a quoted table reference and column references, checked
- *   at build like UPDATE.
+ * The target is a table reference and the fields column references, both
+ * rendered as identifiers. The shorthand gives names, one identifier each;
+ * insert(table, references) and the typed insert give the table's own references.
  */
 class Inserter
 {
     Q_DISABLE_COPY(Inserter)
 public:
     /*!
-     * \brief Inserter  -- constructor, obviously
-     * \param q         -- the Query class, that created it. It is only read here: the generator
-     *                     keeps a shared execution context, not the Query pointer, and stays
-     *                     valid after the Query is destroyed or moved from
-     * \param fields    -- list of column names in INSERT INTO tbl (...)
+     * \brief Inserter  -- the offline form, compiled with build(); build() takes a dialect,
+     *                     PostgreSQL by default
+     * \param table     -- the table to insert into: one identifier
+     * \param fields    -- column names, one identifier each
      */
-    Inserter(const Query* q, const QStringList& fields);
     Inserter(const QString& table, const QStringList& fields);
-    // returning: a trusted RETURNING expression, or a key column name for SQL Server's OUTPUT INSERTED.
-    Inserter(const QString& table, const QStringList& fields, const QString& returning);
     ~Inserter();
 
     Inserter(Inserter&&);
@@ -56,8 +50,9 @@ public:
     InserterPerformer values(const QVariantList& data) &&;
 
 private:
+    friend class Query;
     template <typename... Types> friend class QSqlBuilder::TypedInserter;
-    // The structured form for the typed insert(): a null context compiles offline
+    Inserter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, const QStringList& fields);
     Inserter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields);
 
     struct InserterPrivate;
@@ -98,23 +93,29 @@ public:
     InserterPerformer values(const QVariantList& data) &&;
 
     InserterPerformer returning(QStringList columns) &&;
+    InserterPerformer returning(std::initializer_list<QSqlBuilder::ColumnRef> columns) &&;
+
+    // Deduction keeps a braced list of QString arguments out of QList<ColumnRef>.
+    template <typename Column, std::enable_if_t<std::is_same_v<Column, QSqlBuilder::ColumnRef>, int> = 0>
+    InserterPerformer returning(QList<Column> columns) &&
+    {
+        return std::move(*this).returningColumns(std::move(columns));
+    }
     QSqlBuilder::CompilationResult build() const;
     QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
-    QSqlBuilder::InsertResult execute() &&;
 
     /*!
-     * \brief perform   -- executes the legacy integer-returning query
-     * \return          -- list of inserted records' ids  or empty list on failure,
-     * also check Query's hasError() if you want to ensure the result
+     * \brief execute   -- executes the generated query
+     * \return          -- the affected-row count or -1 where the driver reports none for a
+     *                     statement that returned columns, and the rows of an explicit
+     *                     returning(), each a map from the requested column name to its
+     *                     value; or the error. No key is asked for or discovered
      */
-    QList<int> perform() &&;
+    QSqlBuilder::InsertResult execute() &&;
 
 private:
-    template <typename... Types> friend class QSqlBuilder::TypedInserterPerformer;
-    // returning() of the typed insert(): references of the target, checked at build like the fields
-    void returningColumns(QList<QSqlBuilder::ColumnRef> columns);
-    QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits,
-                                          const std::optional<QString>& legacyReturning) const;
+    InserterPerformer returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;
+    QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits) const;
 
     std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<Inserter::InserterPrivate> impl;

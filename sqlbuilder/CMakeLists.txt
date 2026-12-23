@@ -4,7 +4,6 @@
 # a static library linked against Qt Core and Qt Sql.
 
 add_library(QSqlBuilder STATIC
-    Config.cpp
     Query.cpp
     DialectTraits.cpp
     SqlFragment.cpp
@@ -14,11 +13,12 @@ add_library(QSqlBuilder STATIC
     Inserter.cpp
     Deleter.cpp
     Updater.cpp
-    Config.h
     CompiledQuery.h
     Dialect.h
     DialectTraits.h
     ExecutionResult.h
+    InsertResult.h
+    SelectResult.h
     TransactionResult.h
     Query.h
     QueryContext.h

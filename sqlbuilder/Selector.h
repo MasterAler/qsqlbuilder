@@ -4,7 +4,7 @@
 #include <QVariant>
 
 #include "Where.h"
-QT_FORWARD_DECLARE_CLASS(Query)
+#include "SelectResult.h"
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
 
@@ -70,13 +70,12 @@ class Selector
     Q_DISABLE_COPY(Selector)
 public:
     /*!
-     * \brief Selector  -- constructor of the generator, don't use it manually
-     * \param q         -- the Query class, that created it. It is only read here: the generator
-     *                     keeps a shared execution context, not the Query pointer, and stays
-     *                     valid after the Query is destroyed or moved from
-     * \param fields    --list of column names in SELECT ... FROM
+     * \brief Selector  -- the offline shorthand: compiled with build(), PostgreSQL by default,
+     *                     or with build(dialect)
+     * \param table     -- the table to read, one identifier
+     * \param fields    -- column names, one identifier each; for every column of the table
+     *                     select it with a TableRef and RawSql("*")
      */
-    explicit Selector(const Query* q, const QStringList& fields);
     Selector(const QString& table, const QStringList& fields);
     Selector(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     ~Selector();
@@ -112,27 +111,29 @@ public:
 
     /*!
      * \brief orderBy       -- "ORDER BY ..." part; each call appends its term, in call order,
-     *                         with its own direction, and both overloads mix
-     * \param field         -- trusted sort expression, without bind markers; a blank one fails compilation
+     *                         with its own direction, and all overloads mix
      * \param selectOrder   -- ASC/DESC order type
      * \return              -- this generator as rvalue to be reused
+     * A column reference, a declared column included, is quoted like a projection, qualified
+     * with the table or its alias when the name is bare and nothing is joined; a name is one
+     * identifier, the same as the reference of it; an expression is trusted SQL without bind
+     * markers, RawSql("LOWER(name)"), and a blank one fails compilation.
      */
-    Selector orderBy(const QString& field, Order::OrderType selectOrder) &&;
-    // A column reference, a declared column included: quoted and qualified like a projection,
-    // with the table or its alias when the name is bare and nothing is joined.
     Selector orderBy(const QSqlBuilder::ColumnRef& column, Order::OrderType selectOrder) &&;
+    Selector orderBy(const QString& name, Order::OrderType selectOrder) &&;
+    Selector orderBy(const QSqlBuilder::RawSql& expression, Order::OrderType selectOrder) &&;
     // An aggregate, for a grouped SELECT: its column rendered as the projection's.
     Selector orderBy(const QSqlBuilder::Aggregate& aggregate, Order::OrderType selectOrder) &&;
 
     /*!
      * \brief groupBy   -- "GROUP BY ..." part; each call appends its term, in call order,
-     *                     and both overloads mix
-     * \param field     -- trusted column name or expression; a blank one fails compilation
+     *                     and all overloads mix
      * \return          -- this generator as rvalue to be reused
+     * The terms are those of orderBy(): a reference, a name or a trusted expression.
      */
-    Selector groupBy(const QString& field) &&;
-    // A column reference, a declared column included: quoted and qualified like a projection.
     Selector groupBy(const QSqlBuilder::ColumnRef& column) &&;
+    Selector groupBy(const QString& name) &&;
+    Selector groupBy(const QSqlBuilder::RawSql& expression) &&;
 
     /*!
      * \brief distinct   -- "SELECT DISTINCT"; a second call changes nothing
@@ -142,12 +143,12 @@ public:
 
     /*!
      * \brief having        -- "HAVING ..." part
-     * \param havingClause  -- trusted SQL predicate, without bind markers
+     * \param clause        -- the same predicates as where(), and the aggregate ones beside
+     *                       them, COUNT() >= 5; a WHERE or an ON predicate refuses an aggregate
+     *                       at build time. For a predicate of your own, with no bind marker,
+     *                       OP::Clause::trustedSql()
      * \return              -- this generator as rvalue to be reused
      */
-    Selector having(const QString& havingClause) &&;
-    // The same predicates as where(), and the aggregate ones beside them, COUNT() >= 5; a
-    // WHERE or an ON predicate refuses an aggregate at build time.
     Selector having(OP::Clause clause) &&;
 
     /*!
@@ -162,14 +163,18 @@ public:
     QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
 
     /*!
-     * \brief perform   -- executes the query, returning the data
-     * \return          -- list of QVariantMaps with keys similar to columns & aliases provided earlier
+     * \brief execute   -- executes the query on the connection of the Query it was created from
+     * \return          -- the rows, each a map from result column name to value, or the error
+     *                     that stopped the statement; a SELECT is a collection of rows whatever
+     *                     its LIMIT, and one that matches nothing succeeds with none
+     * \throws std::logic_error for a builder that has no Query: it can only be compiled
      */
-    QVariantList perform() &&;
+    QSqlBuilder::SelectResult execute() &&;
 
 private:
     friend class Query;
-    Selector(const Query* q, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
+    Selector(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
+    Selector(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
     QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,
                                          const QSqlBuilderInternal::DialectTraits& traits) const;

@@ -42,29 +42,11 @@ struct PreparedResult
  * Generators hold a shared_ptr to the context instead of a Query pointer,
  * so a stored builder never dangles after its Query is destroyed or moved from.
  * Internal helper: not part of the public API.
- *
- * Ownership of the connection is fixed at creation:
- * - owned():    a private connection opened from Config, closed and removed
- *               when the last reference to the context goes away;
- * - borrowed(): the caller's connection, which is never opened, closed or
- *               removed here.
- * Like a QSqlDatabase connection, a context is used from one thread only, the
- * one that created it. A context owning a connection must also be destroyed
- * there (the connection is closed and removed by its destructor); a borrowed
- * one is inert and may be destroyed in any thread.
  */
 struct QueryContext
 {
-    ~QueryContext();
-
     QueryContext(const QueryContext&) = delete;
     QueryContext& operator=(const QueryContext&) = delete;
-
-    /*!
-     * \brief owned     -- opens a private connection from Config
-     * \throws std::runtime_error if the connection was not opened
-     */
-    static std::shared_ptr<QueryContext> owned();
 
     /*!
      * \brief borrowed  -- uses the caller's open connection without taking ownership.
@@ -83,7 +65,7 @@ struct QueryContext
     QSqlBuilderInternal::DialectTraits versionedDialectTraits() const;
 
     /*!
-     * \brief transactionActive -- whether this thread runs a Query::withTransaction()
+     * \brief transactionActive -- whether this thread runs a Query::transact()
      * on the context's connection right now
      */
     bool transactionActive() const;
@@ -98,33 +80,27 @@ struct QueryContext
     QSqlError transactionFailure() const;
 
     /*!
-     * \brief performSQL -- executes raw SQL on the connection and records the error.
+     * \brief executeSql -- executes raw SQL on the connection and records the error.
      * A connection that is invalid, closed or bound to another thread fails here
      * before any driver is touched and returns a query detached from every
      * connection (a later exec() on it is refused): a QSqlQuery built from an
      * invalid handle silently falls back to Qt's default connection, and exec()
      * on a closed one fails without setting lastError().
      */
-    QSqlQuery performSQL(const QString& sql);
+    QSqlQuery executeSql(const QString& sql);
 
     /*!
-     * \brief performSQL -- the same, prepared: the SQL goes to prepare() as it
+     * \brief executeSql -- the same, prepared: the SQL goes to prepare() as it
      * is, placeholders included, and every QVariant is bound in order, as the
      * compiled statements are. A failed prepare() or exec() is recorded like
      * any other failure, and the returned query is not active.
      */
-    QSqlQuery performSQL(const QString& sql, const QVariantList& bindings);
+    QSqlQuery executeSql(const QString& sql, const QVariantList& bindings);
 
     enum class ResultColumns { Ordered, UniqueNames };
+
     QSqlBuilderInternal::PreparedResult performCompiled(
         const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered);
-
-    /*!
-     * \brief tableColumnNames -- list of columns of an arbitrary table, empty
-     * if the table does not exist or the connection cannot be used
-     */
-    QStringList tableColumnNames(const QString& tableName) const;
-    QString primaryKeyName(const QString& tableName) const;
 
     /*!
      * \brief connectionError -- invalid QSqlError if the connection can be used
@@ -154,8 +130,6 @@ private:
     // transaction running on the connection, if any
     QSqlError recordFailure(const QSqlError& error);
 
-    // non-empty only for a connection this context created and owns
-    QString             m_ownedConnectionName;
     QSqlBuilder::Dialect m_dialect;
     bool m_canProbeSQLite = false;
     mutable QVersionNumber m_sqliteVersion;
@@ -167,7 +141,7 @@ private:
  * that fails on its connection in its thread is reported to it, whichever
  * QueryContext ran it, so that the transaction decides on the first failure
  * and never on the last error a context happens to hold. Created by
- * Query::withTransaction() once BEGIN succeeded, destroyed when it ends.
+ * Query::transact() once BEGIN succeeded, destroyed when it ends.
  * Internal helper: not part of the public API.
  */
 struct TransactionScope

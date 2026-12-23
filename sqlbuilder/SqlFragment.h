@@ -25,8 +25,6 @@ private:
     QString m_error;
 };
 
-QStringList parseSimpleName(const QString& name);
-
 // Renders references exactly as supplied: the database resolves bare names.
 struct ReferenceRenderer
 {
@@ -35,15 +33,20 @@ struct ReferenceRenderer
     static SqlFragment expression(const QSqlBuilder::ColumnRef& column, IdentifierQuotes quotes);
     static SqlFragment expression(const QSqlBuilder::RawSql& raw);
     static SqlFragment expression(const QVariant& value);
-    // A column outside a projection, in GROUP BY and ORDER BY: qualified like a bare
-    // projection when the SELECT has one source.
+    // A reference its source qualifies, or one spelled out in parts, takes quotes. A bare one
+    // that nothing qualifies, next to a JOIN, takes strictQuotes: SQLite reads a
+    // double-quoted name that resolves to nothing as a string literal, and a misspelled
+    // column would be a constant. A predicate, all of it strict, passes one quote for both.
+    // A column in a projection, in GROUP BY and ORDER BY: qualified with the table or its
+    // alias when the SELECT has one source.
     static SqlFragment column(const QSqlBuilder::ColumnRef& column, const QStringList& sourceQualifier,
-                              IdentifierQuotes quotes);
+                              IdentifierQuotes quotes, IdentifierQuotes strictQuotes);
     // An aggregate function and its column, the column as column() renders it.
     static SqlFragment aggregate(const QSqlBuilder::Aggregate& aggregate, const QStringList& sourceQualifier,
-                                 IdentifierQuotes quotes);
+                                 IdentifierQuotes quotes, IdentifierQuotes strictQuotes);
+    // A projection as the two above render it, with its alias, a name defined here, in quotes.
     static SqlFragment projection(const QSqlBuilder::Projection& projection, const QStringList& sourceQualifier,
-                                  IdentifierQuotes quotes);
+                                  IdentifierQuotes quotes, IdentifierQuotes strictQuotes);
     static QString outputName(const QSqlBuilder::Projection& projection);
     static QStringList qualifier(const QSqlBuilder::TableRef& table);
 

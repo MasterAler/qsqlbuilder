@@ -34,7 +34,7 @@ struct Clause::Node
                 if constexpr (std::is_same_v<Subject, ColumnRef>)
                     return ReferenceRenderer::expression(what, quotes);
                 else
-                    return ReferenceRenderer::aggregate(what, {}, quotes);
+                    return ReferenceRenderer::aggregate(what, {}, quotes, quotes);
             }, subject);
             sql.append(SqlFragment::trustedSyntax(op));
             std::visit([&](const auto& rhs) {
@@ -109,7 +109,8 @@ struct PredicateBuilder
         return Clause(std::make_shared<Clause::Node>(Clause::Node{std::move(predicate)}));
     }
 
-    static ColumnRef legacyColumn(const QString& name)
+    // A plain name, or a dotted path of identifiers: each component is quoted on its own
+    static ColumnRef column(const QString& name)
     {
         return ColumnRef::qualified(name.split(QLatin1Char('.')));
     }
@@ -117,11 +118,6 @@ struct PredicateBuilder
 
 Clause::Clause(std::shared_ptr<const Node> node)
     : m_node(std::move(node))
-{ }
-
-Clause::Clause(const QString& field, const QString& op, const QString& value)
-    : Clause(PredicateBuilder::predicate({PredicateBuilder::legacyColumn(field),
-                                          QStringLiteral(" %1 ").arg(op), RawSql(value)}))
 { }
 
 Clause Clause::trustedSql(const QString& sql)
@@ -166,7 +162,7 @@ CompilationResult Clause::build() const
 
 Clause EQ(const QString& fieldName, const QVariant& value)
 {
-    return EQ(PredicateBuilder::legacyColumn(fieldName), value);
+    return EQ(PredicateBuilder::column(fieldName), value);
 }
 
 Clause EQ(const ColumnRef& column, const QVariant& value)
@@ -176,7 +172,7 @@ Clause EQ(const ColumnRef& column, const QVariant& value)
 
 Clause NEQ(const QString& fieldName, const QVariant& value)
 {
-    return NEQ(PredicateBuilder::legacyColumn(fieldName), value);
+    return NEQ(PredicateBuilder::column(fieldName), value);
 }
 
 Clause NEQ(const ColumnRef& column, const QVariant& value)
@@ -186,7 +182,7 @@ Clause NEQ(const ColumnRef& column, const QVariant& value)
 
 Clause LT(const QString& fieldName, const QVariant& value)
 {
-    return LT(PredicateBuilder::legacyColumn(fieldName), value);
+    return LT(PredicateBuilder::column(fieldName), value);
 }
 
 Clause LT(const ColumnRef& column, const QVariant& value)
@@ -196,7 +192,7 @@ Clause LT(const ColumnRef& column, const QVariant& value)
 
 Clause GT(const QString& fieldName, const QVariant& value)
 {
-    return GT(PredicateBuilder::legacyColumn(fieldName), value);
+    return GT(PredicateBuilder::column(fieldName), value);
 }
 
 Clause GT(const ColumnRef& column, const QVariant& value)
@@ -206,7 +202,7 @@ Clause GT(const ColumnRef& column, const QVariant& value)
 
 Clause LE(const QString& fieldName, const QVariant& value)
 {
-    return LE(PredicateBuilder::legacyColumn(fieldName), value);
+    return LE(PredicateBuilder::column(fieldName), value);
 }
 
 Clause LE(const ColumnRef& column, const QVariant& value)
@@ -216,7 +212,7 @@ Clause LE(const ColumnRef& column, const QVariant& value)
 
 Clause GE(const QString& fieldName, const QVariant& value)
 {
-    return GE(PredicateBuilder::legacyColumn(fieldName), value);
+    return GE(PredicateBuilder::column(fieldName), value);
 }
 
 Clause GE(const ColumnRef& column, const QVariant& value)
@@ -226,7 +222,7 @@ Clause GE(const ColumnRef& column, const QVariant& value)
 
 Clause IN(const QString& fieldName, const QVariantList& values)
 {
-    return IN(PredicateBuilder::legacyColumn(fieldName), values);
+    return IN(PredicateBuilder::column(fieldName), values);
 }
 
 Clause IN(const ColumnRef& column, const QVariantList& values)
@@ -248,7 +244,7 @@ Clause NOT_IN(const ColumnRef& column, const QVariantList& values)
 
 Clause IS_NULL(const QString& fieldName)
 {
-    return IS_NULL(PredicateBuilder::legacyColumn(fieldName));
+    return IS_NULL(PredicateBuilder::column(fieldName));
 }
 
 Clause IS_NULL(const ColumnRef& column)
@@ -268,7 +264,7 @@ Clause IS_NOT_NULL(const ColumnRef& column)
 
 Clause LIKE(const QString& fieldName, const QVariant& pattern)
 {
-    return LIKE(PredicateBuilder::legacyColumn(fieldName), pattern);
+    return LIKE(PredicateBuilder::column(fieldName), pattern);
 }
 
 Clause LIKE(const ColumnRef& column, const QVariant& pattern)
@@ -278,7 +274,7 @@ Clause LIKE(const ColumnRef& column, const QVariant& pattern)
 
 Clause BETWEEN(const QString& fieldName, const QVariant& low, const QVariant& high)
 {
-    return BETWEEN(PredicateBuilder::legacyColumn(fieldName), low, high);
+    return BETWEEN(PredicateBuilder::column(fieldName), low, high);
 }
 
 Clause BETWEEN(const ColumnRef& column, const QVariant& low, const QVariant& high)

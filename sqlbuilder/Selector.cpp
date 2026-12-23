@@ -1,5 +1,4 @@
 #include "Selector.h"
-#include "Query.h"
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -22,9 +21,9 @@ struct Selector::SelectorPrivate
         std::optional<OP::Clause> on;
     };
 
-    // What GROUP BY and ORDER BY take for a term: a trusted expression, a column reference or
-    // an aggregate. A sort keeps its direction; groupBy() has no overload for an aggregate.
-    using Term = std::variant<QString, ColumnRef, Aggregate>;
+    // What GROUP BY and ORDER BY take for a term: a column reference, a trusted expression
+    // or an aggregate. A sort keeps its direction; groupBy() has no overload for an aggregate.
+    using Term = std::variant<RawSql, ColumnRef, Aggregate>;
     struct SortTerm
     {
         Term term;
@@ -33,7 +32,6 @@ struct Selector::SelectorPrivate
 
     TableRef table;
     QList<Projection> fields;
-    QString legacyName;
     std::optional<OP::Clause> where;
     QList<SortTerm> sorts;    // in call order; none until orderBy() is called
     QList<Term> groups;
@@ -42,47 +40,35 @@ struct Selector::SelectorPrivate
     int limit = 0;
     std::optional<int> offset;
     QList<JoinPart> joins;
+    bool selectAll = false;
 
-    static std::unique_ptr<SelectorPrivate> fromLegacy(const QString& table, const QStringList& fields)
+    // Names as the shorthand takes them: each one identifier
+    static std::unique_ptr<SelectorPrivate> fromNames(const QString& table, const QStringList& fields)
     {
         QList<Projection> projection;
         for (const QString& field : fields)
-        {
-            if (field == QLatin1String("*"))
-                projection.append(RawSql(field));
-            else
-                projection.append(ColumnRef::qualified(parseSimpleName(field)));
-        }
-
-        auto parts = parseSimpleName(table);
-        const QString legacyName = parts.isEmpty() ? QString() : table;
-        return std::unique_ptr<SelectorPrivate>(
-            new SelectorPrivate{TableRef::qualified(std::move(parts)), std::move(projection), legacyName});
-    }
-
-    // An omitted projection is the only thing a table's metadata supplies.
-    bool needsMetadata() const
-    {
-        return !legacyName.isEmpty() && fields.isEmpty();
+            projection.append(ColumnRef(field));
+        return std::unique_ptr<SelectorPrivate>(new SelectorPrivate{TableRef(table), std::move(projection)});
     }
 };
 
-Selector::Selector(const Query* q, const QStringList& fields)
-    : m_context(Query::contextOf(q)), impl(SelectorPrivate::fromLegacy(q->m_tableName, fields))
-{ }
-
 Selector::Selector(const QString& table, const QStringList& fields)
-    : impl(SelectorPrivate::fromLegacy(table, fields))
+    : impl(SelectorPrivate::fromNames(table, fields))
 { }
 
 Selector::Selector(TableRef table, QList<Projection> fields)
     : impl(new SelectorPrivate{std::move(table), std::move(fields)})
 { }
 
-Selector::Selector(const Query* q, TableRef table, QList<Projection> fields)
-    : Selector(std::move(table), std::move(fields))
+Selector::Selector(std::shared_ptr<QueryContext> context, TableRef table, QList<Projection> fields)
+    : m_context(std::move(context))
+    , impl(new SelectorPrivate{std::move(table), std::move(fields)})
+{ }
+
+Selector::Selector(std::shared_ptr<QueryContext> context, TableRef table)
+    : Selector(std::move(context), std::move(table), {})
 {
-    m_context = Query::contextOf(q);
+    impl->selectAll = true;
 }
 
 Selector::~Selector() = default;
@@ -113,9 +99,14 @@ Selector Selector::limit(int count) &&
     return std::move(*this);
 }
 
-Selector Selector::orderBy(const QString& field, Order::OrderType selectOrder) &&
+Selector Selector::orderBy(const QString& name, Order::OrderType selectOrder) &&
 {
-    impl->sorts.append({QString(field), selectOrder});
+    return std::move(*this).orderBy(ColumnRef(name), selectOrder);
+}
+
+Selector Selector::orderBy(const RawSql& expression, Order::OrderType selectOrder) &&
+{
+    impl->sorts.append({RawSql(expression), selectOrder});
     return std::move(*this);
 }
 
@@ -131,9 +122,14 @@ Selector Selector::orderBy(const Aggregate& aggregate, Order::OrderType selectOr
     return std::move(*this);
 }
 
-Selector Selector::groupBy(const QString& field) &&
+Selector Selector::groupBy(const QString& name) &&
 {
-    impl->groups.append(QString(field));
+    return std::move(*this).groupBy(ColumnRef(name));
+}
+
+Selector Selector::groupBy(const RawSql& expression) &&
+{
+    impl->groups.append(RawSql(expression));
     return std::move(*this);
 }
 
@@ -147,11 +143,6 @@ Selector Selector::distinct() &&
 {
     impl->distinct = true;
     return std::move(*this);
-}
-
-Selector Selector::having(const QString& havingClause) &&
-{
-    return std::move(*this).having(OP::Clause::trustedSql(havingClause));
 }
 
 Selector Selector::having(OP::Clause clause) &&
@@ -183,33 +174,35 @@ QSqlBuilder::CompilationResult Selector::build(Dialect dialect) const
 
 QSqlBuilder::CompilationResult Selector::build(const DialectTraits& traits) const
 {
-    auto fields = impl->fields;
-    if (m_context && impl->needsMetadata())
-    {
-        const auto error = m_context->connectionError();
-        if (error.isValid())
-            return QSqlBuilder::CompileError{error.databaseText()};
+    if (impl->fields.isEmpty() && !impl->selectAll)
+        return QSqlBuilder::CompileError{QStringLiteral(
+            "SELECT requires a projection: name the columns, or every column with selectAll()")};
 
-        // Discovered in the base table, so qualified with it whatever is joined
-        const auto baseQualifier = ReferenceRenderer::qualifier(impl->table);
-        for (const QString& name : m_context->tableColumnNames(impl->legacyName))
-        {
-            QStringList parts = baseQualifier;
-            parts.append(name);
-            fields.append(ColumnRef::qualified(std::move(parts)));
-        }
-    }
-
-    if (fields.isEmpty())
-        return QSqlBuilder::CompileError{QStringLiteral("SELECT requires an explicit or discoverable projection")};
-
-    return compile(fields, traits);
+    return compile(impl->fields, traits);
 }
 
 QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields, const DialectTraits& traits) const
 {
     auto sql = SqlFragment::trustedSyntax(impl->distinct ? QStringLiteral("SELECT DISTINCT ")
                                                          : QStringLiteral("SELECT "));
+    if (impl->selectAll)
+    {
+        // SQLite accepts only one identifier before .*, even for a qualified FROM.
+        const auto qualifier = ReferenceRenderer::qualifier(impl->table);
+        if (qualifier.isEmpty())
+            return CompileError{QStringLiteral("SELECT requires a source table")};
+        const QString& name = qualifier.constLast();
+        for (const auto& join : impl->joins)
+        {
+            const auto joinedQualifier = ReferenceRenderer::qualifier(join.table);
+            if (!joinedQualifier.isEmpty() && sameIdentifier(name, joinedQualifier.constLast(), traits.identifierCase))
+                return CompileError{QStringLiteral(
+                    "Ambiguous selectAll() qualifier: %1; use unique table aliases").arg(name)};
+        }
+        sql.append(ReferenceRenderer::identifier({name}, traits.quotes))
+            .append(SqlFragment::trustedSyntax(QStringLiteral(".*")));
+    }
+
     // SQLite can interpret an unresolved bare quoted name as a string literal.
     const auto sourceQualifier = impl->joins.isEmpty() ? ReferenceRenderer::qualifier(impl->table) : QStringList{};
     QSet<QString> outputNames;
@@ -224,7 +217,7 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         }
         if (field != fields.cbegin())
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
-        sql.append(ReferenceRenderer::projection(*field, sourceQualifier, traits.quotes));
+        sql.append(ReferenceRenderer::projection(*field, sourceQualifier, traits.quotes, traits.strictQuotes));
     }
     sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FROM ")))
         .append(ReferenceRenderer::table(impl->table, traits.quotes));
@@ -260,20 +253,16 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
 
     // A term of GROUP BY or ORDER BY: a trusted expression as it is, a reference or an aggregate
     // as a projection renders it, with the table or its alias when the name is bare and nothing
-    // is joined. GROUP BY takes the first two alone. A blank expression is no column and no sort
-    // order on any dialect, wherever it stands among the terms, and is refused before anything
-    // reaches the driver.
+    // is joined, and strictly quoted when nothing qualifies it. GROUP BY takes the first two
+    // alone. A blank name or expression is no column and no sort order on any dialect, wherever
+    // it stands among the terms: the renderer refuses it before anything reaches the driver.
     using Term = SelectorPrivate::Term;
     const auto term = [&](const Term& part) {
-        if (const auto* text = std::get_if<QString>(&part))
-            return SqlFragment::trustedSyntax(*text);
         if (const auto* aggregate = std::get_if<Aggregate>(&part))
-            return ReferenceRenderer::aggregate(*aggregate, sourceQualifier, traits.quotes);
-        return ReferenceRenderer::column(std::get<ColumnRef>(part), sourceQualifier, traits.quotes);
-    };
-    const auto blank = [](const Term& part) {
-        const auto* text = std::get_if<QString>(&part);
-        return text && text->trimmed().isEmpty();
+            return ReferenceRenderer::aggregate(*aggregate, sourceQualifier, traits.quotes, traits.strictQuotes);
+        if (const auto* column = std::get_if<ColumnRef>(&part))
+            return ReferenceRenderer::column(*column, sourceQualifier, traits.quotes, traits.strictQuotes);
+        return ReferenceRenderer::expression(std::get<RawSql>(part));
     };
     const auto joined = [&](const QString& keyword, const auto& parts, const auto& render) {
         auto clause = SqlFragment::trustedSyntax(keyword);
@@ -286,8 +275,6 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         return clause;
     };
 
-    if (std::any_of(impl->groups.cbegin(), impl->groups.cend(), blank))
-        return CompileError{QStringLiteral("groupBy() requires a column or expression")};
     if (!impl->groups.isEmpty())
         sql.append(joined(QStringLiteral(" GROUP BY "), impl->groups, term));
 
@@ -298,9 +285,6 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         return term(sort.term)
             .append(SqlFragment::trustedSyntax(QLatin1Char(' ') + QVariant::fromValue(sort.order).toString()));
     };
-    if (std::any_of(impl->sorts.cbegin(), impl->sorts.cend(),
-                    [&](const SelectorPrivate::SortTerm& sort) { return blank(sort.term); }))
-        return CompileError{QStringLiteral("orderBy() requires a sort expression")};
     if (!impl->sorts.isEmpty())
         sql.append(joined(QStringLiteral(" ORDER BY "), impl->sorts, sortTerm));
 
@@ -338,21 +322,20 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
     return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }
 
-QVariantList Selector::perform() &&
+QSqlBuilder::SelectResult Selector::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    if (impl->needsMetadata() && !context.checkConnection())
-        return {};
 
     const auto executed = context.performCompiled(build(), QueryContext::ResultColumns::UniqueNames);
-    QVariantList result;
-    result.reserve(executed.rows.size());
+
+    QSqlBuilder::SelectResult result{executed.status, executed.error, {}};
+    result.rows.reserve(executed.rows.size());
     for (const auto& row : executed.rows)
     {
         QVariantMap fields;
         for (int i = 0; i < executed.columns.size(); ++i)
             fields[executed.columns.at(i)] = row.at(i);
-        result.append(fields);
+        result.rows.append(std::move(fields));
     }
     return result;
 }

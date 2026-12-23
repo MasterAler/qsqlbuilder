@@ -1,6 +1,5 @@
 #include "Query.h"
 
-#include "Config.h"
 #include "QueryContext.h"
 #include "Selector.h"
 #include "Inserter.h"
@@ -13,9 +12,7 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QSqlDriver>
-#include <QSqlIndex>
 #include <QThread>
-#include <QUuid>
 
 #include <QDebug>
 
@@ -79,41 +76,6 @@ TransactionScope::TransactionScope(const QSqlDatabase& db)
 TransactionScope::~TransactionScope()
 {
     transactions.remove(m_connectionName);
-}
-
-QueryContext::~QueryContext()
-{
-    // Only the connection this context created is touched here; a borrowed one
-    // is left exactly as its owner keeps it.
-    if (m_ownedConnectionName.isEmpty())
-        return;
-
-    m_DB.close();
-    m_DB = QSqlDatabase();
-    QSqlDatabase::removeDatabase(m_ownedConnectionName);
-}
-
-std::shared_ptr<QueryContext> QueryContext::owned()
-{
-    std::shared_ptr<QueryContext> context(new QueryContext);
-
-    context->m_ownedConnectionName = QUuid::createUuid().toString();
-    context->m_DB = QSqlDatabase::addDatabase(Config::DRIVER, context->m_ownedConnectionName);
-    context->m_DB.setDatabaseName(Config::DBNAME);
-    context->m_DB.setHostName(Config::HOSTNAME);
-    context->m_DB.setUserName(Config::USERNAME);
-    context->m_DB.setPassword(Config::PASSWORD);
-    // Config::PORT == 0 means "driver default", for which the drivers expect -1
-    context->m_DB.setPort(Config::PORT > 0 ? Config::PORT : -1);
-
-    // On failure the shared_ptr already destroys the context, which removes
-    // the registered connection before the exception leaves.
-    if (!context->m_DB.open())
-        throw std::runtime_error(QStringLiteral("Database was not opened: %1")
-                                     .arg(context->m_DB.lastError().text()).toStdString());
-
-    context->resolveDialect(std::nullopt);
-    return context;
 }
 
 std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db,
@@ -270,7 +232,7 @@ bool QueryContext::refuseStatement()
     return true;
 }
 
-QSqlQuery QueryContext::performSQL(const QString& sql)
+QSqlQuery QueryContext::executeSql(const QString& sql)
 {
     if (refuseStatement())
         return detachedQuery();
@@ -287,7 +249,7 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
     return sqlQuery;
 }
 
-QSqlQuery QueryContext::performSQL(const QString& sql, const QVariantList& bindings)
+QSqlQuery QueryContext::executeSql(const QString& sql, const QVariantList& bindings)
 {
     if (refuseStatement())
         return detachedQuery();
@@ -385,39 +347,14 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
     return result;
 }
 
-QStringList QueryContext::tableColumnNames(const QString& tableName) const
-{
-    QStringList result;
-
-    if (!connectionProblem().isNull() || transactionFailure().isValid())
-        return result;
-
-    const QSqlRecord columns = m_DB.record(tableName);
-    for(int i = 0; i < columns.count(); ++i)
-        result << columns.fieldName(i);
-
-    return result;
-}
-
-QString QueryContext::primaryKeyName(const QString& tableName) const
-{
-    if (!connectionProblem().isNull() || transactionFailure().isValid())
-        return {};
-    return m_DB.primaryIndex(tableName).fieldName(0);
-}
-
 /**********************************************************************************/
 
-Query::Query(const QSqlDatabase& db, const QString& tableName, const QString& pkey)
-    : impl(QueryContext::borrowed(db)), m_tableName(tableName), m_primaryKey(pkey)
+Query::Query(const QSqlDatabase& db)
+    : impl(QueryContext::borrowed(db))
 { }
 
-Query::Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect, const QString& tableName, const QString& pkey)
-    : impl(QueryContext::borrowed(db, dialect)), m_tableName(tableName), m_primaryKey(pkey)
-{ }
-
-Query::Query(const QString& tableName, const QString& pkey)
-    : impl(QueryContext::owned()), m_tableName(tableName), m_primaryKey(pkey)
+Query::Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect)
+    : impl(QueryContext::borrowed(db, dialect))
 { }
 
 Query::~Query() = default;
@@ -440,14 +377,14 @@ void Query::setQueryLoggingEnabled(bool enabled)
     QueryContext::LOG_QUERIES.store(enabled, std::memory_order_relaxed);
 }
 
-QSqlQuery Query::performSQL(const QString& sql) const &
+QSqlQuery Query::executeSql(const QString& sql) const &
 {
-    return contextOf(this)->performSQL(sql);
+    return contextOf(this)->executeSql(sql);
 }
 
-QSqlQuery Query::performSQL(const QString& sql, const QVariantList& bindings) const &
+QSqlQuery Query::executeSql(const QString& sql, const QVariantList& bindings) const &
 {
-    return contextOf(this)->performSQL(sql, bindings);
+    return contextOf(this)->executeSql(sql, bindings);
 }
 
 QSqlError Query::lastError() const
@@ -460,54 +397,61 @@ bool Query::hasError() const
     return contextOf(this)->m_lastError.isValid();
 }
 
-QString Query::tableName() const
+Selector Query::select(const QString& table, const QStringList& fields) const
 {
-    contextOf(this);
-    return m_tableName;
-}
-
-QString Query::primaryKeyName() const
-{
-    const auto context = contextOf(this);
-    return m_primaryKey.isEmpty() ? context->primaryKeyName(m_tableName) : m_primaryKey;
-}
-
-QStringList Query::columnNames() const
-{
-    return tableColumnNames(m_tableName);
-}
-
-QStringList Query::tableColumnNames(const QString& tableName) const
-{
-    return contextOf(this)->tableColumnNames(tableName);
-}
-
-Selector Query::select(const QStringList& fields) const
-{
-    return Selector(this, fields);
+    QList<QSqlBuilder::Projection> projection;
+    projection.reserve(fields.size());
+    for (const QString& name : fields)
+        projection.append(QSqlBuilder::ColumnRef(name));
+    return select(QSqlBuilder::TableRef(table), std::move(projection));
 }
 
 Selector Query::select(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields) const
 {
-    return Selector(this, std::move(table), std::move(fields));
+    return Selector(contextOf(this), std::move(table), std::move(fields));
 }
 
-Inserter Query::insert(const QStringList& fields) const
+Selector Query::selectAll(const QString& table) const
 {
-    return Inserter(this, fields);
+    return selectAll(QSqlBuilder::TableRef(table));
 }
 
-Deleter Query::delete_(OP::Clause&& whereClause) const
+Selector Query::selectAll(QSqlBuilder::TableRef table) const
 {
-    return Deleter(this, std::forward<OP::Clause>(whereClause));
+    return Selector(contextOf(this), std::move(table));
 }
 
-Updater Query::update(const QVariantMap& updateValues) const
+Inserter Query::insert(const QString& table, const QStringList& fields) const
 {
-    return Updater(this, updateValues);
+    return Inserter(contextOf(this), QSqlBuilder::TableRef(table), fields);
 }
 
-QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& operations)
+Inserter Query::insert(QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields) const
+{
+    return Inserter(contextOf(this), std::move(table), std::move(fields));
+}
+
+Deleter Query::deleteFrom(const QString& table) const
+{
+    return deleteFrom(QSqlBuilder::TableRef(table));
+}
+
+Deleter Query::deleteFrom(QSqlBuilder::TableRef table) const
+{
+    return Deleter(contextOf(this), std::move(table));
+}
+
+Updater Query::update(const QString& table) const
+{
+    return Updater(contextOf(this), QSqlBuilder::TableRef(table));
+}
+
+Updater Query::update(QSqlBuilder::TableRef table) const
+{
+    return Updater(contextOf(this), std::move(table));
+}
+
+QSqlBuilder::TransactionResult Query::transact(std::function<void()> operations)
 {
     using QSqlBuilder::TransactionResult;
     using Status = QSqlBuilder::TransactionStatus;
@@ -545,7 +489,7 @@ QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& op
     std::exception_ptr thrown;
     try
     {
-        std::move(operations)();
+        operations();
     }
     catch (...)
     {
@@ -593,9 +537,4 @@ QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& op
     const QSqlError rollbackError = finish(false);
     context->m_lastError = commitError;
     return TransactionResult{Status::CommitFailed, commitError, rollbackError};
-}
-
-bool Query::transact(std::function<void()>&& operations)
-{
-    return withTransaction(std::move(operations)).committed();
 }

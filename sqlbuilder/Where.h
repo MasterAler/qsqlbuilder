@@ -18,9 +18,6 @@ namespace OP
 class Clause
 {
 public:
-    [[deprecated("Use OP helpers for data or Clause::trustedSql() for trusted syntax")]]
-    Clause(const QString& field, const QString& op, const QString& value);
-
     Clause(const Clause&) = default;
     Clause& operator=(const Clause&) = default;
 

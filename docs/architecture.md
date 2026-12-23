@@ -6,7 +6,7 @@ This is a forward-looking design note, not documentation of implemented features
 
 Keep the fluent builder, small CRUD classes, Qt types, move-only builder stages where useful, and boolean predicate composition with OP::EQ/IN, &&, || and !. Avoid ORM models, reflection, tracking/persistence state and schema migration frameworks.
 
-The current core borrows or owns its connection (#4), prepares statements
+The current core borrows the caller's open connection (#4, #27), prepares statements
 with typed bindings (#5), uses that path for CRUD (#6) and decides
 transactions on the first failed operation on the connection (#7). JOINs take
 table references and predicates, and the database resolves the names (#8–#10).
@@ -25,22 +25,23 @@ struct CompiledQuery {
 
 In #5, internal fragments compose SQL and ordered bindings without a connection. After resolving operand roles, the caller appends trusted SQL syntax and explicit value fragments in SQL order, for example UPDATE SET before WHERE. A value fragment emits one positional marker and retains the original QVariant, including typed SQL NULL. Compilation rejects an empty statement. The driver validates SQL syntax and schema. Dialect choices are explicit inputs to the caller's rendering code.
 
-Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `performSQL()` or a caller-managed `QSqlQuery`, as appropriate.
+Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `executeSql()` or a caller-managed `QSqlQuery`, as appropriate.
 
-Raw SQL with values (decided in #37): `Query::performSQL(sql, bindings)` takes the prepared path of the compiled statements for a statement the caller wrote. The SQL goes to `prepare()` as it is, positional placeholders included; each `QVariant` is bound in order with `addBindValue()`, and the live `QSqlQuery` comes back for iteration. Nothing is parsed, escaped or substituted, so the caller keeps to one statement and to `?` markers, and a NULL arrives typed as the caller made it.
+Raw SQL with values (decided in #37, named `executeSql()` since #27): `Query::executeSql(sql, bindings)` takes the prepared path of the compiled statements for a statement the caller wrote. The SQL goes to `prepare()` as it is, positional placeholders included; each `QVariant` is bound in order with `addBindValue()`, and the live `QSqlQuery` comes back for iteration. Nothing is parsed, escaped or substituted, so the caller keeps to one statement and to `?` markers, and a NULL arrives typed as the caller made it.
 
 #6 exposes `QSqlBuilder::CompilationResult` from `build()`: a
 `CompiledQuery` with SQL and bindings or a `CompileError`. Standalone
-builders take the table and explicit statement inputs. Connected builders
-resolve the legacy implicit projection and the returning key on demand, then
-call the same renderer.
+builders take the table and explicit statement inputs. A connected builder names
+its table like a standalone one and calls the same renderer; nothing is
+looked up for it.
 
-Connection lifetime (decided in #4): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
+Connection lifetime (#4, updated in #27): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `executeSql()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
 
-Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `performSQL()` cursors, bound values included, retain the existing connection lifetime contract, and a failed `prepare()` or `exec()` there is recorded and handed to a running transaction like any operation failure. Optional prepared SQL logging prints only the SQL template.
+Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `executeSql()` cursors, bound values included, retain the existing connection lifetime contract, and a failed `prepare()` or `exec()` there is recorded and handed to a running transaction like any operation failure. Optional prepared SQL logging prints only the SQL template.
 
-Transactions (#7): `Query::withTransaction()` runs a callback between BEGIN and
-COMMIT or ROLLBACK on the connection of the Query it was called on, and returns a
+Transactions (#7, one entry point since #27): `Query::transact()` runs a
+callback, named or temporary and taken by value, between BEGIN and COMMIT or
+ROLLBACK on the connection of the Query it was called on, and returns a
 `TransactionResult` with the status (Committed, RolledBack, BeginFailed,
 CommitFailed, RollbackFailed), the first failure and a failed ROLLBACK. While the
 callback runs, a transaction scope registered for the connection in its thread
@@ -57,16 +58,26 @@ rethrown after the rollback. The registry is thread-local and keyed by
 connection name: nothing is shared between connections or threads. Limits: a
 caller-driven `QSqlQuery`, a transaction begun outside the library and
 operations attempted from another thread (which fail with a connection error)
-are not tracked; the legacy `bool transact()` is kept as a wrapper that reports
-only whether the transaction committed.
+are not tracked. The result converts to `bool` explicitly, and `committed()`
+says whether the transaction committed.
 
 Write safety (#7): an UPDATE without `where()` fails compilation unless
-`allRows()` allows it; DELETE always requires an explicit clause. UPDATE and
-DELETE return the affected-row count or the error from `execute()`; `perform()`
-keeps its "affected rows > 0" meaning. INSERT returns its own status, count and
-any requested columns through the same prepared execution path.
+`allRows()` allows it; DELETE always requires an explicit clause.
 
-Typed writes (#33): `update(table)` and `delete_(table)` take a `TableRef`, a
+Results (#27, stage 3): `execute()` is the only way to run a statement, and
+each statement returns its own result. SELECT gives a `SelectResult` with
+`status`, `error` and `rows`, a `QList<QVariantMap>` keyed by result name: a
+collection whatever the LIMIT, empty when nothing matched, and an error when
+the statement failed, so the two are told apart. INSERT gives an
+`InsertResult`: the driver's count and the rows an explicit `returning()`
+asked for; no key is requested or discovered (`generatedId` and the automatic
+integer key list are gone). UPDATE and DELETE give an `ExecutionResult` with
+the affected-row count, zero included: zero is a write that ran and matched
+nothing and is a success, -1 a count the driver does not report. A result
+converts to no scalar and to no container, and is not iterated directly: the
+rows are a member. `lastError()` and `hasError()` stay as diagnostics.
+
+Typed writes (#33): `update(table)` and `deleteFrom(table)` take a `TableRef`, a
 declared struct included by its conversion, and compile offline. `set(column,
 value)` keeps assignments in call order and binds SET before WHERE. A
 `Column<T>` applies the #11 value rules at compile time, then converts to `T`
@@ -95,9 +106,18 @@ existing `values(QVariantList)`, and the SQL, dialects, limits and execution
 stay non-template. Fields and returned columns are references validated like
 the UPDATE's, and the string-list `insert()` is untouched.
 
+Explicit-table CRUD (#27, stage 2) uses the same references and dialect renderer
+for structured inputs and shorthand names. Each shorthand name is one identifier
+component. Dynamic INSERT accepts a column list and `QVariantList` rows, checks
+arity when built, and shares the SQL renderer and explicit returned columns
+with variadic typed INSERT. A braced list of declared columns becomes a list of
+`ColumnRef` and therefore uses the dynamic value path. `selectAll(table)` renders
+the base table's name or alias before `.*`, keeping schema qualification in FROM
+and projecting only that source even when other tables are joined.
+
 ## 3. Identifiers, values and trusted expressions
 
-Identifiers cannot be bound as SQL parameters. Model references structurally; qualify and quote each component using database-appropriate rules. Legacy plain names and qualified strings can be supported with a documented parser/validation strategy. Distinguish:
+Identifiers cannot be bound as SQL parameters. Model references structurally; qualify and quote each component using database-appropriate rules. Decided in #27: a plain string is one identifier, quoted whole and never taken for SQL, and a qualification is spelled with references. Distinguish:
 - identifier reference (a column/table/alias, not arbitrary SQL),
 - bound value,
 - `sqlNull`, a NULL typed by the declared column it is assigned to (#33),
@@ -114,7 +134,7 @@ auto rows = Query(db)
     .select(u, {u["id"], u["name"], r["title"]})
     .join(r, u["role_id"] == r["id"])
     .where((u["active"] == true) && OP::IS_NULL(u["deleted_at"]))
-    .perform();
+    .execute();
 ```
 
 In #8, `TableRef`, `ColumnRef` and `Projection` own their names, qualifiers
@@ -132,12 +152,15 @@ ON in call order, then WHERE and HAVING, using the same predicate renderer.
 references in ON, WHERE and HAVING: a bare name shared by two sources is its
 error, never a guess. See the README for migration examples.
 
-#46 keeps each ORDER BY and GROUP BY term as a trusted string or a reference
-and renders one clause of each in call order, repeated calls accumulating
-where `where()` and `having()` replace; a reference renders as a projection
-does, qualified with the table or its alias when bare and single-source, and
-binds nothing. A blank string term is refused, SQL Server pagination still
-needs a sort term, and `distinct()` is idempotent.
+#46 keeps each ORDER BY and GROUP BY term and renders one clause of each
+in call order, repeated calls accumulating where `where()` and `having()`
+replace. Since #27 a term is a reference, a name or a trusted `RawSql`
+expression: a reference, or a name as the reference of it, renders as a
+projection does, qualified with the table or its alias when bare and
+single-source, and binds nothing. A string is no longer SQL, and `having()`
+takes a clause, `OP::Clause::trustedSql()` for a trusted one. A blank term is
+refused, SQL Server pagination still needs a sort term, and `distinct()` is
+idempotent.
 
 The basic aggregates (#47) are one non-templated `Aggregate` value, made
 by the factories `COUNT()`, `COUNT(column)`, `COUNT_DISTINCT`, `SUM`,
@@ -155,15 +178,18 @@ types stay with the database.
 The [ADR on #10](https://github.com/MasterAler/qsqlbuilder/issues/10#issuecomment-7893747251)
 records the decision: native resolution is the only mode. The builder
 qualifies a reference only when there is nothing to guess:
-`table["column"]`, a bare projection in a single-source SELECT, and a
-projection discovered from the base table when `select()` omits it. The
-column-pair `join()` overload and its `QSqlDatabase::record()` lookups are
-gone; there is no PreferBaseTable, Strict, schema cache or automatic
-disambiguation. The database reports ambiguous or unknown references.
+`table["column"]`, a bare projection in a single-source SELECT, and a bare
+name given to `orderBy()` or `groupBy()`. The column-pair `join()` overload,
+its `QSqlDatabase::record()` lookups and the projections discovered from the
+base table are gone; there is no PreferBaseTable, Strict, schema cache or
+automatic disambiguation. The database reports ambiguous or unknown references.
 SQLite can treat an unresolved double-quoted name as a string literal.
 Single-source projections avoid that fallback through qualification.
 Generated predicates and explicit INSERT result columns use SQLite's
-backtick quoting to require identifier resolution.
+backtick quoting to require identifier resolution, and so does a bare
+reference next to a JOIN (the review of #27): a projection, an aggregate
+argument, a GROUP BY or ORDER BY term, where a misspelled name would else
+group, sort or count by a constant.
 
 ## 5. Declared columns (decided in #11)
 
@@ -209,17 +235,14 @@ JOIN. The context probes and caches the SQLite version when it first builds
 a statement that needs either capability. Offline compilation defaults to
 PostgreSQL and can take an explicit dialect.
 
-An ordinary INSERT succeeds without requesting or discovering a key. The
-explicit result preserves Qt's types in a map keyed by the requested column
-names. Legacy INSERT `perform()` alone discovers the key for a connected Query
-and converts the first result column to `int`.
+An INSERT asks for no key unless `returning()` names one. The explicit
+result preserves Qt's types in a map keyed by the requested column names.
 
 SQL Server (decided in #13) is SQL Server 2012 or later: pagination is
 `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`, refused without an
 explicit `orderBy()`; `TOP` is not generated, a blank sort input is no order
-on any dialect, and a negative offset is refused there. Returned columns and
-the legacy key are `OUTPUT INSERTED.<column>` before `VALUES`, so the legacy
-key is a column name there, not an expression. The compiler refuses what the
+on any dialect, and a negative offset is refused there. Returned columns are
+`OUTPUT INSERTED.<column>` before `VALUES`. The compiler refuses what the
 server would reject: more than 1000 rows in one VALUES list, and more than
 2093 bound values in one statement, a conservative budget for a prepared
 statement measured on the tested QODBC configurations against the server's
