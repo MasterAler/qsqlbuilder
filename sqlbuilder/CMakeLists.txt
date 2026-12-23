@@ -44,9 +44,8 @@ target_link_libraries(QSqlBuilder PUBLIC
 
 target_compile_features(QSqlBuilder PUBLIC cxx_std_17)
 
-# Selector.h declares Q_GADGET/Q_ENUM classes; AUTOMOC runs moc on them.
-set_target_properties(QSqlBuilder PROPERTIES
-    AUTOMOC ON)
+# Nothing in the library needs moc: no Q_OBJECT, Q_GADGET or Q_ENUM. The test executables
+# run AUTOMOC on their own classes.
 
 # Compile-time behavior flag, kept private to the library build.
 target_compile_definitions(QSqlBuilder PRIVATE QT_USE_QSTRINGBUILDER)

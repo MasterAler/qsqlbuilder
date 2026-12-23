@@ -68,7 +68,7 @@ private slots:
     void test_compile_join_validation();
     void test_compile_crud();
     void test_compile_validation();
-    void test_join_order_enum_rendering();
+    void test_join_and_order_enums();
 
     // builder flows on a disposable SQLite database
     void test_insert_returns_requested_columns();
@@ -1643,9 +1643,9 @@ void sqlbuilder_unit_test::test_compile_typed_writes()
 void sqlbuilder_unit_test::test_compile_joins()
 {
     using namespace QSqlBuilder;
-    using StructuredJoin = Selector (Selector::*)(TableRef, OP::Clause, Join::JoinType) &&;
+    using StructuredJoin = Selector (Selector::*)(TableRef, OP::Clause, Join) &&;
     static_assert(!std::is_invocable_v<decltype(static_cast<StructuredJoin>(&Selector::join)),
-                                      Selector&, TableRef, OP::Clause, Join::JoinType>);
+                                      Selector&, TableRef, OP::Clause, Join>);
     static_assert(!std::is_invocable_v<decltype(&Selector::crossJoin), Selector&, TableRef>);
 
     const auto users = TableRef::qualified({"app", "users"}).as("u");
@@ -1753,15 +1753,87 @@ void sqlbuilder_unit_test::test_compile_validation()
     QVERIFY_EXCEPTION_THROWN(Deleter(QSqlBuilder::TableRef("sample")).where(OP::EQ("a", 1)).execute(), std::logic_error);
 }
 
-void sqlbuilder_unit_test::test_join_order_enum_rendering()
+void sqlbuilder_unit_test::test_join_and_order_enums()
 {
-    // Selector relies on Q_ENUM metatype rendering to spell JOIN/ORDER BY keywords
-    QCOMPARE(QVariant::fromValue(Join::INNER).toString(), QStringLiteral("INNER"));
-    QCOMPARE(QVariant::fromValue(Join::LEFT).toString(), QStringLiteral("LEFT"));
-    QCOMPARE(QVariant::fromValue(Join::RIGHT).toString(), QStringLiteral("RIGHT"));
-    QCOMPARE(QVariant::fromValue(Join::CROSS).toString(), QStringLiteral("CROSS"));
-    QCOMPARE(QVariant::fromValue(Order::ASC).toString(), QStringLiteral("ASC"));
-    QCOMPARE(QVariant::fromValue(Order::DESC).toString(), QStringLiteral("DESC"));
+    // Step 5 of #27: Join and Order are enum classes, and each enumerator is spelled as its
+    // own SQL keyword in the renderer, no longer by a metatype; a value that is none of them
+    // fails to build instead of rendering as nothing
+    using namespace QSqlBuilder;
+    using Status = ExecutionResult::Status;
+
+    static_assert(std::is_enum_v<Join> && !std::is_convertible_v<Join, int> && !std::is_class_v<Join>);
+    static_assert(std::is_enum_v<Order> && !std::is_convertible_v<Order, int> && !std::is_class_v<Order>);
+    static_assert(!std::is_convertible_v<decltype(Join::LEFT), int> && !std::is_convertible_v<decltype(Order::DESC), int>);
+    static_assert(std::is_invocable_v<RvalueSorts, Selector, QString, Order>);
+
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+
+    // Each JOIN type is its keyword, with the same spelling as before the enum class
+    const auto users = TableRef("users").as("u");
+    const auto roles = TableRef("roles").as("r");
+    const auto on = users["role_id"] == roles["id"];
+    const auto joined = [&](Join type) { return Selector(users, {users["id"]}).join(roles, on, type); };
+    const auto prefix = QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" ");
+    const auto suffix = QStringLiteral(" JOIN \"roles\" AS \"r\" ON \"u\".\"role_id\" = \"r\".\"id\";");
+    compareStatement(joined(Join::INNER).build(), prefix + QStringLiteral("INNER") + suffix, {});
+    compareStatement(joined(Join::LEFT).build(), prefix + QStringLiteral("LEFT") + suffix, {});
+    compareStatement(joined(Join::RIGHT).build(), prefix + QStringLiteral("RIGHT") + suffix, {});
+    compareStatement(Selector(users, {users["id"]}).crossJoin(roles).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" CROSS JOIN \"roles\" AS \"r\";"), {});
+    // join() defaults to INNER
+    compareStatement(Selector(users, {users["id"]}).join(roles, on).build(), prefix + QStringLiteral("INNER") + suffix, {});
+
+    // Each direction is its keyword, through the four overloads of orderBy()
+    const auto sorted = [&](Order order) {
+        return Selector(users, {users["id"]})
+            .orderBy(users["name"], order)
+            .orderBy(QStringLiteral("id"), order)
+            .orderBy(RawSql("LOWER(name)"), order)
+            .orderBy(COUNT(), order)
+            .build();
+    };
+    const auto orderPrefix = QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" ORDER BY \"u\".\"name\" %1, \"u\".\"id\" %1, LOWER(name) %1, COUNT(*) %1;");
+    compareStatement(sorted(Order::ASC), orderPrefix.arg(QStringLiteral("ASC")), {});
+    compareStatement(sorted(Order::DESC), orderPrefix.arg(QStringLiteral("DESC")), {});
+
+    // A value that is none of the enumerators fails to build on every dialect
+    for (const Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+    {
+        for (const Join type : {static_cast<Join>(7), static_cast<Join>(-1), static_cast<Join>(4)})
+            QVERIFY2(refusal(joined(type).build(dialect), QStringLiteral("Unsupported JOIN type")),
+                     "a JOIN type that is none of the enumerators compiled");
+        for (const Order order : {static_cast<Order>(7), static_cast<Order>(-1), static_cast<Order>(2)})
+            QVERIFY2(refusal(Selector(users, {users["id"]}).orderBy(QStringLiteral("id"), order).build(dialect),
+                             QStringLiteral("Unsupported ORDER BY direction")),
+                     "an ORDER BY direction that is neither ASC nor DESC compiled");
+    }
+    // ...with nothing built either when the invalid term is one among valid ones
+    QVERIFY2(refusal(Selector(users, {users["id"]}).orderBy(QStringLiteral("id"), Order::ASC)
+                      .orderBy(QStringLiteral("name"), static_cast<Order>(7)).build(),
+                     QStringLiteral("Unsupported ORDER BY direction")),
+             "an invalid direction after a valid one compiled");
+
+    // On a connection the refusal is a compile error and nothing reaches the driver
+    SKIP_WITHOUT_SQLITE();
+    Query query(fixtureDatabase());
+    const auto invalidJoin = query.select(TARGET_TABLE, {QStringLiteral("_id")})
+                                 .join(TableRef(SECOND_TABLE), OP::Clause::trustedSql(QStringLiteral("1 = 1")),
+                                       static_cast<Join>(7))
+                                 .execute();
+    QCOMPARE(invalidJoin.status, Status::CompileError);
+    QVERIFY(invalidJoin.rows.isEmpty());
+    QVERIFY2(invalidJoin.error.databaseText().contains(QStringLiteral("Unsupported JOIN type")),
+             qPrintable(invalidJoin.error.text()));
+    const auto invalidOrder = query.select(TARGET_TABLE, {QStringLiteral("_id")})
+                                  .orderBy(QStringLiteral("_id"), static_cast<Order>(7))
+                                  .execute();
+    QCOMPARE(invalidOrder.status, Status::CompileError);
+    QVERIFY(invalidOrder.rows.isEmpty());
+    QVERIFY2(invalidOrder.error.databaseText().contains(QStringLiteral("Unsupported ORDER BY direction")),
+             qPrintable(invalidOrder.error.text()));
 }
 
 /***************************************************************************************/
@@ -2852,7 +2924,7 @@ void sqlbuilder_unit_test::test_string_terms_are_identifiers()
     // Step 4 of #27: a string given to orderBy() or groupBy() is the name of a column, one
     // identifier quoted whole; an expression goes in as RawSql, and having() takes a clause alone
     using namespace QSqlBuilder;
-    using SortOrder = Order::OrderType;
+    using SortOrder = Order;
     static_assert(std::is_invocable_v<RvalueSorts, Selector, QString, SortOrder>);
     static_assert(std::is_invocable_v<RvalueSorts, Selector, ColumnRef, SortOrder>);
     static_assert(std::is_invocable_v<RvalueSorts, Selector, RawSql, SortOrder>);
@@ -5170,7 +5242,7 @@ void sqlbuilder_unit_test::test_clause_moves()
     static_assert(std::is_same_v<decltype(&Selector::where), Selector (Selector::*)(OP::Clause) &&>);
     static_assert(std::is_same_v<decltype(&Selector::having), Selector (Selector::*)(OP::Clause) &&>);
     static_assert(std::is_same_v<decltype(&Selector::join),
-                                 Selector (Selector::*)(TableRef, OP::Clause, Join::JoinType) &&>);
+                                 Selector (Selector::*)(TableRef, OP::Clause, Join) &&>);
     static_assert(std::is_same_v<decltype(&Deleter::where), Deleter (Deleter::*)(OP::Clause) &&>);
     static_assert(std::is_same_v<decltype(&Updater::where), Updater (Updater::*)(OP::Clause) &&>);
     static_assert(std::is_invocable_v<Wheres, Selector, OP::Clause&>);

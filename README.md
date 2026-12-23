@@ -131,6 +131,14 @@ What replaced each part:
 A string that names a column is one identifier everywhere now: `orderBy("u.id")`
 sorts by a column called `u.id`. Qualify it as `users["id"]`.
 
+### Step 5: the fluent API and diagnostics
+
+The fifth step of the API work changed these:
+
+| Before | Now |
+| --- | --- |
+| `Join` and `Order`, classes holding a `Q_ENUM`: `Join::JoinType`, `Order::OrderType`; `QVariant(Join::LEFT).toString()` was `"LEFT"` | `enum class Join`, `enum class Order`; the enumerators are spelled as before, `Join::LEFT` and `Order::DESC`. No metatype spells them any more: `QVariant(Join::LEFT).toString()` is not the keyword, and on Qt 5 it does not compile without `Q_DECLARE_METATYPE`. The library maps each enumerator to its SQL keyword itself |
+
 ### Compiling and binding
 
 `build()` returns a `QSqlBuilder::CompilationResult`, containing either a
@@ -775,6 +783,11 @@ distinct output names with `.as()` when they share a column name.
 `crossJoin(table)` adds a Cartesian product without an ON clause. Passing
 `Join::CROSS` to `join()` fails at build time: use `crossJoin(TableRef(...))`
 for a Cartesian product, or INNER JOIN to keep a condition.
+
+`Join` and `Order` are `enum class`es whose enumerators keep their spelling,
+`Join::LEFT` and `Order::DESC`. The library maps each to its SQL keyword; a
+value that is none of them, cast from an integer, fails at build time on
+every dialect instead of reaching the database.
 
 Like `where()`, `join()` and `crossJoin()` consume the builder.
 To extend a named builder, move it and keep the result:

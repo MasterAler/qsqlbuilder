@@ -231,6 +231,11 @@ clause is good again once assigned to. `where()`, `having()` and `join()` take
 a clause by value and copy a named one, and aggregate detection belongs to the
 builders alone.
 
+The JOIN types and the ORDER BY directions are `enum class Join` and `Order`:
+the renderer maps each enumerator to its SQL keyword and refuses, at build time
+on every dialect, a value that is none of them. With no `Q_ENUM` left, the
+library needs no AUTOMOC.
+
 ## 6. Target SQL dialects
 
 Prioritize PostgreSQL and SQLite during core refactoring. Microsoft SQL Server through QODBC is a required target for the supported release; account for OUTPUT INSERTED vs RETURNING, TOP/OFFSET FETCH, driver-appropriate identifiers, type/binary bindings and parameter limits. MySQL is not a release requirement.

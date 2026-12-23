@@ -2,7 +2,6 @@
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
-#include <QMetaEnum>
 #include <QSet>
 
 #include <algorithm>
@@ -12,12 +11,41 @@
 using namespace QSqlBuilder;
 using namespace QSqlBuilderInternal;
 
+namespace
+{
+
+// The SQL keyword of each enumerator, or null for a value that is none of them: an enumerator
+// cast from another number fails to build, it is never spelled into the statement
+const char* joinKeyword(Join type)
+{
+    switch (type)
+    {
+    case Join::INNER: return "INNER";
+    case Join::LEFT:  return "LEFT";
+    case Join::RIGHT: return "RIGHT";
+    case Join::CROSS: return "CROSS";
+    }
+    return nullptr;
+}
+
+const char* orderKeyword(Order order)
+{
+    switch (order)
+    {
+    case Order::ASC:  return "ASC";
+    case Order::DESC: return "DESC";
+    }
+    return nullptr;
+}
+
+}
+
 struct Selector::SelectorPrivate
 {
     struct JoinPart
     {
         TableRef table;
-        Join::JoinType type;
+        Join type;
         std::optional<OP::Clause> on;
     };
 
@@ -27,7 +55,7 @@ struct Selector::SelectorPrivate
     struct SortTerm
     {
         Term term;
-        Order::OrderType order;
+        Order order;
     };
 
     TableRef table;
@@ -75,7 +103,7 @@ Selector::~Selector() = default;
 Selector::Selector(Selector&&) = default;
 Selector& Selector::operator=(Selector&&) = default;
 
-Selector Selector::join(TableRef otherTable, OP::Clause on, Join::JoinType joinType) &&
+Selector Selector::join(TableRef otherTable, OP::Clause on, Join joinType) &&
 {
     impl->joins.append(SelectorPrivate::JoinPart{std::move(otherTable), joinType, std::move(on)});
     return std::move(*this);
@@ -99,24 +127,24 @@ Selector Selector::limit(int count) &&
     return std::move(*this);
 }
 
-Selector Selector::orderBy(const QString& name, Order::OrderType selectOrder) &&
+Selector Selector::orderBy(const QString& name, Order selectOrder) &&
 {
     return std::move(*this).orderBy(ColumnRef(name), selectOrder);
 }
 
-Selector Selector::orderBy(const RawSql& expression, Order::OrderType selectOrder) &&
+Selector Selector::orderBy(const RawSql& expression, Order selectOrder) &&
 {
     impl->sorts.append({RawSql(expression), selectOrder});
     return std::move(*this);
 }
 
-Selector Selector::orderBy(const ColumnRef& column, Order::OrderType selectOrder) &&
+Selector Selector::orderBy(const ColumnRef& column, Order selectOrder) &&
 {
     impl->sorts.append({ColumnRef(column), selectOrder});
     return std::move(*this);
 }
 
-Selector Selector::orderBy(const Aggregate& aggregate, Order::OrderType selectOrder) &&
+Selector Selector::orderBy(const Aggregate& aggregate, Order selectOrder) &&
 {
     impl->sorts.append({Aggregate(aggregate), selectOrder});
     return std::move(*this);
@@ -224,7 +252,7 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
 
     for (const auto& join : impl->joins)
     {
-        const char* keyword = QMetaEnum::fromType<Join::JoinType>().valueToKey(join.type);
+        const char* const keyword = joinKeyword(join.type);
         if (!keyword)
             return CompileError{QStringLiteral("Unsupported JOIN type")};
         if (join.type == Join::CROSS && join.on)
@@ -281,9 +309,15 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
     if (impl->having)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral(" HAVING "))).append(impl->having->render(traits.strictQuotes));
 
+    // A direction that is none of the two is refused here, whichever other term it stands
+    // among: it used to render as a blank one
+    for (const auto& sort : impl->sorts)
+        if (!orderKeyword(sort.order))
+            return CompileError{QStringLiteral("Unsupported ORDER BY direction")};
+
     const auto sortTerm = [&](const SelectorPrivate::SortTerm& sort) {
         return term(sort.term)
-            .append(SqlFragment::trustedSyntax(QLatin1Char(' ') + QVariant::fromValue(sort.order).toString()));
+            .append(SqlFragment::trustedSyntax(QStringLiteral(" ") + QLatin1String(orderKeyword(sort.order))));
     };
     if (!impl->sorts.isEmpty())
         sql.append(joined(QStringLiteral(" ORDER BY "), impl->sorts, sortTerm));
