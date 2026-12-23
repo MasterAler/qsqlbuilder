@@ -74,7 +74,7 @@ private slots:
     void test_query_metadata();
     void test_lazy_metadata();
     void test_implicit_projection_quotes_metadata();
-    void test_insert_quotes_discovered_primary_key();
+    void test_insert_returns_requested_columns();
     void test_crud_bindings();
     void test_raw_sql();
     void test_raw_sql_bindings();
@@ -138,6 +138,9 @@ private slots:
     void test_transaction_finish_failures();
     void test_unconditional_update_requires_opt_in();
     void test_write_result_distinguishes_zero_rows();
+    void test_select_result_distinguishes_empty_from_failure();
+    void test_transact_takes_named_and_temporary_callbacks();
+    void test_legacy_entry_points_removed();
 
 private:
     bool exec(const QString& sql);
@@ -204,7 +207,7 @@ void sqlbuilder_unit_test::initTestCase()
 
     {
         Query versionQuery(fixtureDatabase());
-        QSqlQuery version = versionQuery.performSQL(QStringLiteral("SELECT sqlite_version();"));
+        QSqlQuery version = versionQuery.executeSql(QStringLiteral("SELECT sqlite_version();"));
         if (!versionQuery.hasError() && version.next())
             m_sqliteVersion = version.value(0).toString();
     }
@@ -235,7 +238,7 @@ void sqlbuilder_unit_test::initTestCase()
 bool sqlbuilder_unit_test::exec(const QString& sql)
 {
     Query query(fixtureDatabase());
-    query.performSQL(sql);
+    query.executeSql(sql);
     if (query.hasError())
         qWarning() << "SQL failed:" << sql << query.lastError().text();
     return !query.hasError();
@@ -295,6 +298,16 @@ QVariant typedNullString()
     return QVariant(QVariant::String);
 #endif
 }
+
+// One named column of every returned row, in row order
+QVariantList returnedColumn(const QList<QVariantMap>& rows, const QString& name)
+{
+    QVariantList values;
+    for (const QVariantMap& row : rows)
+        values.append(row.value(name));
+    return values;
+}
+
 
 // Declared the way the README shows: a plain struct per table, one instance per table
 // reference, the alias bound in the constructor, the struct standing in for its table.
@@ -421,6 +434,40 @@ struct Performs
 {
     template <typename Builder>
     auto operator()(Builder&& builder) const -> decltype(std::move(builder).perform());
+};
+
+// Whether a member is still there, each decided in a trailing return type, so that its
+// absence is a substitution failure is_invocable reports
+struct RawSqlOf
+{
+    template <typename Owner, typename Sql>
+    auto operator()(const Owner& owner, const Sql& sql) const -> decltype(owner.performSQL(sql));
+};
+
+struct TransactionOf
+{
+    template <typename Owner, typename Callback>
+    auto operator()(Owner& owner, Callback&& callback) const
+        -> decltype(owner.withTransaction(std::forward<Callback>(callback)));
+};
+
+struct GeneratedIdOf
+{
+    template <typename Owner>
+    auto operator()(const Owner& owner) const -> decltype(owner.generatedId);
+};
+
+// Whether a type can be iterated or indexed like a container
+struct Begins
+{
+    template <typename Range>
+    auto operator()(const Range& range) const -> decltype(range.begin());
+};
+
+struct SubscriptOf
+{
+    template <typename Range>
+    auto operator()(const Range& range, int index) const -> decltype(range[index]);
 };
 
 // A refused typed insert: build() says why, execute() reports the same as a compile error,
@@ -596,7 +643,7 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QString, Column<QString>>, Rejected>); // a table name string
 
     // Two states: nothing is built, run or returned before a row is in; the row state takes
-    // no legacy perform(); both are rvalue-only
+    // no perform(); both are rvalue-only
     static_assert(!std::is_invocable_v<Builds, Full>);
     static_assert(!std::is_invocable_v<Executes, Full>);
     static_assert(!std::is_invocable_v<Returns, Full, std::initializer_list<ColumnRef>>);
@@ -1582,7 +1629,7 @@ void sqlbuilder_unit_test::test_compile_validation()
     QVERIFY(std::holds_alternative<CompileError>(Updater("sample", {}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Updater("sample", {{"a", 1}}).build()));
     QVERIFY_EXCEPTION_THROWN(Selector(static_cast<const Query*>(nullptr), QStringList{"id"}), std::invalid_argument);
-    QVERIFY_EXCEPTION_THROWN(Selector("sample", {"id"}).perform(), std::logic_error);
+    QVERIFY_EXCEPTION_THROWN(Selector("sample", {"id"}).execute(), std::logic_error);
     QVERIFY_EXCEPTION_THROWN(Updater("sample", {{"a", 1}}).allRows().execute(), std::logic_error);
     QVERIFY_EXCEPTION_THROWN(Deleter("sample", OP::EQ("a", 1)).execute(), std::logic_error);
 }
@@ -1648,19 +1695,19 @@ void sqlbuilder_unit_test::test_implicit_projection_quotes_metadata()
     QVERIFY(exec(QStringLiteral("INSERT INTO discovered_projection VALUES (1, 42, 2, 3)")));
 
     Query query(fixtureDatabase(), QStringLiteral("discovered_projection"));
-    const auto rows = query.select().perform();
+    const auto rows = query.select().execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
-    QCOMPARE(rows.constFirst().toMap().value(QStringLiteral("a+b")).toInt(), 42);
+    QCOMPARE(rows.constFirst().value(QStringLiteral("a+b")).toInt(), 42);
 
     const auto explicitRows = query.select(QSqlBuilder::TableRef(query.tableName()),
-                                          {QSqlBuilder::RawSql("a+b").as("sum")}).perform();
+                                          {QSqlBuilder::RawSql("a+b").as("sum")}).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(explicitRows.size(), 1);
-    QCOMPARE(explicitRows.constFirst().toMap().value(QStringLiteral("sum")).toInt(), 5);
+    QCOMPARE(explicitRows.constFirst().value(QStringLiteral("sum")).toInt(), 5);
 }
 
-void sqlbuilder_unit_test::test_insert_quotes_discovered_primary_key()
+void sqlbuilder_unit_test::test_insert_returns_requested_columns()
 {
     SKIP_WITHOUT_SQLITE();
     SKIP_WITHOUT_RETURNING();
@@ -1668,15 +1715,22 @@ void sqlbuilder_unit_test::test_insert_quotes_discovered_primary_key()
     QVERIFY(exec(QStringLiteral(
         "CREATE TABLE discovered_key (\"a+b\" INTEGER PRIMARY KEY, a INTEGER, b INTEGER)")));
 
-    Query query(fixtureDatabase(), QStringLiteral("discovered_key"));
-    const auto ids = query.insert({"a", "b"}).values({2, 3}).perform();
-    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
-    QCOMPARE(ids, (QList<int>{1}));
+    // The key argument of the legacy constructor feeds primaryKeyName() alone: an INSERT
+    // neither asks for nor discovers a key
+    Query query(fixtureDatabase(), QStringLiteral("discovered_key"), QStringLiteral("a+b"));
+    const auto plain = query.insert({"a", "b"}).values({2, 3}).execute();
+    QVERIFY2(plain, qPrintable(plain.error.text()));
+    QCOMPARE(plain.rowsAffected, 1);
+    QVERIFY(plain.rows.isEmpty());
 
-    Query explicitReturning(fixtureDatabase(), QStringLiteral("discovered_key"), QStringLiteral("a+b"));
-    const auto sums = explicitReturning.insert({"a", "b"}).values({2, 3}).perform();
-    QVERIFY2(!explicitReturning.hasError(), qPrintable(explicitReturning.lastError().text()));
-    QCOMPARE(sums, (QList<int>{5}));
+    // What comes back is what returning() names, under that name and as an identifier: the
+    // key column a+b, the rowid here, not the expression a + b
+    const auto returned = query.insert({"a", "b"}).values({4, 5}).values({20, 30}).returning({"a+b"}).execute();
+    QVERIFY2(returned, qPrintable(returned.error.text()));
+    QCOMPARE(returned.rowsAffected, 2);
+    QCOMPARE(returned.rows.size(), 2);
+    QCOMPARE(returned.rows.first().value(QStringLiteral("a+b")).toInt(), 2);
+    QCOMPARE(returned.rows.last().value(QStringLiteral("a+b")).toInt(), 3);
 }
 
 void sqlbuilder_unit_test::test_crud_bindings()
@@ -1690,11 +1744,23 @@ void sqlbuilder_unit_test::test_crud_bindings()
     Query query(fixtureDatabase(), table, QStringLiteral("id"));
     const QStringList fields{"id", "label", "payload", "day", "amount", "note"};
     auto invalidInsert = query.insert(fields).values({1});
-    QVERIFY(std::move(invalidInsert).perform().isEmpty());
+    const auto mismatched = std::move(invalidInsert).execute();
+    QVERIFY(!mismatched);
+    QCOMPARE(mismatched.status, QSqlBuilder::ExecutionResult::Status::CompileError);
+    QCOMPARE(mismatched.rowsAffected, -1);
+    QVERIFY(mismatched.rows.isEmpty());
     QCOMPARE(query.lastError().type(), QSqlError::StatementError);
-    QVERIFY(!query.update({}).perform());
+
+    const auto emptyUpdate = query.update({}).execute();
+    QVERIFY(!emptyUpdate);
+    QCOMPARE(emptyUpdate.status, QSqlBuilder::ExecutionResult::Status::CompileError);
     QCOMPARE(query.lastError().type(), QSqlError::StatementError);
-    QVERIFY(query.select({"id"}).perform().isEmpty());
+
+    // A SELECT that ran and found nothing is a success with no rows, not a failure
+    const auto empty = query.select({"id"}).execute();
+    QVERIFY(empty);
+    QVERIFY(empty.rows.isEmpty());
+    QVERIFY(!empty.error.isValid());
     QVERIFY(!query.hasError());
 
     SKIP_WITHOUT_RETURNING();
@@ -1711,12 +1777,15 @@ void sqlbuilder_unit_test::test_crud_bindings()
     const auto* expected = std::get_if<QSqlBuilder::CompiledQuery>(&offline);
     QVERIFY(expected);
     compareStatement(insert.build(), expected->sql(), expected->bindings());
-    QCOMPARE(std::move(insert).perform(), (QList<int>{1, 2}));
+    const auto inserted = query.insert(fields).values(first).values(second).returning({"id"}).execute();
+    QVERIFY2(inserted, qPrintable(inserted.error.text()));
+    QCOMPARE(inserted.rowsAffected, 2);
+    QCOMPARE(returnedColumn(inserted.rows, QStringLiteral("id")), (QVariantList{1, 2}));
 
-    const auto rows = query.select(fields).where(OP::EQ("label", label) && OP::IS_NULL("note")).perform();
+    const auto rows = query.select(fields).where(OP::EQ("label", label) && OP::IS_NULL("note")).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
-    const auto row = rows.constFirst().toMap();
+    const auto row = rows.constFirst();
     QCOMPARE(row.value("label").toString(), label);
     QCOMPARE(row.value("payload").toByteArray(), bytes);
     QCOMPARE(row.value("day").toDate(), date);
@@ -1737,19 +1806,28 @@ void sqlbuilder_unit_test::test_crud_bindings()
         "SELECT \"crud_sample\".\"id\", \"label\" FROM \"crud_sample\" INNER JOIN \"r\" ON `crud_sample`.`id` = `r`.`id` "
         "WHERE (`label` = ?) AND (NOT ((`crud_sample`.`id` = ?) OR (`label` IS NULL)));"),
         {secondLabel, 1});
-    const auto joinedRows = std::move(joined).perform();
+    const auto joinedRows = std::move(joined).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(joinedRows.size(), 1);
-    QCOMPARE(joinedRows.constFirst().toMap().value("label").toString(), secondLabel);
+    QCOMPARE(joinedRows.constFirst().value("label").toString(), secondLabel);
 
-    QVERIFY(query.update({{"note", null}}).where(OP::EQ("id", 1)).where(OP::EQ("id", 2)).perform());
-    QVERIFY(!query.delete_(OP::IN("id", {})).perform());
+    const auto updated = query.update({{"note", null}}).where(OP::EQ("id", 1)).where(OP::EQ("id", 2)).execute();
+    QVERIFY2(updated, qPrintable(updated.error.text()));
+    QCOMPARE(updated.rowsAffected, 1);
+
+    // An empty IN matches nothing: the DELETE runs, succeeds and removes no row
+    const auto none = query.delete_(OP::IN("id", {})).execute();
+    QVERIFY2(none, qPrintable(none.error.text()));
+    QCOMPARE(none.rowsAffected, 0);
     QVERIFY(!query.hasError());
-    QVERIFY(query.delete_(OP::EQ("id", 1)).perform());
-    const auto remaining = query.select({"label", "note"}).perform();
+
+    const auto removed = query.delete_(OP::EQ("id", 1)).execute();
+    QVERIFY2(removed, qPrintable(removed.error.text()));
+    QCOMPARE(removed.rowsAffected, 1);
+    const auto remaining = query.select({"label", "note"}).execute().rows;
     QCOMPARE(remaining.size(), 1);
-    QCOMPARE(remaining.constFirst().toMap().value("label").toString(), secondLabel);
-    QVERIFY(remaining.constFirst().toMap().value("note").isNull());
+    QCOMPARE(remaining.constFirst().value("label").toString(), secondLabel);
+    QVERIFY(remaining.constFirst().value("note").isNull());
 }
 
 void sqlbuilder_unit_test::test_raw_sql()
@@ -1757,7 +1835,7 @@ void sqlbuilder_unit_test::test_raw_sql()
     SKIP_WITHOUT_SQLITE();
 
     Query query(fixtureDatabase());
-    QSqlQuery raw = query.performSQL(QStringLiteral("SELECT _id, name FROM some_object LIMIT 3;"));
+    QSqlQuery raw = query.executeSql(QStringLiteral("SELECT _id, name FROM some_object LIMIT 3;"));
     QVERIFY(!query.hasError());
 
     int rows = 0;
@@ -1782,13 +1860,13 @@ void sqlbuilder_unit_test::test_raw_sql_bindings()
     const QByteArray blob = QByteArray::fromHex("004100ff00");
 
     // the values in placeholder order, unescaped, a typed NULL among them
-    QVERIFY(query.performSQL(insert, {QStringLiteral("first"), label, blob}).isActive());
-    QVERIFY(query.performSQL(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
+    QVERIFY(query.executeSql(insert, {QStringLiteral("first"), label, blob}).isActive());
+    QVERIFY(query.executeSql(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
                              {QStringLiteral("second"), typedNullString()})
                 .isActive());
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 
-    QSqlQuery rows = query.performSQL(QStringLiteral("SELECT k, label, payload FROM raw_sample ORDER BY id"), {});
+    QSqlQuery rows = query.executeSql(QStringLiteral("SELECT k, label, payload FROM raw_sample ORDER BY id"), {});
     QVERIFY(rows.isActive());
     QVERIFY(!query.hasError());
     QVERIFY(rows.next());
@@ -1803,7 +1881,7 @@ void sqlbuilder_unit_test::test_raw_sql_bindings()
 
     // each value is its own parameter: the text with its quotes and backslashes and the
     // blob with its NUL bytes find the row together, as parameters
-    QSqlQuery byValue = query.performSQL(
+    QSqlQuery byValue = query.executeSql(
         QStringLiteral("SELECT id FROM raw_sample WHERE label = ? AND payload = ?"), {label, blob});
     QVERIFY(byValue.isActive());
     QVERIFY(byValue.next());
@@ -1812,7 +1890,7 @@ void sqlbuilder_unit_test::test_raw_sql_bindings()
 
     // a statement SQLite does not prepare: the driver's error is recorded as it is, on the
     // Query and on the returned query alike
-    QSqlQuery unprepared = query.performSQL(
+    QSqlQuery unprepared = query.executeSql(
         QStringLiteral("SELECT no_such_column FROM raw_sample WHERE k = ?"), {QStringLiteral("first")});
     QVERIFY(!unprepared.isActive());
     QVERIFY(query.hasError());
@@ -1821,7 +1899,7 @@ void sqlbuilder_unit_test::test_raw_sql_bindings()
     QCOMPARE(unprepared.lastError().text(), query.lastError().text());
 
     // one it prepares and the engine refuses to run
-    QSqlQuery refused = query.performSQL(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
+    QSqlQuery refused = query.executeSql(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
                                          {typedNullString(), QStringLiteral("NULL into NOT NULL")});
     QVERIFY(!refused.isActive());
     QVERIFY(query.hasError());
@@ -1829,7 +1907,7 @@ void sqlbuilder_unit_test::test_raw_sql_bindings()
              qPrintable(query.lastError().text()));
     QCOMPARE(refused.lastError().text(), query.lastError().text());
 
-    QSqlQuery count = query.performSQL(QStringLiteral("SELECT COUNT(*) FROM raw_sample"), {});
+    QSqlQuery count = query.executeSql(QStringLiteral("SELECT COUNT(*) FROM raw_sample"), {});
     QVERIFY(count.isActive());
     QVERIFY(count.next());
     QCOMPARE(count.value(0).toInt(), 2);
@@ -1838,28 +1916,28 @@ void sqlbuilder_unit_test::test_raw_sql_bindings()
     // inside a transaction the failure is the first one: nothing more reaches the connection,
     // bound or plain, and the rollback takes the earlier write back
     QSqlError failure;
-    const auto tx = query.withTransaction([&]{
-        QVERIFY(query.performSQL(QStringLiteral("INSERT INTO raw_sample (k) VALUES (?)"),
+    const auto tx = query.transact([&]{
+        QVERIFY(query.executeSql(QStringLiteral("INSERT INTO raw_sample (k) VALUES (?)"),
                                  {QStringLiteral("rolled back")})
                     .isActive());
-        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
+        QVERIFY(!query.executeSql(QStringLiteral("INSERT INTO raw_sample (k, label) VALUES (?, ?)"),
                                   {typedNullString(), QStringLiteral("x")})
                      .isActive());
         failure = query.lastError();
 
-        const QSqlQuery later = query.performSQL(QStringLiteral("INSERT INTO raw_sample (k) VALUES (?)"),
+        const QSqlQuery later = query.executeSql(QStringLiteral("INSERT INTO raw_sample (k) VALUES (?)"),
                                                   {QStringLiteral("never sent")});
         QVERIFY(!later.isActive());
         QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
         QVERIFY(query.lastError().databaseText().contains(failure.databaseText()));
-        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO raw_sample (k) VALUES ('never sent either')")).isActive());
+        QVERIFY(!query.executeSql(QStringLiteral("INSERT INTO raw_sample (k) VALUES ('never sent either')")).isActive());
         QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
     });
     QCOMPARE(tx.status, QSqlBuilder::TransactionStatus::RolledBack);
     QCOMPARE(tx.error.text(), failure.text());
     QCOMPARE(query.lastError().text(), failure.text());
 
-    QSqlQuery left = query.performSQL(
+    QSqlQuery left = query.executeSql(
         QStringLiteral("SELECT COUNT(*) FROM raw_sample WHERE k LIKE 'rolled%' OR k LIKE 'never%'"), {});
     QVERIFY(left.next());
     QCOMPARE(left.value(0).toInt(), 0);
@@ -1870,11 +1948,11 @@ void sqlbuilder_unit_test::test_raw_sql_bindings()
     {
         QSqlDatabase db = QSqlDatabase::database(QStringLiteral("raw_closed"), false);
         Query closed(db, QStringLiteral("raw_sample"));
-        QSqlQuery before = closed.performSQL(QStringLiteral("SELECT COUNT(*) FROM raw_sample"), {});
+        QSqlQuery before = closed.executeSql(QStringLiteral("SELECT COUNT(*) FROM raw_sample"), {});
         QVERIFY(before.next());
         db.close();
 
-        const QSqlQuery detached = closed.performSQL(QStringLiteral("SELECT 1"), {1});
+        const QSqlQuery detached = closed.executeSql(QStringLiteral("SELECT 1"), {1});
         QVERIFY(!detached.isActive());
         QVERIFY(detached.driver() != db.driver());
         QVERIFY(closed.hasError());
@@ -1892,11 +1970,11 @@ void sqlbuilder_unit_test::test_select_basic()
                                 .orderBy(QStringLiteral("_id"), Order::DESC)
                                 .limit(3)
                                 .offset(1)
-                                .perform();
+                                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 3);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 4);
-    QCOMPARE(result.first().toMap()[QStringLiteral("name")].toString(), QStringLiteral("NULL_PARENT"));
+    QCOMPARE(result.first()[QStringLiteral("_id")].toInt(), 4);
+    QCOMPARE(result.first()[QStringLiteral("name")].toString(), QStringLiteral("NULL_PARENT"));
 }
 
 void sqlbuilder_unit_test::test_select_star()
@@ -1908,18 +1986,18 @@ void sqlbuilder_unit_test::test_select_star()
     const auto result = query.select()
                                 .orderBy(QStringLiteral("_id"), Order::ASC)
                                 .limit(5)
-                                .perform();
+                                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 5);
-    QCOMPARE(result.first().toMap().count(), 6);
+    QCOMPARE(result.first().count(), 6);
 
     const auto star = query.select({QStringLiteral("*")})
                                 .orderBy(QStringLiteral("_id"), Order::ASC)
                                 .limit(5)
-                                .perform();
+                                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(star.count(), 5);
-    QCOMPARE(star.first().toMap().count(), 6);
+    QCOMPARE(star.first().count(), 6);
 }
 
 void sqlbuilder_unit_test::test_where_operations()
@@ -1928,47 +2006,47 @@ void sqlbuilder_unit_test::test_where_operations()
 
     Query query(fixtureDatabase(), TARGET_TABLE);
 
-    auto result = query.select({QStringLiteral("_id")}).where(OP::EQ(QStringLiteral("_otype"), 42)).perform();
+    auto result = query.select({QStringLiteral("_id")}).where(OP::EQ(QStringLiteral("_otype"), 42)).execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 2);
 
     result = query.select({QStringLiteral("_id")})
                 .where(OP::EQ(QStringLiteral("_otype"), 42) && OP::LT(QStringLiteral("_id"), 2))
-                .perform();
+                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 1);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 1);
+    QCOMPARE(result.first()[QStringLiteral("_id")].toInt(), 1);
 
     result = query.select({QStringLiteral("_id")})
                 .where(OP::EQ(QStringLiteral("_otype"), 42) || OP::EQ(QStringLiteral("_otype"), 999))
-                .perform();
+                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 3);
 
     result = query.select({QStringLiteral("_id")})
                 .where(!OP::EQ(QStringLiteral("_otype"), 42))
-                .perform();
+                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 3);
 
     result = query.select({QStringLiteral("_id")})
                 .where(OP::IN(QStringLiteral("_id"), QVariantList {2, 31}))
-                .perform();
+                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 1);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 2);
+    QCOMPARE(result.first()[QStringLiteral("_id")].toInt(), 2);
 
     // quoting survives the whole path: string with quotes round-trips
     result = query.select({QStringLiteral("_id")})
                 .where(OP::EQ(QStringLiteral("name"), QStringLiteral("O'Brien")))
-                .perform();
+                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 1);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 5);
+    QCOMPARE(result.first()[QStringLiteral("_id")].toInt(), 5);
 
     result = query.select({QStringLiteral("_id")})
                 .where(OP::EQ(QStringLiteral("name"), QStringLiteral("NULL_PARENT")) && OP::IS_NULL(QStringLiteral("_parent")))
-                .perform();
+                .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 1);
 }
@@ -1980,18 +2058,18 @@ void sqlbuilder_unit_test::test_select_functions()
     Query query(fixtureDatabase(), TARGET_TABLE);
 
     const QSqlBuilder::TableRef table(TARGET_TABLE);
-    auto result = query.select(table, {QSqlBuilder::RawSql("COUNT(*)").as("lol")}).perform();
+    auto result = query.select(table, {QSqlBuilder::RawSql("COUNT(*)").as("lol")}).execute().rows;
     QVERIFY(!query.hasError());
     QVERIFY(!result.isEmpty());
-    QCOMPARE(result.first().toMap()[QStringLiteral("lol")].toInt(), 5);
+    QCOMPARE(result.first()[QStringLiteral("lol")].toInt(), 5);
 
-    result = query.select(table, {QSqlBuilder::RawSql("SUM(_id)").as("strange_sum")}).perform();
+    result = query.select(table, {QSqlBuilder::RawSql("SUM(_id)").as("strange_sum")}).execute().rows;
     QVERIFY(!query.hasError());
-    QCOMPARE(result.first().toMap()[QStringLiteral("strange_sum")].toInt(), 15);
+    QCOMPARE(result.first()[QStringLiteral("strange_sum")].toInt(), 15);
 
-    result = query.select(table, {QSqlBuilder::RawSql("MAX(_id)").as("max_id")}).perform();
+    result = query.select(table, {QSqlBuilder::RawSql("MAX(_id)").as("max_id")}).execute().rows;
     QVERIFY(!query.hasError());
-    QCOMPARE(result.first().toMap()[QStringLiteral("max_id")].toInt(), 5);
+    QCOMPARE(result.first()[QStringLiteral("max_id")].toInt(), 5);
 }
 
 void sqlbuilder_unit_test::test_select_projection_names()
@@ -2003,15 +2081,19 @@ void sqlbuilder_unit_test::test_select_projection_names()
     const auto table = TableRef::qualified({"main", TARGET_TABLE}).as("select");
     const auto filter = (table["_id"] == QVariant(2)) && (table["name"] == "NAME_2");
     const auto rows = query.select(table, {table["_id"].as("id"), ColumnRef("name").as("display_name")})
-                          .where(filter).perform();
+                          .where(filter).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
-    QCOMPARE(rows.first().toMap().value("id").toInt(), 2);
-    QCOMPARE(rows.first().toMap().value("display_name").toString(), QStringLiteral("NAME_2"));
+    QCOMPARE(rows.first().value("id").toInt(), 2);
+    QCOMPARE(rows.first().value("display_name").toString(), QStringLiteral("NAME_2"));
 
     auto duplicate = query.select(table, {table["_id"], RawSql("0 AS _id")}).where(table["_id"] == -1);
     QVERIFY(std::holds_alternative<CompiledQuery>(duplicate.build()));
-    QVERIFY(std::move(duplicate).perform().isEmpty());
+    // The result names are checked before any row is mapped: a failure, and no rows
+    const auto conflicting = std::move(duplicate).execute();
+    QVERIFY(!conflicting);
+    QCOMPARE(conflicting.status, QSqlBuilder::ExecutionResult::Status::ExecError);
+    QVERIFY(conflicting.rows.isEmpty());
     QCOMPARE(query.lastError().type(), QSqlError::StatementError);
     QVERIFY(query.lastError().databaseText().contains(QStringLiteral("Duplicate SELECT result name: _id")));
 }
@@ -2023,14 +2105,19 @@ void sqlbuilder_unit_test::test_missing_projected_column()
 
     Query query(fixtureDatabase(), TARGET_TABLE);
     const auto field = QStringLiteral("naem");
-    QVERIFY(query.select({field}).perform().isEmpty());
-    QCOMPARE(query.lastError().type(), QSqlError::StatementError);
-    QVERIFY2(query.lastError().databaseText().contains(field), qPrintable(query.lastError().text()));
+    const auto byName = query.select({field}).execute();
+    QVERIFY(!byName);
+    QVERIFY(byName.rows.isEmpty());
+    QCOMPARE(query.lastError().text(), byName.error.text());
+    QCOMPARE(byName.error.type(), QSqlError::StatementError);
+    QVERIFY2(byName.error.databaseText().contains(field), qPrintable(byName.error.text()));
 
     const auto table = TableRef(TARGET_TABLE).as("u");
-    QVERIFY(query.select(table, {ColumnRef(field)}).perform().isEmpty());
-    QCOMPARE(query.lastError().type(), QSqlError::StatementError);
-    QVERIFY2(query.lastError().databaseText().contains(field), qPrintable(query.lastError().text()));
+    const auto byReference = query.select(table, {ColumnRef(field)}).execute();
+    QVERIFY(!byReference);
+    QVERIFY(byReference.rows.isEmpty());
+    QCOMPARE(byReference.error.type(), QSqlError::StatementError);
+    QVERIFY2(byReference.error.databaseText().contains(field), qPrintable(byReference.error.text()));
 }
 
 void sqlbuilder_unit_test::test_insert_returning()
@@ -2038,35 +2125,63 @@ void sqlbuilder_unit_test::test_insert_returning()
     SKIP_WITHOUT_RETURNING();
 
     Query query(fixtureDatabase(), TARGET_TABLE);
+    const QStringList fields{QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")};
 
-    const auto ids = query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
-                        .values({42, QStringLiteral("LOL"), QStringLiteral("TEST")})
-                        .perform();
+    // Without returning() nothing is asked for: the count is the driver's and there are no rows
+    const auto plain = query.insert(fields)
+                           .values({1, QStringLiteral("GUID_PLAIN"), QStringLiteral("PLAIN")})
+                           .execute();
+    QVERIFY2(plain, qPrintable(plain.error.text()));
+    QCOMPARE(plain.rowsAffected, 1);
+    QVERIFY(plain.rows.isEmpty());
     QVERIFY(!query.hasError());
-    QCOMPARE(ids.count(), 1);
-    QVERIFY(ids.first() > 0);
 
-    auto inserted = query.select({QStringLiteral("name")}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("TEST"))).perform();
-    QCOMPARE(inserted.count(), 1);
-
-    const auto multi = query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
-                        .values({42, QStringLiteral("LOL66"), QStringLiteral("TEST66")})
-                        .values({66, QStringLiteral("LOL77"), QStringLiteral("TEST77")})
-                        .perform();
+    // A single row: the key comes back because returning() names it
+    const auto inserted = query.insert(fields)
+                              .values({42, QStringLiteral("LOL"), QStringLiteral("TEST")})
+                              .returning({"_id"})
+                              .execute();
+    QVERIFY2(inserted, qPrintable(inserted.error.text()));
+    QCOMPARE(inserted.rowsAffected, 1);
+    QCOMPARE(inserted.rows.size(), 1);
+    QVERIFY(inserted.rows.first().value(QStringLiteral("_id")).toInt() > 0);
     QVERIFY(!query.hasError());
-    QCOMPARE(multi.count(), 2);
 
-    const auto quoted = query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
-                        .values({123, QStringLiteral("GUID_&&%$%$#$_GUID_"), QStringLiteral("TO_DELETE")})
-                        .perform();
-    QVERIFY(!query.hasError());
-    QCOMPARE(quoted.count(), 1);
+    const auto stored = query.select({QStringLiteral("name")})
+                            .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TEST")))
+                            .execute();
+    QVERIFY2(stored, qPrintable(stored.error.text()));
+    QCOMPARE(stored.rows.count(), 1);
 
-    const auto check = query.select({QStringLiteral("name")}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("TO_DELETE"))).perform();
-    QCOMPARE(check.count(), 1);
+    // A bulk INSERT returns one row per value list, in their order
+    const auto multi = query.insert(fields)
+                           .values({42, QStringLiteral("LOL66"), QStringLiteral("TEST66")})
+                           .values({66, QStringLiteral("LOL77"), QStringLiteral("TEST77")})
+                           .returning({"_id"})
+                           .execute();
+    QVERIFY2(multi, qPrintable(multi.error.text()));
+    QCOMPARE(multi.rowsAffected, 2);
+    QCOMPARE(multi.rows.size(), 2);
+    QVERIFY(multi.rows.first().value(QStringLiteral("_id")).toInt()
+            < multi.rows.last().value(QStringLiteral("_id")).toInt());
 
-    const bool removed = query.delete_(OP::EQ(QStringLiteral("_id"), quoted.first())).perform();
-    QVERIFY(removed);
+    const auto quoted = query.insert(fields)
+                            .values({123, QStringLiteral("GUID_&&%$%$#$_GUID_"), QStringLiteral("TO_DELETE")})
+                            .returning({"_id"})
+                            .execute();
+    QVERIFY2(quoted, qPrintable(quoted.error.text()));
+    QCOMPARE(quoted.rows.size(), 1);
+
+    const auto check = query.select({QStringLiteral("name")})
+                          .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TO_DELETE")))
+                          .execute();
+    QVERIFY2(check, qPrintable(check.error.text()));
+    QCOMPARE(check.rows.count(), 1);
+
+    const auto removed = query.delete_(OP::EQ(QStringLiteral("_id"), quoted.rows.first().value(QStringLiteral("_id"))))
+                             .execute();
+    QVERIFY2(removed, qPrintable(removed.error.text()));
+    QCOMPARE(removed.rowsAffected, 1);
 }
 
 void sqlbuilder_unit_test::test_insert_wrong_usage()
@@ -2075,14 +2190,23 @@ void sqlbuilder_unit_test::test_insert_wrong_usage()
 
     Query query(fixtureDatabase(), TARGET_TABLE);
 
-    query.insert({QStringLiteral("_otype"), QStringLiteral("name"), QStringLiteral("guid")})
-        .values({42, QStringLiteral("HELLO"), QStringLiteral("WORLD"), QStringLiteral("OOPS"), QStringLiteral("EXTRA"), QStringLiteral("DATA")})
-        .perform();
+    // Too many and too few values: refused before the driver, with no row and no count
+    const auto tooMany = query.insert({QStringLiteral("_otype"), QStringLiteral("name"), QStringLiteral("guid")})
+                             .values({42, QStringLiteral("HELLO"), QStringLiteral("WORLD"), QStringLiteral("OOPS"),
+                                      QStringLiteral("EXTRA"), QStringLiteral("DATA")})
+                             .execute();
+    QVERIFY(!tooMany);
+    QCOMPARE(tooMany.status, QSqlBuilder::ExecutionResult::Status::CompileError);
+    QCOMPARE(tooMany.rowsAffected, -1);
+    QVERIFY(tooMany.rows.isEmpty());
     QVERIFY(query.hasError());
 
-    query.insert({QStringLiteral("_otype"), QStringLiteral("name"), QStringLiteral("guid")})
-        .values({42, QStringLiteral("OH_I_FORGOT_TO_ADD_MORE_DATA")})
-        .perform();
+    const auto tooFew = query.insert({QStringLiteral("_otype"), QStringLiteral("name"), QStringLiteral("guid")})
+                            .values({42, QStringLiteral("OH_I_FORGOT_TO_ADD_MORE_DATA")})
+                            .execute();
+    QVERIFY(!tooFew);
+    QCOMPARE(tooFew.status, QSqlBuilder::ExecutionResult::Status::CompileError);
+    QVERIFY(tooFew.rows.isEmpty());
     QVERIFY(query.hasError());
 }
 
@@ -2092,19 +2216,21 @@ void sqlbuilder_unit_test::test_insert_in_transaction()
 
     Query query(fixtureDatabase(), TARGET_TABLE);
 
-    const bool ok = query.transact([&]{
-        const auto ids = query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
-                            .values({33, QStringLiteral("GUID_TRXINS"), QStringLiteral("TRX_INSERT")})
-                            .values({33, QStringLiteral("GUID_TRXINS2"), QStringLiteral("TRX_INSERT")})
-                            .perform();
-        QVERIFY(ids.count() == 2);
+    const auto transaction = query.transact([&]{
+        const auto inserted = query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+                                  .values({33, QStringLiteral("GUID_TRXINS"), QStringLiteral("TRX_INSERT")})
+                                  .values({33, QStringLiteral("GUID_TRXINS2"), QStringLiteral("TRX_INSERT")})
+                                  .returning({"_id"})
+                                  .execute();
+        QVERIFY(inserted);
+        QCOMPARE(inserted.rows.count(), 2);
         QVERIFY(!query.hasError());
     });
-    QVERIFY(ok);
+    QVERIFY(transaction.committed());
 
-    const auto check = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_INSERT"))).perform();
-    QVERIFY(!query.hasError());
-    QCOMPARE(check.count(), 2);
+    const auto check = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_INSERT"))).execute();
+    QVERIFY2(check, qPrintable(check.error.text()));
+    QCOMPARE(check.rows.count(), 2);
 }
 
 void sqlbuilder_unit_test::test_update()
@@ -2113,21 +2239,25 @@ void sqlbuilder_unit_test::test_update()
 
     Query query(fixtureDatabase(), TARGET_TABLE);
 
-    const bool ok = query.update({{QStringLiteral("descr"), QStringLiteral("UPDATED")}})
-                        .where(OP::EQ(QStringLiteral("_id"), 2))
-                        .perform();
-    QVERIFY(ok);
+    const auto updated = query.update({{QStringLiteral("descr"), QStringLiteral("UPDATED")}})
+                             .where(OP::EQ(QStringLiteral("_id"), 2))
+                             .execute();
+    QVERIFY2(updated, qPrintable(updated.error.text()));
+    QCOMPARE(updated.rowsAffected, 1);
     QVERIFY(!query.hasError());
 
-    const auto result = query.select({QStringLiteral("descr")}).where(OP::EQ(QStringLiteral("_id"), 2)).perform();
+    const auto result = query.select({QStringLiteral("descr")}).where(OP::EQ(QStringLiteral("_id"), 2)).execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(result.count(), 1);
-    QCOMPARE(result.first().toMap()[QStringLiteral("descr")].toString(), QStringLiteral("UPDATED"));
+    QCOMPARE(result.first()[QStringLiteral("descr")].toString(), QStringLiteral("UPDATED"));
 
-    const bool noMatch = query.update({{QStringLiteral("descr"), QStringLiteral("NOPE")}})
-                            .where(OP::EQ(QStringLiteral("_id"), -11))
-                            .perform();
-    QVERIFY(!noMatch);
+    // No row matched: the statement ran, so this is a success with a count of zero
+    const auto noMatch = query.update({{QStringLiteral("descr"), QStringLiteral("NOPE")}})
+                             .where(OP::EQ(QStringLiteral("_id"), -11))
+                             .execute();
+    QVERIFY2(noMatch, qPrintable(noMatch.error.text()));
+    QCOMPARE(noMatch.rowsAffected, 0);
+    QVERIFY(!noMatch.error.isValid());
     QVERIFY(!query.hasError());
 }
 
@@ -2142,23 +2272,26 @@ void sqlbuilder_unit_test::test_delete()
 
     const auto victim = query.select({QStringLiteral("_id")})
                             .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TO_DELETE_RAW")))
-                            .perform();
+                            .execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(victim.count(), 1);
-    const int victimId = victim.first().toMap()[QStringLiteral("_id")].toInt();
+    const int victimId = victim.first()[QStringLiteral("_id")].toInt();
 
-    const bool ok = query.delete_(OP::EQ(QStringLiteral("_id"), victimId)).perform();
-    QVERIFY(ok);
+    const auto removed = query.delete_(OP::EQ(QStringLiteral("_id"), victimId)).execute();
+    QVERIFY2(removed, qPrintable(removed.error.text()));
+    QCOMPARE(removed.rowsAffected, 1);
     QVERIFY(!query.hasError());
 
     const auto check = query.select({QStringLiteral("_id")})
-                            .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TO_DELETE_RAW")))
-                            .perform();
-    QVERIFY(!query.hasError());
-    QVERIFY(check.isEmpty());
+                           .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TO_DELETE_RAW")))
+                           .execute();
+    QVERIFY2(check, qPrintable(check.error.text()));
+    QVERIFY(check.rows.isEmpty());
 
-    const bool noMatch = query.delete_(OP::EQ(QStringLiteral("_id"), -11)).perform();
-    QVERIFY(!noMatch);
+    // No row matched: a success with a count of zero, not an error
+    const auto noMatch = query.delete_(OP::EQ(QStringLiteral("_id"), -11)).execute();
+    QVERIFY2(noMatch, qPrintable(noMatch.error.text()));
+    QCOMPARE(noMatch.rowsAffected, 0);
     QVERIFY(!query.hasError());
 }
 
@@ -2168,15 +2301,15 @@ void sqlbuilder_unit_test::test_transaction_commit()
 
     Query query(fixtureDatabase(), TARGET_TABLE);
 
-    const bool ok = query.transact([&]{
-        query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+    const auto ok = query.transact([&]{
+        query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                         "(55, 'GUID_TR1', 'TRX_COMMIT')"));
         QVERIFY(!query.hasError());
     });
-    QVERIFY(ok);
+    QVERIFY(ok.committed());
     QVERIFY(!query.hasError());
 
-    const auto check = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_COMMIT"))).perform();
+    const auto check = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_COMMIT"))).execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(check.count(), 1);
 }
@@ -2187,18 +2320,18 @@ void sqlbuilder_unit_test::test_transaction_rollback()
 
     Query query(fixtureDatabase(), TARGET_TABLE);
 
-    const bool ok = query.transact([&]{
-        query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+    const auto ok = query.transact([&]{
+        query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                         "(56, 'GUID_TR2', 'TRX_ROLLBACK')"));
         QVERIFY(!query.hasError());
 
-        query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                         "(57, NULL, 'TRX_ROLLBACK_BAD')"));
         QVERIFY(query.hasError());
     });
-    QVERIFY(!ok);
+    QCOMPARE(ok.status, QSqlBuilder::TransactionStatus::RolledBack);
 
-    const auto check = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_ROLLBACK"))).perform();
+    const auto check = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_ROLLBACK"))).execute().rows;
     QVERIFY(!query.hasError());
     QVERIFY(check.isEmpty());
 }
@@ -2214,36 +2347,40 @@ void sqlbuilder_unit_test::test_nested_transaction()
     // the outer transaction as well. The inner call reports why, its body
     // never runs and the outer transaction goes on to commit.
     std::optional<QSqlBuilder::TransactionResult> nested;
+    std::optional<QSqlBuilder::TransactionResult> again;
     bool ran = false;
-    bool legacyOk = true;
-    const bool ok = query.transact([&]{
-        query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+    const auto transaction = query.transact([&]{
+        query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                         "(57, 'GUID_TR3', 'TRX_OUTER')"));
         QVERIFY(!query.hasError());
 
-        nested = query.withTransaction([&]{
+        nested = query.transact([&]{
             ran = true;
-            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+            query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                             "(58, 'GUID_TR4', 'TRX_INNER')"));
         });
         QVERIFY(!ran);
 
-        legacyOk = query.transact([&]{ ran = true; });
+        // A second attempt inside the same transaction is refused the same way
+        again = query.transact([&]{ ran = true; });
         QVERIFY(!ran);
     });
-    QVERIFY(ok);
-    QVERIFY(!legacyOk);
+    QVERIFY(transaction.committed());
 
     QVERIFY(nested.has_value());
     QCOMPARE(nested->status, QSqlBuilder::TransactionStatus::BeginFailed);
     QVERIFY(nested->error.isValid());
     QVERIFY(!nested->rollbackError.isValid());
+    QVERIFY(again.has_value());
+    QCOMPARE(again->status, QSqlBuilder::TransactionStatus::BeginFailed);
+    QVERIFY(nested->error.isValid());
+    QVERIFY(!nested->rollbackError.isValid());
 
-    const auto outer = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_OUTER"))).perform();
+    const auto outer = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_OUTER"))).execute().rows;
     QVERIFY(!query.hasError());
     QCOMPARE(outer.count(), 1);
 
-    const auto inner = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_INNER"))).perform();
+    const auto inner = query.select().where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_INNER"))).execute().rows;
     QVERIFY(!query.hasError());
     QVERIFY(inner.isEmpty());
 }
@@ -2262,18 +2399,18 @@ void sqlbuilder_unit_test::test_join()
     const auto result = query.select(entries, {entries["_id"], entries["some_text"], objects["name"], objects["guid"]})
                             .join(objects, entries["some_fkey"] == objects["_id"])
                             .orderBy(QStringLiteral("some_text"), Order::ASC)
-                            .perform();
+                            .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(result.count(), 3);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 1);
-    QCOMPARE(result.first().toMap()[QStringLiteral("some_text")].toString(), QStringLiteral("OT_1"));
-    QCOMPARE(result.first().toMap()[QStringLiteral("name")].toString(), QStringLiteral("NAME_1"));
+    QCOMPARE(result.first()[QStringLiteral("_id")].toInt(), 1);
+    QCOMPARE(result.first()[QStringLiteral("some_text")].toString(), QStringLiteral("OT_1"));
+    QCOMPARE(result.first()[QStringLiteral("name")].toString(), QStringLiteral("NAME_1"));
 
     // unknown qualified join column is reported as an error by both SQLite
     // and PostgreSQL
     const auto broken = query.select(entries, {entries["some_text"]})
                             .join(objects, entries["some_fkey"] == objects["_id_OOOPS"])
-                            .perform();
+                            .execute().rows;
     QVERIFY(query.hasError());
     QVERIFY(broken.isEmpty());
     QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("_id_OOOPS")),
@@ -2292,31 +2429,29 @@ void sqlbuilder_unit_test::test_join_ambiguous_name()
 
     // A bare name shared by both sources is left to the database, which refuses
     // it: nothing picks a side for the caller, not in a projection, not in WHERE
-    const auto refused = [&] {
-        return query.hasError()
-            && query.lastError().databaseText().contains(QStringLiteral("ambiguous column name: _id"));
+    const auto refused = [](const QSqlBuilder::SelectResult& result) {
+        return !result && result.rows.isEmpty()
+            && result.error.databaseText().contains(QStringLiteral("ambiguous column name: _id"));
     };
-    QVERIFY(query.select(entries, {ColumnRef("_id"), entries["some_text"]}).join(objects, on).perform().isEmpty());
-    QVERIFY2(refused(), qPrintable(query.lastError().text()));
-    QVERIFY(query.select({"_id"}).join(objects, on).perform().isEmpty());
-    QVERIFY2(refused(), qPrintable(query.lastError().text()));
-    QVERIFY(query.select(entries, {entries["some_text"]}).join(objects, on)
-                .where(OP::IN("_id", QVariantList {1}))
-                .perform()
-                .isEmpty());
-    QVERIFY2(refused(), qPrintable(query.lastError().text()));
+    QVERIFY2(refused(query.select(entries, {ColumnRef("_id"), entries["some_text"]}).join(objects, on).execute()),
+             qPrintable(query.lastError().text()));
+    QVERIFY2(refused(query.select({"_id"}).join(objects, on).execute()), qPrintable(query.lastError().text()));
+    QVERIFY2(refused(query.select(entries, {entries["some_text"]}).join(objects, on)
+                         .where(OP::IN("_id", QVariantList {1}))
+                         .execute()),
+             qPrintable(query.lastError().text()));
 
     // which _id is meant is written, not inferred
-    const auto column = [](const QVariantList& rows, const QString& key) {
+    const auto column = [](const QList<QVariantMap>& rows, const QString& key) {
         QStringList values;
         for (const auto& row : rows)
-            values << row.toMap().value(key).toString();
+            values << row.value(key).toString();
         return values;
     };
     auto rows = query.select(entries, {entries["_id"], entries["some_text"], objects["name"]})
                     .join(objects, on)
                     .orderBy(QStringLiteral("some_text"), Order::ASC)
-                    .perform();
+                    .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(column(rows, QStringLiteral("_id")), (QStringList {"1", "2", "3"}));
     QCOMPARE(column(rows, QStringLiteral("name")), (QStringList {"NAME_1", "NAME_1", "NAME_2"}));
@@ -2326,7 +2461,7 @@ void sqlbuilder_unit_test::test_join_ambiguous_name()
                .join(objects, on)
                .where(OP::IN(objects["_id"], QVariantList {1, 2}))
                .orderBy(QStringLiteral("some_text"), Order::ASC)
-               .perform();
+               .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(column(rows, QStringLiteral("_id")), (QStringList {"1", "1", "2"}));
 }
@@ -2347,22 +2482,21 @@ void sqlbuilder_unit_test::test_multiple_joins()
                       .join(dates, entries["date_fkey"] == dates["_id"])
                       .where(OP::IN(entries["_id"], QVariantList {1, 2, 3}))
                       .orderBy(QStringLiteral("some_text"), Order::ASC)
-                      .perform();
+                      .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(result.count(), 3);
-    QCOMPARE(result.first().toMap()[QStringLiteral("_id")].toInt(), 1);
-    QCOMPARE(result.first().toMap()[QStringLiteral("some_date")].toString(), QStringLiteral("2026-01-01"));
+    QCOMPARE(result.first()[QStringLiteral("_id")].toInt(), 1);
+    QCOMPARE(result.first()[QStringLiteral("some_date")].toString(), QStringLiteral("2026-01-01"));
 
     // the same _id in three sources: one output name per column, the source spelled out
     result = query.select(entries, {entries["_id"], objects["_id"].as("object_id"), dates["_id"].as("date_id")})
                  .join(objects, entries["some_fkey"] == objects["_id"])
                  .join(dates, entries["date_fkey"] == dates["_id"])
                  .orderBy(QStringLiteral("some_text"), Order::ASC)
-                 .perform();
+                 .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(result.count(), 3);
-    const auto triple = [](const QVariant& row) {
-        const auto map = row.toMap();
+    const auto triple = [](const QVariantMap& map) {
         return QStringList {map.value(QStringLiteral("_id")).toString(),
                             map.value(QStringLiteral("object_id")).toString(),
                             map.value(QStringLiteral("date_id")).toString()};
@@ -2395,12 +2529,12 @@ void sqlbuilder_unit_test::test_omitted_projection_with_join()
         "INNER JOIN \"some_object\" ON `other_table`.`some_fkey` = `some_object`.`_id` "
         "INNER JOIN \"third_table\" ON `other_table`.`date_fkey` = `third_table`.`_id` "
         "WHERE `other_table`.`_id` IN (?, ?, ?) ORDER BY some_text ASC;"), {1, 2, 3});
-    const auto rows = std::move(select).perform();
+    const auto rows = std::move(select).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 3);
-    QCOMPARE(rows.first().toMap().size(), 4);
-    QCOMPARE(rows.first().toMap().value(QStringLiteral("_id")).toInt(), 1);
-    QCOMPARE(rows.first().toMap().value(QStringLiteral("some_text")).toString(), QStringLiteral("OT_1"));
+    QCOMPARE(rows.first().size(), 4);
+    QCOMPARE(rows.first().value(QStringLiteral("_id")).toInt(), 1);
+    QCOMPARE(rows.first().value(QStringLiteral("some_text")).toString(), QStringLiteral("OT_1"));
 }
 
 void sqlbuilder_unit_test::test_join_without_metadata()
@@ -2447,13 +2581,13 @@ void sqlbuilder_unit_test::test_structured_join_chain()
         .join(entries, (objects["_id"] == entries["some_fkey"]) && (entries["some_text"] != "OT_3"))
         .join(dates, (entries["date_fkey"] == dates["_id"]) && OP::GE(dates["some_date"], "2026-01-02"), Join::LEFT)
         .orderBy(QStringLiteral("some_text"), Order::ASC)
-        .perform();
+        .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 2);
-    QCOMPARE(rows.at(0).toMap().value("some_text").toString(), QStringLiteral("OT_1"));
-    QVERIFY(rows.at(0).toMap().value("some_date").isNull());
-    QCOMPARE(rows.at(1).toMap().value("some_text").toString(), QStringLiteral("OT_2"));
-    QCOMPARE(rows.at(1).toMap().value("some_date").toString(), QStringLiteral("2026-01-02"));
+    QCOMPARE(rows.at(0).value("some_text").toString(), QStringLiteral("OT_1"));
+    QVERIFY(rows.at(0).value("some_date").isNull());
+    QCOMPARE(rows.at(1).value("some_text").toString(), QStringLiteral("OT_2"));
+    QCOMPARE(rows.at(1).value("some_date").toString(), QStringLiteral("2026-01-02"));
 }
 
 void sqlbuilder_unit_test::test_structured_self_join()
@@ -2469,21 +2603,21 @@ void sqlbuilder_unit_test::test_structured_self_join()
     const auto rows = query.select(employee, {employee["id"].as("employee_id"), manager["id"].as("manager_id")})
         .join(manager, employee["manager_id"] == manager["id"])
         .where(employee["id"] == 1)
-        .perform();
+        .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
-    QCOMPARE(rows.first().toMap().value("employee_id").toInt(), 1);
-    QCOMPARE(rows.first().toMap().value("manager_id").toInt(), 2);
+    QCOMPARE(rows.first().value("employee_id").toInt(), 1);
+    QCOMPARE(rows.first().value("manager_id").toInt(), 2);
 
     const auto outOfScope = query.select(employee, {employee["id"]})
         .join(manager, staff["manager_id"] == manager["id"])
-        .perform();
+        .execute().rows;
     QVERIFY(query.hasError());
     QVERIFY(outOfScope.isEmpty());
 
     const auto duplicate = query.select(employee, {RawSql("e.id"), RawSql("m.id")})
         .join(manager, employee["manager_id"] == manager["id"])
-        .perform();
+        .execute().rows;
     QVERIFY(query.hasError());
     QVERIFY(duplicate.isEmpty());
     QVERIFY(query.lastError().text().contains(QStringLiteral("Duplicate SELECT result name: id")));
@@ -2499,11 +2633,11 @@ void sqlbuilder_unit_test::test_cross_join()
     const auto rows = query.select(objects, {objects["_id"].as("object_id"), dates["_id"].as("date_id")})
         .crossJoin(dates)
         .where(OP::LE(objects["_id"], 2))
-        .perform();
+        .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QSet<QPair<int, int>> combinations;
     for (const auto& row : rows)
-        combinations.insert({row.toMap().value("object_id").toInt(), row.toMap().value("date_id").toInt()});
+        combinations.insert({row.value("object_id").toInt(), row.value("date_id").toInt()});
     QCOMPARE(rows.size(), 6);
     QCOMPARE(combinations.size(), 6);
 }
@@ -2519,7 +2653,7 @@ void sqlbuilder_unit_test::test_right_join()
     const auto rows = query.select(entries, {entries["some_text"], objects["_id"]})
         .join(objects, entries["some_fkey"] == objects["_id"], Join::RIGHT)
         .where(objects["_id"] == 3)
-        .perform();
+        .execute().rows;
     if (QVersionNumber::fromString(m_sqliteVersion) < QVersionNumber(3, 39))
     {
         QVERIFY(query.hasError());
@@ -2528,7 +2662,7 @@ void sqlbuilder_unit_test::test_right_join()
     }
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
-    QVERIFY(rows.first().toMap().value("some_text").isNull());
+    QVERIFY(rows.first().value("some_text").isNull());
 }
 
 void sqlbuilder_unit_test::test_structured_having()
@@ -2540,11 +2674,11 @@ void sqlbuilder_unit_test::test_structured_having()
     const auto rows = query.select(entries, {entries["some_fkey"], RawSql("COUNT(*)").as("total")})
         .groupBy(QStringLiteral("e.some_fkey"))
         .having(OP::GE(entries["some_fkey"], 2))
-        .perform();
+        .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
-    QCOMPARE(rows.first().toMap().value("some_fkey").toInt(), 2);
-    QCOMPARE(rows.first().toMap().value("total").toInt(), 1);
+    QCOMPARE(rows.first().value("some_fkey").toInt(), 2);
+    QCOMPARE(rows.first().value("total").toInt(), 1);
 }
 
 void sqlbuilder_unit_test::test_group_order_distinct()
@@ -2583,13 +2717,13 @@ void sqlbuilder_unit_test::test_group_order_distinct()
     // the current MSVC STL
     QString problem;
     const auto rows = [&](Selector selector, const QStringList& keys, const QStringList& expected) {
-        const QVariantList stored = std::move(selector).perform();
+        const QList<QVariantMap> stored = std::move(selector).execute().rows;
         QStringList got;
-        for (const QVariant& row : stored)
+        for (const QVariantMap& row : stored)
         {
             QStringList cells;
             for (const QString& key : keys)
-                cells.append(row.toMap().value(key).toString());
+                cells.append(row.value(key).toString());
             got.append(cells.join(QLatin1Char('|')));
         }
         const QString shown = got.join(QStringLiteral("; "));
@@ -2642,9 +2776,11 @@ void sqlbuilder_unit_test::test_group_order_distinct()
     QVERIFY2(rows(query.select(s, {s.roleId}).groupBy(s.roleId).having(s.roleId >= 2).orderBy(s.roleId, Order::ASC),
                   {QStringLiteral("role_id")}, {QStringLiteral("2"), QStringLiteral("3")}),
              qPrintable(problem));
-    QVERIFY(query.select(s, {s.id}).groupBy(ColumnRef("vanished")).perform().isEmpty());
-    QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("vanished")),
-             qPrintable(query.lastError().text()));
+    const auto unknown = query.select(s, {s.id}).groupBy(ColumnRef("vanished")).execute();
+    QVERIFY(!unknown);
+    QVERIFY(unknown.rows.isEmpty());
+    QVERIFY2(unknown.error.databaseText().contains(QStringLiteral("vanished")),
+             qPrintable(unknown.error.text()));
 
     // Two aliases of one table: grouped and ordered by the references of each. Role 3 has
     // one row and so no pair, and an INNER JOIN gives it no group at all
@@ -2712,15 +2848,14 @@ void sqlbuilder_unit_test::test_aggregates()
     // with the current MSVC STL
     QString problem;
     const auto rows = [&](Selector selector, const QStringList& keys, const QString& expected) {
-        const QVariantList stored = std::move(selector).perform();
+        const QList<QVariantMap> stored = std::move(selector).execute().rows;
         QStringList got;
-        for (const QVariant& row : stored)
+        for (const QVariantMap& row : stored)
         {
-            const QVariantMap fields = row.toMap();
             QStringList cells;
             for (const QString& key : keys)
             {
-                const QVariant value = fields.value(key);
+                const QVariant value = row.value(key);
                 cells.append(value.isNull() ? QStringLiteral("NULL")
                                             : key == QStringLiteral("mean") ? QString::number(value.toDouble())
                                                                             : value.toString());
@@ -2767,11 +2902,11 @@ void sqlbuilder_unit_test::test_aggregates()
                   {"dept"}, QStringLiteral("c; a; b")), qPrintable(problem));
     // without an alias the driver names the column, and the value is there all the same
     {
-        const QVariantList stored = query.select(p, {COUNT(), SUM(p.salary)}).perform();
-        QVERIFY2(!query.hasError() && stored.size() == 1 && stored.first().toMap().size() == 2,
+        const QList<QVariantMap> stored = query.select(p, {COUNT(), SUM(p.salary)}).execute().rows;
+        QVERIFY2(!query.hasError() && stored.size() == 1 && stored.first().size() == 2,
                  qPrintable(query.lastError().text()));
         QList<qlonglong> values;
-        for (const QVariant& value : stored.first().toMap())
+        for (const QVariant& value : stored.first())
             values.append(value.toLongLong());
         QVERIFY2(values.size() == 2 && values.contains(6) && values.contains(700),
                  qPrintable(QStringLiteral("got %1").arg(QString::number(values.value(0)) + QStringLiteral(", ")
@@ -2781,18 +2916,22 @@ void sqlbuilder_unit_test::test_aggregates()
     // An aggregate predicate is for having(): a WHERE, an ON predicate, an UPDATE and a DELETE
     // refuse it at build time, and the data stays as it was
     const auto intact = [&] {
-        const QVariantList stored = query.select(p, {COUNT().as("rows"), SUM(p.salary).as("total")}).perform();
+        const QList<QVariantMap> stored = query.select(p, {COUNT().as("rows"), SUM(p.salary).as("total")}).execute().rows;
         return !query.hasError() && stored.size() == 1
-            && stored.first().toMap().value(QStringLiteral("rows")).toLongLong() == 6
-            && stored.first().toMap().value(QStringLiteral("total")).toLongLong() == 700;
+            && stored.first().value(QStringLiteral("rows")).toLongLong() == 6
+            && stored.first().value(QStringLiteral("total")).toLongLong() == 700;
     };
     QVERIFY(intact());
-    QVERIFY(query.select(p, {p.dept}).where(COUNT() > 1).perform().isEmpty());
-    QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("having()")),
-             qPrintable(query.lastError().text()));
-    QVERIFY(query.select(p, {p.dept}).join(other, other.dept == p.dept && COUNT() > 1).perform().isEmpty());
-    QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("JOIN ON")),
-             qPrintable(query.lastError().text()));
+    const auto inWhere = query.select(p, {p.dept}).where(COUNT() > 1).execute();
+    QCOMPARE(inWhere.status, QSqlBuilder::SelectResult::Status::CompileError);
+    QVERIFY(inWhere.rows.isEmpty());
+    QVERIFY2(inWhere.error.databaseText().contains(QStringLiteral("having()")),
+             qPrintable(inWhere.error.text()));
+    const auto inJoin = query.select(p, {p.dept}).join(other, other.dept == p.dept && COUNT() > 1).execute();
+    QCOMPARE(inJoin.status, QSqlBuilder::SelectResult::Status::CompileError);
+    QVERIFY(inJoin.rows.isEmpty());
+    QVERIFY2(inJoin.error.databaseText().contains(QStringLiteral("JOIN ON")),
+             qPrintable(inJoin.error.text()));
     const auto updated = query.update(plain).set(plain.salary, 0).where(COUNT() > 1).execute();
     QVERIFY2(updated.status == ExecutionResult::Status::CompileError && updated.rowsAffected == -1
                  && updated.error.databaseText().contains(QStringLiteral("an UPDATE")),
@@ -2825,12 +2964,12 @@ void sqlbuilder_unit_test::test_declared_columns()
                           .join(r, u.roleId == r.id)
                           .where(u.active == true && u.id.in({101, 103}))
                           .orderBy(QStringLiteral("user_name"), Order::ASC)
-                          .perform();
+                          .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 2);
-    QCOMPARE(rows.first().toMap().value(QStringLiteral("user_name")).toString(), QStringLiteral("Ann"));
-    QCOMPARE(rows.last().toMap().value(QStringLiteral("user_name")).toString(), QStringLiteral("Cy"));
-    QCOMPARE(rows.last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("dev"));
+    QCOMPARE(rows.first().value(QStringLiteral("user_name")).toString(), QStringLiteral("Ann"));
+    QCOMPARE(rows.last().value(QStringLiteral("user_name")).toString(), QStringLiteral("Cy"));
+    QCOMPARE(rows.last().value(QStringLiteral("title")).toString(), QStringLiteral("dev"));
 
     // the database still validates the names: a column the schema does not have
     struct Ghost
@@ -2842,9 +2981,11 @@ void sqlbuilder_unit_test::test_declared_columns()
         QSqlBuilder::Column<qlonglong> vanished {table, "vanished"};
     };
     const Ghost ghost("g");
-    QVERIFY(query.select(ghost.table, {ghost.vanished}).perform().isEmpty());
-    QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("vanished")),
-             qPrintable(query.lastError().text()));
+    const auto unknown = query.select(ghost.table, {ghost.vanished}).execute();
+    QVERIFY(!unknown);
+    QVERIFY(unknown.rows.isEmpty());
+    QVERIFY2(unknown.error.databaseText().contains(QStringLiteral("vanished")),
+             qPrintable(unknown.error.text()));
 }
 
 void sqlbuilder_unit_test::test_everyday_predicates()
@@ -2871,13 +3012,13 @@ void sqlbuilder_unit_test::test_everyday_predicates()
     // QStringList comparison trips STL4043 on Qt 5.15 with the current MSVC STL
     QString problem;
     const auto selects = [&](OP::Clause clause, const QStringList& expected) {
-        const QVariantList rows = query.select(u, {u.id})
+        const QList<QVariantMap> rows = query.select(u, {u.id})
                                       .where(std::move(clause))
                                       .orderBy(QStringLiteral("id"), Order::ASC)
-                                      .perform();
+                                      .execute().rows;
         QStringList ids;
-        for (const QVariant& row : rows)
-            ids.append(row.toMap().value(QStringLiteral("id")).toString());
+        for (const QVariantMap& row : rows)
+            ids.append(row.value(QStringLiteral("id")).toString());
         const QString selected = ids.join(QStringLiteral(", "));
         const QString wanted = expected.join(QStringLiteral(", "));
         if (query.hasError() || selected != wanted)
@@ -2980,13 +3121,13 @@ void sqlbuilder_unit_test::test_typed_writes()
         QStringList rows;
         const auto stored = query.select({"id", "name", "role_id", "active", "note"})
                                  .orderBy(QStringLiteral("id"), Order::ASC)
-                                 .perform();
+                                 .execute().rows;
         for (const auto& row : stored)
         {
             QStringList fields;
             for (const char* column : {"id", "name", "role_id", "active", "note"})
             {
-                const QVariant value = row.toMap().value(QLatin1String(column));
+                const QVariant value = row.value(QLatin1String(column));
                 fields.append(value.isNull() ? QStringLiteral("NULL") : value.toString());
             }
             rows.append(fields.join(QLatin1Char('|')));
@@ -3080,11 +3221,12 @@ void sqlbuilder_unit_test::test_typed_writes()
     auto otherCase = query.update(m).set(m.name, "Ghost").set(m.table["NAME"], "Twice").where(m.id == 1);
     QVERIFY2(refusedWrite(std::move(otherCase).execute(), QStringLiteral("Duplicate SET column: NAME")),
              qPrintable(query.lastError().text()));
-    QVERIFY(!query.update(m).set(m.name, "Ghost").perform());
+    QVERIFY2(refusedWrite(query.update(m).set(m.name, "Ghost").execute(), QStringLiteral("without where()")),
+             qPrintable(query.lastError().text()));
     QCOMPARE(table(), before);
 
     // ...and inside a transaction a refused write is a failure like any other
-    const auto tx = query.withTransaction([&] {
+    const auto tx = query.transact([&] {
         const auto renamed = query.update(m).set(m.name, "Ghost").where(m.id == 1).execute();
         QVERIFY(renamed.succeeded());
         const auto unconditional = query.delete_(m).execute();
@@ -3098,7 +3240,9 @@ void sqlbuilder_unit_test::test_typed_writes()
     QVERIFY2(all.succeeded(), qPrintable(all.error.text()));
     QCOMPARE(all.rowsAffected, 2);
     QCOMPARE(table(), (QStringList{"1|Ann|10|0|a", "3|Cy|7|0|retitled"}));
-    QVERIFY(query.delete_(m).allRows().perform());
+    const auto purged = query.delete_(m).allRows().execute();
+    QVERIFY2(purged, qPrintable(purged.error.text()));
+    QCOMPARE(purged.rowsAffected, 2);
     QCOMPARE(table(), QStringList());
 }
 
@@ -3119,10 +3263,10 @@ void sqlbuilder_unit_test::test_typed_insert()
         QStringList rows;
         const auto stored = query.select({"id", "name", "role_id", "active"})
                                  .orderBy(QStringLiteral("id"), Order::ASC)
-                                 .perform();
-        for (const QVariant& row : stored)
+                                 .execute().rows;
+        for (const QVariantMap& row : stored)
         {
-            const QVariantMap fields = row.toMap();
+            const QVariantMap fields = row;
             const auto cell = [&fields](const QString& column, auto show) {
                 const QVariant value = fields.value(column);
                 return value.isNull() ? QStringLiteral("NULL") : show(value);
@@ -3173,10 +3317,10 @@ void sqlbuilder_unit_test::test_typed_insert()
         QVERIFY2(result.succeeded(), qPrintable(result.error.text()));
         QCOMPARE(result.rows.size(), 1);
         QCOMPARE(result.rows.constFirst().value(QStringLiteral("name")).toString(), QStringLiteral("Dee"));
-        const QVariantList dee = query.select({"id"}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("Dee"))).perform();
+        const QList<QVariantMap> dee = query.select({"id"}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("Dee"))).execute().rows;
         QCOMPARE(dee.size(), 1);
         QCOMPARE(result.rows.constFirst().value(QStringLiteral("id")).toLongLong(),
-                 dee.constFirst().toMap().value(QStringLiteral("id")).toLongLong());
+                 dee.constFirst().value(QStringLiteral("id")).toLongLong());
     }
 
     // The legacy form still resolves beside the template: a braced list, a named list, and on
@@ -3197,7 +3341,7 @@ void sqlbuilder_unit_test::test_typed_insert()
     auto pending = Query(fixtureDatabase(), QStringLiteral("accounts")).insert(a, a.name, a.active).values("Eve", true);
     const auto eve = std::move(pending).execute();
     QVERIFY2(eve.succeeded(), qPrintable(eve.error.text()));
-    QCOMPARE(query.select({"id"}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("Eve"))).perform().count(), 1);
+    QCOMPARE(query.select({"id"}).where(OP::EQ(QStringLiteral("name"), QStringLiteral("Eve"))).execute().rows.count(), 1);
 
     // What the build refuses leaves the data intact
     const QStringList before = table();
@@ -3229,7 +3373,7 @@ void sqlbuilder_unit_test::test_typed_insert()
     QCOMPARE(table(), before);
 
     // ...and inside a transaction a refused insert is a failure like any other
-    const auto tx = query.withTransaction([&] {
+    const auto tx = query.transact([&] {
         QVERIFY(query.insert(a, a.name).values("Ghost").execute());
         auto repeat = query.insert(a, a.name, a.name).values("Ghost", "Twice");
         QVERIFY(refusedInsert(repeat, QStringLiteral("Duplicate INSERT column: name")));
@@ -3355,13 +3499,13 @@ void sqlbuilder_unit_test::test_select_all_with_joins()
         "WHERE [u with spaces].[name] = ?;"), {QStringLiteral("Alice")});
 
     const QVariantMap expected{{"id", 7}, {"name", QStringLiteral("Alice")}};
-    const auto checkRows = [&](const QVariantList& rows) {
+    const auto checkRows = [&](const QList<QVariantMap>& rows) {
         QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
         QCOMPARE(rows.size(), 1);
-        QCOMPARE(rows.first().toMap(), expected);
+        QCOMPARE(rows.first(), expected);
     };
-    checkRows(joined().perform());
-    checkRows(query.selectAll(users).join(roles, users["id"] == roles["id"]).perform());
+    checkRows(joined().execute().rows);
+    checkRows(query.selectAll(users).join(roles, users["id"] == roles["id"]).execute().rows);
 
     const QString table = QStringLiteral("all_users");
     compareStatement(query.selectAll(table).build(), QStringLiteral("SELECT \"all_users\".* FROM \"all_users\";"), {});
@@ -3407,13 +3551,13 @@ void sqlbuilder_unit_test::test_select_all_ambiguous_qualifier()
     const auto u = main.as("u");
     const auto v = aux.as("v");
     const QVariantMap expected{{"main_id", 1}, {"main_name", QStringLiteral("Alice")}};
-    const auto checkRows = [&](const QVariantList& rows) {
+    const auto checkRows = [&](const QList<QVariantMap>& rows) {
         QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
         QCOMPARE(rows.size(), 1);
-        QCOMPARE(rows.first().toMap(), expected);
+        QCOMPARE(rows.first(), expected);
     };
-    checkRows(query.selectAll(u).join(v, u["main_id"] == v["aux_id"]).perform());
-    checkRows(query.selectAll(main).join(v, main["main_id"] == v["aux_id"]).perform());
+    checkRows(query.selectAll(u).join(v, u["main_id"] == v["aux_id"]).execute().rows);
+    checkRows(query.selectAll(main).join(v, main["main_id"] == v["aux_id"]).execute().rows);
 }
 
 void sqlbuilder_unit_test::test_shorthand_crud()
@@ -3449,9 +3593,9 @@ void sqlbuilder_unit_test::test_shorthand_crud()
         "\"sales.eu \"\"archive\"\"\".\"quoted\"\"text\", \"sales.eu \"\"archive\"\"\".\"(SELECT 1)\", "
         "\"sales.eu \"\"archive\"\"\".\"x] --\", \"sales.eu \"\"archive\"\"\".\"*\" "
         "FROM \"sales.eu \"\"archive\"\"\";"), {});
-    const auto rows = std::move(select).perform();
+    const auto rows = std::move(select).execute().rows;
     QCOMPARE(rows.size(), 1);
-    const auto row = rows.first().toMap();
+    const auto row = rows.first();
     QCOMPARE(row.size(), fields.size());
     for (int i = 0; i < fields.size(); ++i)
         if (fields.at(i) != quotedName)
@@ -3459,9 +3603,9 @@ void sqlbuilder_unit_test::test_shorthand_crud()
 
     const TableRef source(table);
     // QSQLITE can remove double quotes from the result name, so read it through an alias.
-    const auto quoted = query.select(source, {source[quotedName].as("quoted")}).perform();
+    const auto quoted = query.select(source, {source[quotedName].as("quoted")}).execute().rows;
     QCOMPARE(quoted.size(), 1);
-    QCOMPARE(quoted.first().toMap().value("quoted"), values.at(2));
+    QCOMPARE(quoted.first().value("quoted"), values.at(2));
     auto update = query.update(table).set(quotedName, QStringLiteral("after")).set("display name", "Bob")
                       .where(source["amount.total"] == 7);
     compareStatement(update.build(Dialect::PostgreSQL), QStringLiteral(
@@ -3471,10 +3615,10 @@ void sqlbuilder_unit_test::test_shorthand_crud()
     const auto changed = std::move(update).execute();
     QVERIFY2(changed, qPrintable(changed.error.text()));
     QCOMPARE(changed.rowsAffected, 1);
-    const auto updated = query.select(source, {source[quotedName].as("quoted"), source["display name"]}).perform();
+    const auto updated = query.select(source, {source[quotedName].as("quoted"), source["display name"]}).execute().rows;
     QCOMPARE(updated.size(), 1);
-    QCOMPARE(updated.first().toMap().value("quoted").toString(), QStringLiteral("after"));
-    QCOMPARE(updated.first().toMap().value("display name").toString(), QStringLiteral("Bob"));
+    QCOMPARE(updated.first().value("quoted").toString(), QStringLiteral("after"));
+    QCOMPARE(updated.first().value("display name").toString(), QStringLiteral("Bob"));
 
     auto remove = query.deleteFrom(table).where(source["amount.total"] == 7);
     compareStatement(remove.build(Dialect::SqlServer), QStringLiteral(
@@ -3482,8 +3626,9 @@ void sqlbuilder_unit_test::test_shorthand_crud()
     const auto removed = std::move(remove).execute();
     QVERIFY2(removed, qPrintable(removed.error.text()));
     QCOMPARE(removed.rowsAffected, 1);
-    QVERIFY(query.selectAll(table).perform().isEmpty());
-    QVERIFY(!query.hasError());
+    const auto left = query.selectAll(table).execute();
+    QVERIFY(left);
+    QVERIFY(left.rows.isEmpty());
 
     const Users u;
     static_assert(std::is_same_v<decltype(query.update("users").set("name", "Bob")), Updater>);
@@ -3514,55 +3659,56 @@ void sqlbuilder_unit_test::test_error_reporting()
 
     Query noQuery(fixtureDatabase(), QStringLiteral("no_table"));
 
-    noQuery.select().perform();
+    noQuery.select().execute().rows;
     QVERIFY(noQuery.lastError().isValid());
 
-    noQuery.select({"*"}).crossJoin(QSqlBuilder::TableRef("fuu")).perform();
+    noQuery.select({"*"}).crossJoin(QSqlBuilder::TableRef("fuu")).execute().rows;
     QVERIFY(noQuery.lastError().isValid());
 
-    noQuery.insert({QStringLiteral("lol")}).values({112, 3333}).perform();
+    noQuery.insert({QStringLiteral("lol")}).values({112, 3333}).execute();
     QVERIFY(noQuery.lastError().isValid());
 
-    noQuery.delete_(OP::GE(QStringLiteral("dfdf"), 33333)).perform();
+    noQuery.delete_(OP::GE(QStringLiteral("dfdf"), 33333)).execute();
     QVERIFY(noQuery.lastError().isValid());
 
-    noQuery.update({{QStringLiteral("asdf"), QStringLiteral("asfasf")}}).perform();
+    noQuery.update({{QStringLiteral("asdf"), QStringLiteral("asfasf")}}).execute();
     QVERIFY(noQuery.lastError().isValid());
 
     Query query(fixtureDatabase(), TARGET_TABLE);
 
-    query.select().where(OP::EQ(QStringLiteral("fuubar"), QStringLiteral("sOmEcRaZy_sTuFf"))).perform();
+    query.select().where(OP::EQ(QStringLiteral("fuubar"), QStringLiteral("sOmEcRaZy_sTuFf"))).execute().rows;
     QVERIFY(query.lastError().isValid());
 
-    query.select({QStringLiteral("_id")}).limit(1).perform();
+    query.select({QStringLiteral("_id")}).limit(1).execute().rows;
     QVERIFY(!query.lastError().isValid());
 
     query.select({QStringLiteral("_id")})
         .join(QSqlBuilder::TableRef(QStringLiteral("no_table")),
               QSqlBuilder::TableRef(TARGET_TABLE)["_otype"] == QSqlBuilder::ColumnRef(QStringLiteral("asdfaf")), Join::LEFT)
         .limit(1)
-        .perform();
+        .execute().rows;
     QVERIFY(query.lastError().isValid());
 
-    query.delete_(OP::EQ(QStringLiteral("sdfgsdg"), 3333)).perform();
+    query.delete_(OP::EQ(QStringLiteral("sdfgsdg"), 3333)).execute();
     QVERIFY(query.lastError().isValid());
 
-    const bool noRows = query.delete_(OP::EQ(QStringLiteral("_id"), -11)).perform();
-    QVERIFY(!noRows);
+    const auto noRows = query.delete_(OP::EQ(QStringLiteral("_id"), -11)).execute();
+    QVERIFY(noRows);
+    QCOMPARE(noRows.rowsAffected, 0);
     QVERIFY(!query.lastError().isValid());
 
-    query.insert({QStringLiteral("olol")}).values({QStringLiteral("FUUUU")}).perform();
+    query.insert({QStringLiteral("olol")}).values({QStringLiteral("FUUUU")}).execute();
     QVERIFY(query.lastError().isValid());
 
     // no where(): refused by the library before the driver is asked
-    query.update({{QStringLiteral("sdsdg"), 33}, {QStringLiteral("hdfdfh"), QStringLiteral("asfasf")}}).perform();
+    query.update({{QStringLiteral("sdsdg"), 33}, {QStringLiteral("hdfdfh"), QStringLiteral("asfasf")}}).execute();
     QVERIFY2(query.lastError().isValid(), qPrintable(query.lastError().text()));
     QCOMPARE(query.lastError().type(), QSqlError::StatementError);
 
     // the same unknown SET column with a WHERE: refused by SQLite
     query.update({{QStringLiteral("sdsdg"), 33}, {QStringLiteral("hdfdfh"), QStringLiteral("asfasf")}})
         .where(OP::GT(QStringLiteral("_id"), 100))
-        .perform();
+        .execute();
     QVERIFY2(query.lastError().isValid(), qPrintable(query.lastError().text()));
 }
 
@@ -3601,18 +3747,18 @@ void sqlbuilder_unit_test::test_injected_connection_outlives_queries()
             QCOMPARE(reader.columnNames(),
                      QStringList() << "_id" << "_otype" << "_parent" << "guid" << "name" << "descr");
 
-            const bool updated = writer.update({{QStringLiteral("descr"), QStringLiteral("SHARED")}})
+            const auto updated = writer.update({{QStringLiteral("descr"), QStringLiteral("SHARED")}})
                                       .where(OP::EQ(QStringLiteral("_id"), 3))
-                                      .perform();
-            QVERIFY2(updated, qPrintable(writer.lastError().text()));
+                                      .execute();
+            QVERIFY2(updated, qPrintable(updated.error.text()));
 
             // one connection: one Query sees what the other one wrote
             const auto rows = reader.select({QStringLiteral("descr")})
                                   .where(OP::EQ(QStringLiteral("_id"), 3))
-                                  .perform();
+                                  .execute().rows;
             QVERIFY2(!reader.hasError(), qPrintable(reader.lastError().text()));
             QCOMPARE(rows.count(), 1);
-            QCOMPARE(rows.first().toMap()[QStringLiteral("descr")].toString(), QStringLiteral("SHARED"));
+            QCOMPARE(rows.first()[QStringLiteral("descr")].toString(), QStringLiteral("SHARED"));
         }
 
         // destroying both must not close, invalidate or remove the connection
@@ -3654,26 +3800,26 @@ void sqlbuilder_unit_test::test_separate_connections_do_not_mix()
         const Query rightQuery(right, QStringLiteral("marker"));
         QCOMPARE(leftQuery.tableName(), rightQuery.tableName());
 
-        QVERIFY2(leftQuery.performSQL(QStringLiteral("INSERT INTO marker (tag) VALUES ('LEFT_ONLY')")).isActive(),
+        QVERIFY2(leftQuery.executeSql(QStringLiteral("INSERT INTO marker (tag) VALUES ('LEFT_ONLY')")).isActive(),
                  qPrintable(leftQuery.lastError().text()));
-        QVERIFY2(rightQuery.performSQL(QStringLiteral("INSERT INTO marker (tag) VALUES ('RIGHT_ONLY')")).isActive(),
+        QVERIFY2(rightQuery.executeSql(QStringLiteral("INSERT INTO marker (tag) VALUES ('RIGHT_ONLY')")).isActive(),
                  qPrintable(rightQuery.lastError().text()));
 
-        const auto leftRows = leftQuery.select().perform();
+        const auto leftRows = leftQuery.select().execute().rows;
         QVERIFY2(!leftQuery.hasError(), qPrintable(leftQuery.lastError().text()));
         QCOMPARE(leftRows.count(), 1);
-        QCOMPARE(leftRows.first().toMap()[QStringLiteral("tag")].toString(), QStringLiteral("LEFT_ONLY"));
+        QCOMPARE(leftRows.first()[QStringLiteral("tag")].toString(), QStringLiteral("LEFT_ONLY"));
 
-        const auto rightRows = rightQuery.select().perform();
+        const auto rightRows = rightQuery.select().execute().rows;
         QVERIFY2(!rightQuery.hasError(), qPrintable(rightQuery.lastError().text()));
         QCOMPARE(rightRows.count(), 1);
-        QCOMPARE(rightRows.first().toMap()[QStringLiteral("tag")].toString(), QStringLiteral("RIGHT_ONLY"));
+        QCOMPARE(rightRows.first()[QStringLiteral("tag")].toString(), QStringLiteral("RIGHT_ONLY"));
 
         // ...and neither of them is the fixture file database
         const Query fileQuery(fixtureDatabase(), TARGET_TABLE);
         QCOMPARE(fileQuery.select({QStringLiteral("_id")})
                      .where(OP::EQ(QStringLiteral("_id"), 1))
-                     .perform()
+                     .execute().rows
                      .count(),
                  1);
     }
@@ -3697,15 +3843,15 @@ void sqlbuilder_unit_test::test_query_move()
         Query moved(std::move(original));
 
         // a builder prepared before the move keeps working on the moved-to Query...
-        const auto rows = std::move(prepared).perform();
+        const auto rows = std::move(prepared).execute().rows;
         QVERIFY2(!moved.hasError(), qPrintable(moved.lastError().text()));
         QCOMPARE(rows.count(), 1);
-        QCOMPARE(rows.first().toMap()[QStringLiteral("name")].toString(), QStringLiteral("NAME_2"));
+        QCOMPARE(rows.first()[QStringLiteral("name")].toString(), QStringLiteral("NAME_2"));
         QCOMPARE(moved.tableName(), TARGET_TABLE);
 
         // ...while the moved-from Query reports the misuse instead of dereferencing a null state
         QVERIFY_EXCEPTION_THROWN(original.tableName(), std::logic_error);
-        QVERIFY_EXCEPTION_THROWN(original.performSQL(QStringLiteral("SELECT 1")), std::logic_error);
+        QVERIFY_EXCEPTION_THROWN(original.executeSql(QStringLiteral("SELECT 1")), std::logic_error);
         QVERIFY_EXCEPTION_THROWN(original.select(), std::logic_error);
         QVERIFY_EXCEPTION_THROWN(original.lastError(), std::logic_error);
 
@@ -3718,7 +3864,7 @@ void sqlbuilder_unit_test::test_query_move()
         Query& alias = reassigned;
         reassigned = std::move(alias);
         QCOMPARE(reassigned.tableName(), TARGET_TABLE);
-        QCOMPARE(reassigned.select({QStringLiteral("_id")}).limit(1).perform().count(), 1);
+        QCOMPARE(reassigned.select({QStringLiteral("_id")}).limit(1).execute().rows.count(), 1);
     }
 
     // the moved-from objects above are destroyed here: nothing must crash
@@ -3746,20 +3892,26 @@ void sqlbuilder_unit_test::test_generators_outlive_temporary_query()
         auto inserter = Query(db, TARGET_TABLE)
                             .insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")});
 
-        const auto selected = std::move(selector).perform();
+        const auto selected = std::move(selector).execute().rows;
         QCOMPARE(selected.count(), 1);
-        QCOMPARE(selected.first().toMap()[QStringLiteral("name")].toString(), QStringLiteral("NAME_1"));
+        QCOMPARE(selected.first()[QStringLiteral("name")].toString(), QStringLiteral("NAME_1"));
 
         // no row matched: executed fine, zero rows affected
-        QVERIFY(!std::move(deleter).perform());
-        QVERIFY(std::move(updater).perform());
+        const auto deleted = std::move(deleter).execute();
+        QVERIFY(deleted.succeeded());
+        QCOMPARE(deleted.rowsAffected, 0);
+        const auto updated = std::move(updater).execute();
+        QVERIFY(updated.succeeded());
+        QCOMPARE(updated.rowsAffected, 1);
 
         if (m_returningSupported)
         {
-            const auto ids = std::move(inserter)
-                                 .values({42, QStringLiteral("GUID_RETAINED"), QStringLiteral("RETAINED")})
-                                 .perform();
-            QCOMPARE(ids.count(), 1);
+            const auto inserted = std::move(inserter)
+                                      .values({42, QStringLiteral("GUID_RETAINED"), QStringLiteral("RETAINED")})
+                                      .returning({"_id"})
+                                      .execute();
+            QVERIFY(inserted.succeeded());
+            QCOMPARE(inserted.rows.count(), 1);
         }
     }
 
@@ -3808,39 +3960,57 @@ void sqlbuilder_unit_test::test_connection_closed_under_query()
         // predictably. QSqlQuery::exec() alone would only warn here and set no lastError()
         db.close();
 
-        const QSqlQuery raw = query.performSQL(QStringLiteral("SELECT 1"));
+        const QSqlQuery raw = query.executeSql(QStringLiteral("SELECT 1"));
         QVERIFY(!raw.isActive());
         // detached from the closed connection as well, not merely inactive
         QVERIFY(raw.driver() != db.driver());
         QVERIFY(query.hasError());
         QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
 
-        QVERIFY(query.select().perform().isEmpty());
+        using Status = QSqlBuilder::ExecutionResult::Status;
+
+        // The implicit projection is read from the connection: without a usable one that
+        // is a connection error, not a failed compilation
+        const auto unselected = query.select().execute();
+        QCOMPARE(unselected.status, Status::ConnectionError);
+        QVERIFY(unselected.rows.isEmpty());
+        QCOMPARE(unselected.error.type(), QSqlError::ConnectionError);
         QVERIFY(query.hasError());
-        QVERIFY(query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
-                    .values({1, QStringLiteral("GUID_CLOSED"), QStringLiteral("CLOSED")})
-                    .perform()
-                    .isEmpty());
+
+        const auto uninserted = query.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+                                    .values({1, QStringLiteral("GUID_CLOSED"), QStringLiteral("CLOSED")})
+                                    .execute();
+        QCOMPARE(uninserted.status, Status::ConnectionError);
+        QVERIFY(uninserted.rows.isEmpty());
+        QCOMPARE(uninserted.rowsAffected, -1);
         QVERIFY(query.hasError());
-        QVERIFY(!query.delete_(OP::EQ(QStringLiteral("_id"), 1)).perform());
+
+        const auto undeleted = query.delete_(OP::EQ(QStringLiteral("_id"), 1)).execute();
+        QCOMPARE(undeleted.status, Status::ConnectionError);
+        QCOMPARE(undeleted.rowsAffected, -1);
         QVERIFY(query.hasError());
-        QVERIFY(!query.update({{QStringLiteral("descr"), QStringLiteral("CLOSED")}})
-                    .where(OP::EQ(QStringLiteral("_id"), 1))
-                    .perform());
+
+        const auto unupdated = query.update({{QStringLiteral("descr"), QStringLiteral("CLOSED")}})
+                                   .where(OP::EQ(QStringLiteral("_id"), 1))
+                                   .execute();
+        QCOMPARE(unupdated.status, Status::ConnectionError);
+        QCOMPARE(unupdated.rowsAffected, -1);
         QVERIFY(query.hasError());
-        QVERIFY(!query.transact([]{}));
-        QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
+
+        const auto unbegun = query.transact([]{});
+        QCOMPARE(unbegun.status, QSqlBuilder::TransactionStatus::BeginFailed);
+        QVERIFY(!unbegun);
         QVERIFY(query.tableColumnNames(TARGET_TABLE).isEmpty());
 
         // nothing was executed behind the closed connection; no automatic
         // reconnect either, the owner reopens and the Query keeps working.
         // The recorded error is only replaced by the next statement, as usual.
         QVERIFY(db.open());
-        QVERIFY(query.performSQL(QStringLiteral("SELECT 1")).isActive());
+        QVERIFY(query.executeSql(QStringLiteral("SELECT 1")).isActive());
         QVERIFY(!query.hasError());
         QCOMPARE(query.select({QStringLiteral("_id")})
                      .where(OP::EQ(QStringLiteral("name"), QStringLiteral("CLOSED")))
-                     .perform()
+                     .execute().rows
                      .count(),
                  0);
     }
@@ -3870,7 +4040,7 @@ void sqlbuilder_unit_test::test_removed_connection_never_falls_back()
         QSqlDatabase::removeDatabase(QStringLiteral("removed_db"));
 
         // the original statement is not executed anywhere...
-        QSqlQuery failed = query.performSQL(QStringLiteral("INSERT INTO witness VALUES (1)"));
+        QSqlQuery failed = query.executeSql(QStringLiteral("INSERT INTO witness VALUES (1)"));
         QVERIFY(!failed.isActive());
         QVERIFY(query.hasError());
         QVERIFY(query.lastError().type() == QSqlError::ConnectionError);
@@ -3884,7 +4054,8 @@ void sqlbuilder_unit_test::test_removed_connection_never_falls_back()
         QVERIFY(!failed.prepare(QStringLiteral("INSERT INTO witness VALUES (3)")));
         QVERIFY(!failed.exec());
 
-        QVERIFY(!query.transact([]{}));
+        const auto unbegun = query.transact([]{});
+        QCOMPARE(unbegun.status, QSqlBuilder::TransactionStatus::BeginFailed);
         QVERIFY(query.hasError());
 
         // nothing leaked onto the default connection
@@ -3957,9 +4128,9 @@ void sqlbuilder_unit_test::test_connection_thread_affinity()
             ok = ok && setup.exec(QStringLiteral("INSERT INTO marker (tag) VALUES ('%1')").arg(markers[index]));
 
             const Query query(db, QStringLiteral("marker"));
-            const auto rows = query.select().perform();
+            const auto rows = query.select().execute().rows;
             ok = ok && !query.hasError() && rows.count() == 1
-                 && rows.first().toMap()[QStringLiteral("tag")].toString() == markers[index];
+                 && rows.first()[QStringLiteral("tag")].toString() == markers[index];
 
             db.close();
         }
@@ -3999,23 +4170,23 @@ void sqlbuilder_unit_test::test_foreign_thread_execution_rejected()
                 refused += query.hasError() && query.lastError().type() == QSqlError::ConnectionError;
             };
 
-            borrowed.performSQL(QStringLiteral("SELECT 1"));
+            borrowed.executeSql(QStringLiteral("SELECT 1"));
             countRefusal(borrowed);
 
-            borrowed.select({QStringLiteral("_id")}).limit(1).perform();
+            borrowed.select({QStringLiteral("_id")}).limit(1).execute().rows;
             countRefusal(borrowed);
 
             borrowed.insert({QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
                 .values({1, QStringLiteral("FOREIGN"), QStringLiteral("FOREIGN")})
-                .perform();
+                .execute();
             countRefusal(borrowed);
 
             borrowed.update({{QStringLiteral("descr"), QStringLiteral("FOREIGN")}})
                 .where(OP::EQ(QStringLiteral("_id"), 1))
-                .perform();
+                .execute();
             countRefusal(borrowed);
 
-            borrowed.delete_(OP::EQ(QStringLiteral("_id"), 1)).perform();
+            borrowed.delete_(OP::EQ(QStringLiteral("_id"), 1)).execute();
             countRefusal(borrowed);
 
             borrowed.transact([]{});
@@ -4028,13 +4199,13 @@ void sqlbuilder_unit_test::test_foreign_thread_execution_rejected()
         // nothing was executed in the foreign thread...
         const auto rows = borrowed.select({QStringLiteral("descr")})
                               .where(OP::EQ(QStringLiteral("_id"), 1))
-                              .perform();
+                              .execute().rows;
         QVERIFY2(!borrowed.hasError(), qPrintable(borrowed.lastError().text()));
         QCOMPARE(rows.count(), 1);
-        QVERIFY(rows.first().toMap()[QStringLiteral("descr")].toString().isEmpty());
+        QVERIFY(rows.first()[QStringLiteral("descr")].toString().isEmpty());
 
         // ...and the connection still works in its own thread
-        QVERIFY(borrowed.performSQL(QStringLiteral("SELECT 1")).isActive());
+        QVERIFY(borrowed.executeSql(QStringLiteral("SELECT 1")).isActive());
     }
 
     QSqlDatabase::removeDatabase(QStringLiteral("foreign_db"));
@@ -4083,7 +4254,7 @@ void sqlbuilder_unit_test::test_transaction_survives_query_reassignment()
     const auto committedRows = [](const QString& connection, const QString& name)
     {
         const Query counter(QSqlDatabase::database(connection, false), TARGET_TABLE);
-        return counter.select({QStringLiteral("_id")}).where(OP::EQ(QStringLiteral("name"), name)).perform().count();
+        return counter.select({QStringLiteral("_id")}).where(OP::EQ(QStringLiteral("name"), name)).execute().rows.count();
     };
 
     {
@@ -4094,14 +4265,14 @@ void sqlbuilder_unit_test::test_transaction_survives_query_reassignment()
         // connection, so nothing but the transaction itself holds the first
         // context any more
         Query query(dbA, TARGET_TABLE);
-        const bool committed = query.transact([&]{
-            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        const auto commit = query.transact([&]{
+            query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                             "(62, 'GUID_REASSIGNED', 'TRX_REASSIGNED_COMMIT')"));
             QVERIFY(!query.hasError());
 
             query = Query(dbB, SECOND_TABLE);
         });
-        QVERIFY(committed);
+        QCOMPARE(commit.status, QSqlBuilder::TransactionStatus::Committed);
         QCOMPARE(query.tableName(), SECOND_TABLE);
         QCOMPARE(committedRows(QStringLiteral("trx_db_a"), QStringLiteral("TRX_REASSIGNED_COMMIT")), 1);
         QCOMPARE(committedRows(QStringLiteral("trx_db_b"), QStringLiteral("TRX_REASSIGNED_COMMIT")), 1);
@@ -4109,34 +4280,34 @@ void sqlbuilder_unit_test::test_transaction_survives_query_reassignment()
         // rollback: a failure recorded on the first connection must still count
         // after the Query has moved on to the second one
         query = Query(dbA, TARGET_TABLE);
-        const bool rolledBack = query.transact([&]{
-            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        const auto rollback = query.transact([&]{
+            query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                             "(63, 'GUID_REASSIGNED', 'TRX_REASSIGNED_ROLLBACK')"));
             QVERIFY(!query.hasError());
 
             // NOT NULL violation on the same connection
-            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+            query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                             "(64, NULL, 'TRX_REASSIGNED_ROLLBACK')"));
             QVERIFY(query.hasError());
 
             query = Query(dbB, SECOND_TABLE);
         });
-        QVERIFY(!rolledBack);
+        QCOMPARE(rollback.status, QSqlBuilder::TransactionStatus::RolledBack);
         QCOMPARE(committedRows(QStringLiteral("trx_db_a"), QStringLiteral("TRX_REASSIGNED_ROLLBACK")), 0);
 
         // moved-from: the Query is emptied inside the callback and the context
         // is released right there; nothing may throw and the transaction must
         // still be finalized on the original connection
         query = Query(dbA, TARGET_TABLE);
-        const bool finalized = query.transact([&]{
-            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        const auto finalized = query.transact([&]{
+            query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                             "(65, 'GUID_REASSIGNED', 'TRX_REASSIGNED_MOVED')"));
             QVERIFY(!query.hasError());
 
             Query sink(std::move(query));
             Q_UNUSED(sink)
         });
-        QVERIFY(finalized);
+        QCOMPARE(finalized.status, QSqlBuilder::TransactionStatus::Committed);
         QVERIFY_EXCEPTION_THROWN(query.tableName(), std::logic_error);
         QCOMPARE(committedRows(QStringLiteral("trx_db_a"), QStringLiteral("TRX_REASSIGNED_MOVED")), 1);
     }
@@ -4156,14 +4327,14 @@ void sqlbuilder_unit_test::test_transaction_tracks_first_failure()
     // A failure used to be hidden by the last error only: the next successful
     // statement overwrote it and the failed statement's work was committed
     QSqlError original;
-    const auto result = query.withTransaction([&]{
-        query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+    const auto result = query.transact([&]{
+        query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                         "(57, NULL, 'TRX_HIDDEN_FAILURE')"));
         QVERIFY(query.hasError());
         original = query.lastError();
 
         // Nothing more reaches the driver on the connection: neither raw SQL...
-        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        QVERIFY(!query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                  "(58, 'GUID_TR5', 'TRX_HIDDEN_FAILURE_OK')")).isActive());
         QVERIFY(query.hasError());
         QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
@@ -4189,7 +4360,7 @@ void sqlbuilder_unit_test::test_transaction_tracks_first_failure()
 
     const auto rows = query.select({QStringLiteral("name")})
                           .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_HIDDEN_FAILURE_OK")))
-                          .perform();
+                          .execute().rows;
     QVERIFY(!query.hasError());
     QVERIFY(rows.isEmpty());
 }
@@ -4214,7 +4385,7 @@ void sqlbuilder_unit_test::test_transaction_stops_after_failure()
         Query a(db, QStringLiteral("t"));
         Query b(db, QStringLiteral("t"));
         Query bystander(QSqlDatabase::database(QStringLiteral("trx_bystander"), false), QStringLiteral("t"));
-        QVERIFY(bystander.performSQL(QStringLiteral("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")).isActive());
+        QVERIFY(bystander.executeSql(QStringLiteral("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")).isActive());
 
         const auto set = [](Query& query, int value) {
             return query.update({{QStringLiteral("v"), value}})
@@ -4223,7 +4394,7 @@ void sqlbuilder_unit_test::test_transaction_stops_after_failure()
         };
 
         QSqlError conflict;
-        const auto result = a.withTransaction([&]{
+        const auto result = a.transact([&]{
             QCOMPARE(set(a, 11).status, QSqlBuilder::ExecutionResult::Status::Success);
 
             // UNIQUE conflict with row 2: the ROLLBACK conflict clause ends the whole transaction
@@ -4237,12 +4408,14 @@ void sqlbuilder_unit_test::test_transaction_stops_after_failure()
             QCOMPARE(refused.status, QSqlBuilder::ExecutionResult::Status::TransactionFailed);
             QCOMPARE(refused.rowsAffected, -1);
             QVERIFY(refused.error.databaseText().contains(conflict.databaseText()));
-            QVERIFY(a.select({QStringLiteral("v")}).perform().isEmpty());
+            const auto unselected = a.select({QStringLiteral("v")}).execute();
+            QCOMPARE(unselected.status, QSqlBuilder::SelectResult::Status::TransactionFailed);
+            QVERIFY(unselected.rows.isEmpty());
             QCOMPARE(a.lastError().type(), QSqlError::TransactionError);
-            QVERIFY(!b.performSQL(QStringLiteral("UPDATE t SET v = 13 WHERE id = 1")).isActive());
+            QVERIFY(!b.executeSql(QStringLiteral("UPDATE t SET v = 13 WHERE id = 1")).isActive());
 
             // Another connection is not affected
-            QVERIFY(bystander.performSQL(QStringLiteral("INSERT INTO t VALUES (1, 10)")).isActive());
+            QVERIFY(bystander.executeSql(QStringLiteral("INSERT INTO t VALUES (1, 10)")).isActive());
             QVERIFY(!bystander.hasError());
         });
 
@@ -4270,11 +4443,11 @@ void sqlbuilder_unit_test::test_transaction_failed_call_without_error()
 
     // QSQLITE fails exec() of an empty statement without recording an error:
     // the returned flag alone has to fail the transaction
-    const auto result = query.withTransaction([&]{
-        QVERIFY(query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+    const auto result = query.transact([&]{
+        QVERIFY(query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                 "(79, 'GUID_EMPTY', 'TRX_EMPTY')")).isActive());
 
-        QVERIFY(!query.performSQL(QString()).isActive());
+        QVERIFY(!query.executeSql(QString()).isActive());
         QVERIFY(query.hasError());
     });
     QCOMPARE(result.status, QSqlBuilder::TransactionStatus::RolledBack);
@@ -4285,7 +4458,7 @@ void sqlbuilder_unit_test::test_transaction_failed_call_without_error()
 
     QVERIFY(query.select({QStringLiteral("name")})
                 .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_EMPTY")))
-                .perform().isEmpty());
+                .execute().rows.isEmpty());
     QVERIFY(!query.hasError());
 }
 
@@ -4305,14 +4478,16 @@ void sqlbuilder_unit_test::test_transaction_participation()
         // from a temporary Query. The failure through B decides the outcome,
         // and nothing sent after it reaches the driver any more.
         QSqlError original;
-        const auto result = a.withTransaction([&]{
-            QVERIFY(a.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        const auto result = a.transact([&]{
+            QVERIFY(a.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                "(67, 'GUID_PART', 'TRX_PARTICIPATION')")).isActive());
 
             const auto null = typedNullString();
-            QVERIFY(!b.update({{QStringLiteral("guid"), null}})
-                        .where(OP::EQ(QStringLiteral("_id"), 1))
-                        .perform());
+            const auto failed = b.update({{QStringLiteral("guid"), null}})
+                                    .where(OP::EQ(QStringLiteral("_id"), 1))
+                                    .execute();
+            QVERIFY(!failed);
+            QCOMPARE(failed.status, QSqlBuilder::ExecutionResult::Status::ExecError);
             QVERIFY(b.hasError());
             original = b.lastError();
 
@@ -4323,7 +4498,7 @@ void sqlbuilder_unit_test::test_transaction_participation()
             QCOMPARE(refused.status, QSqlBuilder::ExecutionResult::Status::TransactionFailed);
             QVERIFY(refused.error.databaseText().contains(original.databaseText()));
 
-            QVERIFY(!a.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+            QVERIFY(!a.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                  "(69, 'GUID_PART', 'TRX_PARTICIPATION')")).isActive());
             QVERIFY(a.hasError());
             QCOMPARE(a.lastError().type(), QSqlError::TransactionError);
@@ -4339,16 +4514,16 @@ void sqlbuilder_unit_test::test_transaction_participation()
 
         const auto written = a.select({QStringLiteral("_id")})
                                  .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_PARTICIPATION")))
-                                 .perform();
+                                 .execute().rows;
         QVERIFY2(!a.hasError(), qPrintable(a.lastError().text()));
         QVERIFY(written.isEmpty());
 
         const auto touched = a.select({QStringLiteral("descr")})
                                   .where(OP::EQ(QStringLiteral("name"), QStringLiteral("NAME_1")))
-                                  .perform();
+                                  .execute().rows;
         QVERIFY(!a.hasError());
         QCOMPARE(touched.count(), 1);
-        QVERIFY(touched.first().toMap().value(QStringLiteral("descr")).isNull());
+        QVERIFY(touched.first().value(QStringLiteral("descr")).isNull());
     }
 
     QSqlDatabase::removeDatabase(QStringLiteral("trx_shared"));
@@ -4360,7 +4535,7 @@ void sqlbuilder_unit_test::test_transaction_ignores_unrelated_failures()
 
     // an error recorded before the transaction is not part of it
     Query query(fixtureDatabase(), TARGET_TABLE);
-    query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES (70, NULL, 'TRX_STALE')"));
+    query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES (70, NULL, 'TRX_STALE')"));
     QVERIFY(query.hasError());
 
     QVERIFY(!addConnection(QStringLiteral("trx_elsewhere"), QStringLiteral(":memory:")).isEmpty());
@@ -4375,15 +4550,15 @@ void sqlbuilder_unit_test::test_transaction_ignores_unrelated_failures()
 
         // ...and neither is a failure on another connection during the
         // transaction, where a transaction of its own is independent
-        const auto result = query.withTransaction([&]{
-            QVERIFY(query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        const auto result = query.transact([&]{
+            QVERIFY(query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                    "(71, 'GUID_STALE', 'TRX_STALE_COMMIT')")).isActive());
 
-            elsewhere.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES (2, NULL, 'IGNORED')"));
+            elsewhere.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES (2, NULL, 'IGNORED')"));
             QVERIFY(elsewhere.hasError());
 
-            const auto inner = elsewhere.withTransaction([&]{
-                QVERIFY(elsewhere.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+            const auto inner = elsewhere.transact([&]{
+                QVERIFY(elsewhere.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                             "(3, 'OTHER', 'TRX_ELSEWHERE')")).isActive());
             });
             QCOMPARE(inner.status, QSqlBuilder::TransactionStatus::Committed);
@@ -4394,11 +4569,11 @@ void sqlbuilder_unit_test::test_transaction_ignores_unrelated_failures()
 
         QCOMPARE(query.select({QStringLiteral("name")})
                      .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_STALE_COMMIT")))
-                     .perform().count(), 1);
+                     .execute().rows.count(), 1);
         QVERIFY(!query.hasError());
         QCOMPARE(elsewhere.select({QStringLiteral("name")})
                      .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_ELSEWHERE")))
-                     .perform().count(), 1);
+                     .execute().rows.count(), 1);
         QVERIFY(!elsewhere.hasError());
     }
 
@@ -4418,7 +4593,7 @@ void sqlbuilder_unit_test::test_transaction_exception_rolls_back()
     try
     {
         query.transact([&]{
-            query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+            query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                             "(74, 'GUID_THROW', 'TRX_EXCEPTION')"));
             QVERIFY(!query.hasError());
             throw std::runtime_error("boom");
@@ -4429,20 +4604,20 @@ void sqlbuilder_unit_test::test_transaction_exception_rolls_back()
         caught = true;
         rolledBack = query.select({QStringLiteral("name")})
                          .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_EXCEPTION")))
-                         .perform().isEmpty();
+                         .execute().rows.isEmpty();
     }
     QVERIFY(caught);
     QVERIFY2(rolledBack, "the exception left the transaction open");
 
     // the connection is free for the next transaction
-    const auto next = query.withTransaction([&]{
-        query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+    const auto next = query.transact([&]{
+        query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                         "(75, 'GUID_THROW', 'TRX_AFTER_EXCEPTION')"));
     });
     QCOMPARE(next.status, QSqlBuilder::TransactionStatus::Committed);
     QCOMPARE(query.select({QStringLiteral("name")})
                  .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_AFTER_EXCEPTION")))
-                 .perform().count(), 1);
+                 .execute().rows.count(), 1);
 }
 
 void sqlbuilder_unit_test::test_transaction_finish_failures()
@@ -4457,8 +4632,8 @@ void sqlbuilder_unit_test::test_transaction_finish_failures()
 
         // The connection is closed inside the transaction: neither COMMIT nor
         // the ROLLBACK after it can be done, and nothing is reported committed
-        const auto commit = query.withTransaction([&]{
-            QVERIFY(query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        const auto commit = query.transact([&]{
+            QVERIFY(query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                    "(76, 'GUID_CLOSED', 'TRX_COMMIT_FAILED')")).isActive());
             db.close();
         });
@@ -4470,15 +4645,15 @@ void sqlbuilder_unit_test::test_transaction_finish_failures()
         QVERIFY(db.open());
         QVERIFY(query.select({QStringLiteral("name")})
                     .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_COMMIT_FAILED")))
-                    .perform().isEmpty());
+                    .execute().rows.isEmpty());
 
         // ...and when an operation fails after the connection is gone, that
         // operation's error is kept and the failed ROLLBACK is reported with it
-        const auto rollback = query.withTransaction([&]{
-            QVERIFY(query.performSQL(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
+        const auto rollback = query.transact([&]{
+            QVERIFY(query.executeSql(QStringLiteral("INSERT INTO some_object (_otype, guid, name) VALUES "
                                                    "(77, 'GUID_CLOSED', 'TRX_ROLLBACK_FAILED')")).isActive());
             db.close();
-            query.performSQL(QStringLiteral("SELECT 1"));
+            query.executeSql(QStringLiteral("SELECT 1"));
             QVERIFY(query.hasError());
         });
         QCOMPARE(rollback.status, QSqlBuilder::TransactionStatus::RollbackFailed);
@@ -4500,7 +4675,7 @@ void sqlbuilder_unit_test::test_transaction_finish_failures()
         QVERIFY(db.open());
         QVERIFY(query.select({QStringLiteral("name")})
                     .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_ROLLBACK_FAILED")))
-                    .perform().isEmpty());
+                    .execute().rows.isEmpty());
     }
 
     QSqlDatabase::removeDatabase(QStringLiteral("trx_broken"));
@@ -4517,7 +4692,7 @@ void sqlbuilder_unit_test::test_unconditional_update_requires_opt_in()
     const auto marked = [&] {
         return query.select({QStringLiteral("id")})
                    .where(OP::EQ(QStringLiteral("note"), QStringLiteral("BULK")))
-                   .perform().count();
+                   .execute().rows.count();
     };
 
     // refused before it reaches the driver
@@ -4528,17 +4703,17 @@ void sqlbuilder_unit_test::test_unconditional_update_requires_opt_in()
     QCOMPARE(refused.rowsAffected, -1);
     QCOMPARE(refused.error.type(), QSqlError::StatementError);
     QVERIFY(!refused);
-    QVERIFY(!query.update({{QStringLiteral("note"), QStringLiteral("BULK")}}).perform());
+    QVERIFY(!query.update({{QStringLiteral("note"), QStringLiteral("BULK")}}).execute());
     QCOMPARE(marked(), 0);
 
     // ...and inside a transaction it is a failure like any other
-    const auto result = query.withTransaction([&]{
-        QVERIFY(query.performSQL(QStringLiteral("INSERT INTO bulk_sample (label) VALUES ('D')")).isActive());
-        QVERIFY(!query.update({{QStringLiteral("note"), QStringLiteral("BULK")}}).perform());
+    const auto result = query.transact([&]{
+        QVERIFY(query.executeSql(QStringLiteral("INSERT INTO bulk_sample (label) VALUES ('D')")).isActive());
+        QVERIFY(!query.update({{QStringLiteral("note"), QStringLiteral("BULK")}}).execute());
     });
     QCOMPARE(result.status, QSqlBuilder::TransactionStatus::RolledBack);
     QCOMPARE(result.error.type(), QSqlError::StatementError);
-    QCOMPARE(query.select({"id"}).perform().count(), 3);
+    QCOMPARE(query.select({"id"}).execute().rows.count(), 3);
 
     // allRows() is the explicit way to rewrite the whole table
     const auto all = query.update({{QStringLiteral("note"), QStringLiteral("BULK")}}).allRows().execute();
@@ -4551,7 +4726,7 @@ void sqlbuilder_unit_test::test_unconditional_update_requires_opt_in()
     const auto purged = query.delete_(OP::Clause::trustedSql(QStringLiteral("1 = 1"))).execute();
     QVERIFY(purged.succeeded());
     QCOMPARE(purged.rowsAffected, 3);
-    QCOMPARE(query.select({"id"}).perform().count(), 0);
+    QCOMPARE(query.select({"id"}).execute().rows.count(), 0);
 }
 
 void sqlbuilder_unit_test::test_write_result_distinguishes_zero_rows()
@@ -4573,10 +4748,6 @@ void sqlbuilder_unit_test::test_write_result_distinguishes_zero_rows()
     QVERIFY(none.succeeded());
     QVERIFY(none);
     QVERIFY(!query.hasError());
-    // the legacy perform() cannot tell it from an error, hence execute()
-    QVERIFY(!query.update({{QStringLiteral("label"), QStringLiteral("NONE")}})
-                .where(OP::EQ(QStringLiteral("id"), -11))
-                .perform());
 
     QCOMPARE(query.update({{QStringLiteral("label"), QStringLiteral("ONE")}})
                  .where(OP::EQ(QStringLiteral("id"), 2))
@@ -4594,7 +4765,7 @@ void sqlbuilder_unit_test::test_write_result_distinguishes_zero_rows()
     QCOMPARE(query.lastError().text(), failed.error.text());
     QCOMPARE(query.select({QStringLiteral("label")})
                  .where(OP::EQ(QStringLiteral("id"), 1))
-                 .perform().first().toMap().value(QStringLiteral("label")).toString(),
+                 .execute().rows.first().value(QStringLiteral("label")).toString(),
              QStringLiteral("ONE"));
 
     // a builder retained from a temporary Query has no Query left to ask for lastError()
@@ -4604,6 +4775,140 @@ void sqlbuilder_unit_test::test_write_result_distinguishes_zero_rows()
     QCOMPARE(deleted.status, QSqlBuilder::ExecutionResult::Status::Success);
     QCOMPARE(deleted.rowsAffected, 0);
     QVERIFY(!deleted.error.isValid());
+}
+
+void sqlbuilder_unit_test::test_select_result_distinguishes_empty_from_failure()
+{
+    using Status = QSqlBuilder::ExecutionResult::Status;
+    using QSqlBuilder::SelectResult;
+    SKIP_WITHOUT_SQLITE();
+
+    // A result is no container and no scalar: its rows are read through `rows` alone
+    static_assert(!std::is_convertible_v<SelectResult, QVariantList>);
+    static_assert(!std::is_convertible_v<SelectResult, QVariantMap>);
+    static_assert(!std::is_convertible_v<SelectResult, bool>);
+    static_assert(std::is_constructible_v<bool, const SelectResult&>);
+    static_assert(!std::is_invocable_v<Begins, SelectResult>);
+    static_assert(!std::is_invocable_v<SubscriptOf, SelectResult, int>);
+
+    Query query(fixtureDatabase(), TARGET_TABLE);
+
+    // Nothing matches: the statement ran, so this is a success with no rows and no error
+    const auto none = query.select({QStringLiteral("_id")}).where(OP::EQ(QStringLiteral("_id"), -11)).execute();
+    QCOMPARE(none.status, Status::Success);
+    QVERIFY(none.rows.isEmpty());
+    QVERIFY(!none.error.isValid());
+    QVERIFY(none.succeeded());
+    QVERIFY(none);
+    QVERIFY(!query.hasError());
+
+    // LIMIT 1 is a collection of at most one row, never a scalar: with a row, and without
+    const auto one = query.select({QStringLiteral("_id")}).where(OP::GT(QStringLiteral("_id"), 3)).limit(1).execute();
+    QVERIFY(one);
+    QCOMPARE(one.rows.count(), 1);
+    const auto noOne = query.select({QStringLiteral("_id")}).where(OP::EQ(QStringLiteral("_id"), -11)).limit(1).execute();
+    QVERIFY(noOne);
+    QVERIFY(noOne.rows.isEmpty());
+
+    // An unknown column: the driver's error, which it reports when preparing or when
+    // executing; the rows are as absent as above, and only the result tells the two apart
+    const auto missing = query.select({QStringLiteral("no_such_column")}).execute();
+    QVERIFY(!missing);
+    QVERIFY(missing.status == Status::PrepareError || missing.status == Status::ExecError);
+    QVERIFY(missing.rows.isEmpty());
+    QVERIFY(missing.error.isValid());
+    QCOMPARE(query.lastError().text(), missing.error.text());
+
+    // A statement the library refuses: nothing reaches the driver, and the reason is the build's
+    const auto duplicate = query.select(QSqlBuilder::TableRef(TARGET_TABLE),
+                                        {QSqlBuilder::ColumnRef(QStringLiteral("_id")),
+                                         QSqlBuilder::RawSql(QStringLiteral("0")).as(QStringLiteral("_id"))})
+                               .execute();
+    QCOMPARE(duplicate.status, Status::CompileError);
+    QVERIFY(duplicate.rows.isEmpty());
+    QCOMPARE(query.lastError().databaseText(), duplicate.error.databaseText());
+    QVERIFY(duplicate.error.databaseText().contains(QStringLiteral("Duplicate SELECT result name")));
+
+    // ...and one attempted after its transaction has failed: not sent, and the result says so
+    const auto transaction = query.transact([&] {
+        query.executeSql(QStringLiteral(
+            "INSERT INTO some_object (_otype, guid, name) VALUES (9, NULL, 'TRX_SELECT')"));
+        QVERIFY(query.hasError());
+
+        const auto refused = query.select({QStringLiteral("_id")}).execute();
+        QCOMPARE(refused.status, Status::TransactionFailed);
+        QVERIFY(refused.rows.isEmpty());
+        QVERIFY(refused.error.isValid());
+    });
+    QCOMPARE(transaction.status, QSqlBuilder::TransactionStatus::RolledBack);
+    const auto rolledBack = query.select({QStringLiteral("_id")})
+                                .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_SELECT")))
+                                .execute();
+    QVERIFY(rolledBack);
+    QVERIFY(rolledBack.rows.isEmpty());
+}
+
+void sqlbuilder_unit_test::test_transact_takes_named_and_temporary_callbacks()
+{
+    SKIP_WITHOUT_SQLITE();
+
+    Query query(fixtureDatabase(), TARGET_TABLE);
+    const auto count = [&](const QString& name) {
+        return query.select({QStringLiteral("_id")})
+            .where(OP::EQ(QStringLiteral("name"), name))
+            .execute().rows.count();
+    };
+
+    // A named lambda runs as it is, and again: it is not moved from
+    const auto write = [&] {
+        query.executeSql(QStringLiteral(
+            "INSERT INTO some_object (_otype, guid, name) VALUES (81, 'GUID_NAMED', 'TRX_CALLBACK')"));
+        QVERIFY(!query.hasError());
+    };
+    QVERIFY(query.transact(write).committed());
+    QVERIFY(query.transact(write).committed());
+    QCOMPARE(count(QStringLiteral("TRX_CALLBACK")), 2);
+
+    // A named std::function, an lvalue
+    const std::function<void()> function = write;
+    QVERIFY(query.transact(function).committed());
+    QCOMPARE(count(QStringLiteral("TRX_CALLBACK")), 3);
+
+    // A temporary
+    QVERIFY(query.transact([&] { write(); }).committed());
+    QCOMPARE(count(QStringLiteral("TRX_CALLBACK")), 4);
+
+    // Whatever the callable, a failure in it still rolls the transaction back
+    const auto failing = [&] {
+        query.executeSql(QStringLiteral(
+            "INSERT INTO some_object (_otype, guid, name) VALUES (82, NULL, 'TRX_CALLBACK_BAD')"));
+    };
+    const auto rollback = query.transact(failing);
+    QCOMPARE(rollback.status, QSqlBuilder::TransactionStatus::RolledBack);
+    QVERIFY(rollback.error.isValid());
+    QVERIFY(!rollback.rollbackError.isValid());
+    QVERIFY(!rollback);
+    QCOMPARE(count(QStringLiteral("TRX_CALLBACK_BAD")), 0);
+}
+
+void sqlbuilder_unit_test::test_legacy_entry_points_removed()
+{
+    // Step 3 of #27: execute() is the one way to run a statement, and nothing of the old
+    // names is left to call or read, on any builder
+    static_assert(!std::is_invocable_v<Performs, Selector>);
+    static_assert(!std::is_invocable_v<Performs, Updater>);
+    static_assert(!std::is_invocable_v<Performs, Deleter>);
+    static_assert(!std::is_invocable_v<Performs, InserterPerformer>);
+    static_assert(!std::is_invocable_v<Performs, QSqlBuilder::TypedInserterPerformer<int>>);
+    static_assert(!std::is_invocable_v<RawSqlOf, Query, QString>);
+    static_assert(!std::is_invocable_v<TransactionOf, Query, std::function<void()>>);
+    static_assert(!std::is_invocable_v<GeneratedIdOf, QSqlBuilder::InsertResult>);
+
+    // ...and what replaced them is there, each statement with the result that is its own
+    static_assert(std::is_same_v<std::invoke_result_t<Executes, Selector>, QSqlBuilder::SelectResult>);
+    static_assert(std::is_same_v<std::invoke_result_t<Executes, Updater>, QSqlBuilder::ExecutionResult>);
+    static_assert(std::is_same_v<std::invoke_result_t<Executes, Deleter>, QSqlBuilder::ExecutionResult>);
+    static_assert(std::is_same_v<std::invoke_result_t<Executes, InserterPerformer>, QSqlBuilder::InsertResult>);
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)

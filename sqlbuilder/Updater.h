@@ -126,14 +126,10 @@ public:
     QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
 
     /*!
-     * \brief perform   -- executes the generated query
-     * \return          -- success/failure of the query (affected rows > 0)
-     */
-    bool perform() &&;
-
-    /*!
      * \brief execute   -- executes the generated query
-     * \return          -- the affected-row count, zero included, or the error
+     * \return          -- the affected-row count, zero included, or the error; a count of
+     *                     zero is a statement that ran and matched no row, -1 one the driver
+     *                     reports no count for
      */
     QSqlBuilder::ExecutionResult execute() &&;
 

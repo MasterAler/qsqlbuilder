@@ -534,7 +534,7 @@ bool seedRows(const QSqlDatabase& db, const QString& table, const QString& engin
     }
 
     Query seeder(db);
-    if (!seeder.performSQL(QStringLiteral("INSERT INTO %1 (k, label, amount, flag) VALUES %2")
+    if (!seeder.executeSql(QStringLiteral("INSERT INTO %1 (k, label, amount, flag) VALUES %2")
                                .arg(table, tuples.join(QStringLiteral(", "))))
              .isActive())
     {
@@ -544,15 +544,15 @@ bool seedRows(const QSqlDatabase& db, const QString& table, const QString& engin
     return true;
 }
 
-QStringList columnValues(const QVariantList& rows, const QString& column)
+QStringList columnValues(const QList<QVariantMap>& rows, const QString& column)
 {
     QStringList values;
-    for (const QVariant& row : rows)
-        values.append(row.toMap().value(column).toString());
+    for (const QVariantMap& row : rows)
+        values.append(row.value(column).toString());
     return values;
 }
 
-QStringList resultKeys(const QVariantList& rows)
+QStringList resultKeys(const QList<QVariantMap>& rows)
 {
     return columnValues(rows, QStringLiteral("k"));
 }
@@ -1303,7 +1303,7 @@ void RegressionTest::connectedDialectSelection()
 
     const auto sqliteSql = QStringLiteral("SELECT \"reg_values\".\"id\" FROM \"reg_values\" LIMIT -1 OFFSET ?;");
     QVERIFY2(matchesStatement(sqlite.select({"id"}).offset(1).build(), sqliteSql, {1}, &why), qPrintable(why));
-    QVERIFY(sqlite.select({"id"}).offset(1).perform().isEmpty());
+    QVERIFY(sqlite.select({"id"}).offset(1).execute().rows.isEmpty());
     QVERIFY2(!sqlite.hasError(), qPrintable(sqlite.lastError().text()));
     QVERIFY2(matchesStatement(postgres.select(table, {table["id"]}).offset(1).build(), QStringLiteral(
         "SELECT \"reg_values\".\"id\" FROM \"reg_values\" OFFSET ?;"), {1}, &why), qPrintable(why));
@@ -1318,9 +1318,9 @@ void RegressionTest::connectedDialectSelection()
     // and pagination without a sort order refused before anything reaches the driver
     QVERIFY2(matchesStatement(server.insert({"k"}).values({"unwritten"}).returning({"id"}).build(), QStringLiteral(
         "INSERT INTO reg_values (k) OUTPUT INSERTED.[id] VALUES (?);"), {"unwritten"}, &why), qPrintable(why));
-    QVERIFY(server.select({"id"}).offset(1).perform().isEmpty());
+    QVERIFY(server.select({"id"}).offset(1).execute().rows.isEmpty());
     QVERIFY2(server.lastError().databaseText().contains(QStringLiteral("orderBy()")), qPrintable(server.lastError().text()));
-    QVERIFY(sqlite.select({"id"}).perform().isEmpty());
+    QVERIFY(sqlite.select({"id"}).execute().rows.isEmpty());
     QVERIFY2(!sqlite.hasError(), qPrintable(sqlite.lastError().text()));
 }
 
@@ -1346,11 +1346,11 @@ void RegressionTest::sqliteRejectsUnknownWriteColumns()
     QCOMPARE(deleted.status, ExecutionResult::Status::PrepareError);
     QVERIFY2(deleted.error.databaseText().contains(QStringLiteral("misspelled")), qPrintable(deleted.error.text()));
 
-    const auto rows = query.select({"id", "k", "label"}).orderBy("id", Order::ASC).perform();
+    const auto rows = query.select({"id", "k", "label"}).orderBy("id", Order::ASC).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 2);
-    QCOMPARE(rows.at(0).toMap(), (QVariantMap{{"id", 1}, {"k", "first"}, {"label", "alpha"}}));
-    QCOMPARE(rows.at(1).toMap(), (QVariantMap{{"id", 2}, {"k", "second"}, {"label", "beta"}}));
+    QCOMPARE(rows.at(0), (QVariantMap{{"id", 1}, {"k", "first"}, {"label", "alpha"}}));
+    QCOMPARE(rows.at(1), (QVariantMap{{"id", 2}, {"k", "second"}, {"label", "beta"}}));
 }
 
 void RegressionTest::unknownDbms()
@@ -1416,7 +1416,7 @@ void RegressionTest::insertResults()
         : QStringLiteral("CREATE TEMP TABLE %1 (label TEXT NOT NULL, "
                          "code %2 DEFAULT '10101010-2020-3030-4040-505050505050', "
                          "amount BIGINT DEFAULT 5000000000, note TEXT)").arg(noKeyName, codeType);
-    QVERIFY2(noKey.performSQL(noKeyDdl).isActive(), qPrintable(noKey.lastError().text()));
+    QVERIFY2(noKey.executeSql(noKeyDdl).isActive(), qPrintable(noKey.lastError().text()));
 
     const auto plain = noKey.insert({"label"}).values({"plain"}).execute();
     QVERIFY2(plain.succeeded(), qPrintable(plain.error.text()));
@@ -1427,7 +1427,6 @@ void RegressionTest::insertResults()
     QVERIFY2(bulk.succeeded(), qPrintable(bulk.error.text()));
     QCOMPARE(bulk.rowsAffected, 2);
     QVERIFY(bulk.rows.isEmpty());
-    QVERIFY(!bulk.generatedId);
 
     auto returning = noKey.insert({"label"}).values({"returned"}).returning({"code", "amount", "note"});
     if (!fixture.supportsInsertResults())
@@ -1445,7 +1444,7 @@ void RegressionTest::insertResults()
         QCOMPARE(single.rowsAffected, fixture.reportsAffectedRowsWithOutput() ? 1 : -1);
         QCOMPARE(single.rows.size(), 1);
         const auto row = single.rows.constFirst();
-        auto native = noKey.performSQL(QStringLiteral("SELECT code, amount, note FROM %1").arg(noKeyName));
+        auto native = noKey.executeSql(QStringLiteral("SELECT code, amount, note FROM %1").arg(noKeyName));
         QVERIFY2(native.next(), qPrintable(noKey.lastError().text()));
         QCOMPARE(row.value("code"), native.value(0));
         QCOMPARE(row.value("code").userType(), native.value(0).userType());
@@ -1461,7 +1460,6 @@ void RegressionTest::insertResults()
         QVERIFY2(multiple.succeeded(), qPrintable(multiple.error.text()));
         QCOMPARE(multiple.rowsAffected, fixture.reportsAffectedRowsWithOutput() ? 2 : -1);
         QCOMPARE(multiple.rows.size(), 2);
-        QVERIFY(!multiple.generatedId);
         QSet<QString> labels;
         for (const auto& returned : multiple.rows)
         {
@@ -1473,7 +1471,7 @@ void RegressionTest::insertResults()
     }
 
     QSqlError failure;
-    const auto tx = noKey.withTransaction([&] {
+    const auto tx = noKey.transact([&] {
         QVERIFY(noKey.insert({"label"}).values({"rolled back"}).execute());
         const auto refused = noKey.insert({"label"}).values({nullString()}).execute();
         QVERIFY(!refused);
@@ -1484,7 +1482,7 @@ void RegressionTest::insertResults()
     QCOMPARE(tx.status, TransactionStatus::RolledBack);
     QCOMPARE(tx.error, failure);
 
-    const auto stored = noKey.select(TableRef(noKeyName), columns({QStringLiteral("label")})).perform();
+    const auto stored = noKey.select(TableRef(noKeyName), columns({QStringLiteral("label")})).execute().rows;
     QVERIFY2(!noKey.hasError(), qPrintable(noKey.lastError().text()));
     QCOMPARE(stored.size(), fixture.supportsInsertResults() ? 6 : 3);
 
@@ -1495,11 +1493,10 @@ void RegressionTest::insertResults()
               .arg(keysName)
         : QStringLiteral("CREATE TEMP TABLE issue12_keys (code %1 PRIMARY KEY, \"label`text\" TEXT)%2")
               .arg(codeType, engine == QStringLiteral("sqlite") ? QStringLiteral(" WITHOUT ROWID") : QString());
-    QVERIFY2(textKey.performSQL(keysDdl).isActive(), qPrintable(textKey.lastError().text()));
+    QVERIFY2(textKey.executeSql(keysDdl).isActive(), qPrintable(textKey.lastError().text()));
     const auto code = QStringLiteral("11111111-2222-3333-4444-555555555555");
     const auto inserted = textKey.insert({"code"}).values({code}).execute();
     QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
-    QVERIFY(!inserted.generatedId);
     if (fixture.supportsInsertResults())
     {
         const auto secondCode = QStringLiteral("22222222-2222-3333-4444-555555555555");
@@ -1564,17 +1561,18 @@ void RegressionTest::roundtrip()
     QString why;
 
     // INSERT
-    const QList<int> inserted =
-        query.insert({"k", column}).values({name, testCase.value}).perform();
-    QVERIFY2(inserted.size() == 1, qPrintable(tag + query.lastError().text()));
+    const auto inserted = query.insert({"k", column}).values({name, testCase.value}).execute();
+    QVERIFY2(inserted.succeeded(), qPrintable(tag + inserted.error.text()));
+    QCOMPARE(inserted.rowsAffected, 1);
+    QVERIFY(inserted.rows.isEmpty());
 
     // SELECT the stored value back
-    const QVariantList stored =
-        query.select({column}).where(OP::EQ("k", name)).perform();
+    const QList<QVariantMap> stored =
+        query.select({column}).where(OP::EQ("k", name)).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(stored.size(), 1);
     QVERIFY2(roundTripValueEquals(column, testCase.value,
-                                  stored.first().toMap().value(column), wholeSecondTimes, utcWallClock, &why),
+                                  stored.first().value(column), wholeSecondTimes, utcWallClock, &why),
              qPrintable(tag + why));
 
     // WHERE with the case value itself selects the row back: typed
@@ -1584,7 +1582,7 @@ void RegressionTest::roundtrip()
     const bool blobCompareRefused = wholeSecondTimes && column == QLatin1String("payload");
     const auto byValue = query.select({"k"})
                              .where(testCase.value.isNull() ? OP::IS_NULL(column) : OP::EQ(column, testCase.value))
-                             .perform();
+                             .execute().rows;
     if (blobCompareRefused && !testCase.value.isNull())
     {
         QVERIFY(byValue.isEmpty());
@@ -1595,7 +1593,7 @@ void RegressionTest::roundtrip()
     {
         QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
         QCOMPARE(byValue.size(), 1);
-        QCOMPARE(byValue.first().toMap().value(QStringLiteral("k")).toString(), name);
+        QCOMPARE(byValue.first().value(QStringLiteral("k")).toString(), name);
     }
 
     // UPDATE to the second value, read it back and find it by value
@@ -1605,17 +1603,17 @@ void RegressionTest::roundtrip()
     QVERIFY2(updated.succeeded(), qPrintable(tag + updated.error.text()));
     QCOMPARE(updated.rowsAffected, 1);
 
-    const QVariantList after =
-        query.select({column}).where(OP::EQ("k", name)).perform();
+    const QList<QVariantMap> after =
+        query.select({column}).where(OP::EQ("k", name)).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(after.size(), 1);
     QVERIFY2(roundTripValueEquals(column, testCase.second,
-                                  after.first().toMap().value(column), wholeSecondTimes, utcWallClock, &why),
+                                  after.first().value(column), wholeSecondTimes, utcWallClock, &why),
              qPrintable(tag + why));
 
     const auto bySecond = query.select({"k"})
                               .where(testCase.second.isNull() ? OP::IS_NULL(column) : OP::EQ(column, testCase.second))
-                              .perform();
+                              .execute().rows;
     if (blobCompareRefused && !testCase.second.isNull())
     {
         QVERIFY(bySecond.isEmpty());
@@ -1626,14 +1624,14 @@ void RegressionTest::roundtrip()
     {
         QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
         QCOMPARE(bySecond.size(), 1);
-        QCOMPARE(bySecond.first().toMap().value(QStringLiteral("k")).toString(), name);
+        QCOMPARE(bySecond.first().value(QStringLiteral("k")).toString(), name);
     }
 
     // DELETE
     const auto removed = query.delete_(OP::EQ("k", name)).execute();
     QVERIFY2(removed.succeeded(), qPrintable(tag + removed.error.text()));
     QCOMPARE(removed.rowsAffected, 1);
-    const QVariantList leftover = query.select({"k"}).where(OP::EQ("k", name)).perform();
+    const QList<QVariantMap> leftover = query.select({"k"}).where(OP::EQ("k", name)).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(leftover.size(), 0);
 }
@@ -1674,7 +1672,7 @@ void RegressionTest::postgresqlTimestampSemantics()
                                            : QStringLiteral("<no row: %1>").arg(text.lastError().databaseText());
     };
     const auto storedRow = [&query](const QString& k) {
-        return query.select({"stamp", "stamp_instant"}).where(OP::EQ("k", k)).perform();
+        return query.select({"stamp", "stamp_instant"}).where(OP::EQ("k", k)).execute().rows;
     };
 
     // INSERT: the builder stores what a direct prepared QSqlQuery stores
@@ -1697,9 +1695,9 @@ void RegressionTest::postgresqlTimestampSemantics()
     // What that wall clock is depends on the client's zone, since the input is local time.
     const auto utcText = [](const QDateTime& dt) { return dt.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")); };
     QCOMPARE(storedText("stamp", built), utcText(first));
-    QVariantList rows = storedRow(built);
+    QList<QVariantMap> rows = storedRow(built);
     QCOMPARE(rows.size(), 1);
-    const QVariantMap row = rows.first().toMap();
+    const QVariantMap row = rows.first();
     const QDateTime wallClock = row.value(QStringLiteral("stamp")).toDateTime();
     QCOMPARE(wallClock.date(), first.toUTC().date());
     QCOMPARE(wallClock.time(), first.toUTC().time());
@@ -1720,7 +1718,7 @@ void RegressionTest::postgresqlTimestampSemantics()
     QCOMPARE(storedText("stamp", built), utcText(second));
     rows = storedRow(built);
     QCOMPARE(rows.size(), 1);
-    QCOMPARE(rows.first().toMap().value(QStringLiteral("stamp_instant")).toDateTime().toMSecsSinceEpoch(),
+    QCOMPARE(rows.first().value(QStringLiteral("stamp_instant")).toDateTime().toMSecsSinceEpoch(),
              second.toMSecsSinceEpoch());
 
     // the typed NULL
@@ -1729,12 +1727,12 @@ void RegressionTest::postgresqlTimestampSemantics()
                 .execute());
     rows = storedRow(built);
     QCOMPARE(rows.size(), 1);
-    QVERIFY(rows.first().toMap().value(QStringLiteral("stamp")).isNull());
-    QVERIFY(rows.first().toMap().value(QStringLiteral("stamp_instant")).isNull());
+    QVERIFY(rows.first().value(QStringLiteral("stamp")).isNull());
+    QVERIFY(rows.first().value(QStringLiteral("stamp_instant")).isNull());
 
     // found by value in both columns, from any client zone
-    QCOMPARE(resultKeys(query.select({"k"}).where(OP::EQ("stamp", first)).perform()), (QStringList{direct}));
-    QCOMPARE(resultKeys(query.select({"k"}).where(OP::EQ("stamp_instant", first)).perform()),
+    QCOMPARE(resultKeys(query.select({"k"}).where(OP::EQ("stamp", first)).execute().rows), (QStringList{direct}));
+    QCOMPARE(resultKeys(query.select({"k"}).where(OP::EQ("stamp_instant", first)).execute().rows),
              (QStringList{direct}));
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 }
@@ -1769,23 +1767,24 @@ void RegressionTest::multi_row_insert_roundtrip()
     };
 
     auto insert = query.insert({"k", "label", "amount", "flag"});
-    const QList<int> ids = std::move(insert)
+    const auto inserted = std::move(insert)
                                .values(rows.at(0))
                                .values(rows.at(1))
                                .values(rows.at(2))
-                               .perform();
-    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
-    QCOMPARE(ids.size(), 3);
+                               .execute();
+    QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
+    QCOMPARE(inserted.rowsAffected, 3);
+    QVERIFY(inserted.rows.isEmpty());
 
     // each value must land in its own column of its own row, in row order
-    const QVariantList stored = query.select({"k", "label", "amount", "flag"})
+    const QList<QVariantMap> stored = query.select({"k", "label", "amount", "flag"})
                                      .orderBy(QStringLiteral("k"), Order::ASC)
-                                     .perform();
+                                     .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(stored.size(), 3);
     for (int i = 0; i < rows.size(); ++i)
     {
-        const QVariantMap row = stored.at(i).toMap();
+        const QVariantMap row = stored.at(i);
         QCOMPARE(row.value(QStringLiteral("k")).toString(), rows.at(i).at(0).toString());
         QCOMPARE(row.value(QStringLiteral("label")).toString(), rows.at(i).at(1).toString());
         QCOMPARE(row.value(QStringLiteral("amount")).toLongLong(), rows.at(i).at(2).toLongLong());
@@ -1795,7 +1794,7 @@ void RegressionTest::multi_row_insert_roundtrip()
     // a value from the middle row in WHERE selects exactly that row
     QCOMPARE(resultKeys(query.select({"k"})
                             .where(OP::EQ(QStringLiteral("label"), QStringLiteral("r.id ?")))
-                            .perform()),
+                            .execute().rows),
              QStringList{QStringLiteral("m2")});
 }
 
@@ -1834,14 +1833,14 @@ void RegressionTest::update_where_order_roundtrip()
                              .execute();
     QVERIFY2(updated.succeeded(), qPrintable(updated.error.text()));
     QCOMPARE(updated.rowsAffected, 1);
-    const QVariantList relabeled = query.select({"k"})
+    const QList<QVariantMap> relabeled = query.select({"k"})
                                        .where(OP::EQ(QStringLiteral("label"), updatedLabel))
-                                       .perform();
+                                       .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(resultKeys(relabeled), QStringList{QStringLiteral("uB")});
-    const QVariantList stale = query.select({"k"})
+    const QList<QVariantMap> stale = query.select({"k"})
                                    .where(OP::EQ(QStringLiteral("label"), QStringLiteral("seedB")))
-                                   .perform();
+                                   .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(resultKeys(stale), QStringList{});
 
@@ -1852,18 +1851,18 @@ void RegressionTest::update_where_order_roundtrip()
                              .execute();
     QVERIFY2(widened.succeeded(), qPrintable(widened.error.text()));
     QCOMPARE(widened.rowsAffected, 2);
-    const QVariantList amountA = query.select({"amount"})
+    const QList<QVariantMap> amountA = query.select({"amount"})
                                      .where(OP::EQ(QStringLiteral("k"), QStringLiteral("uA")))
-                                     .perform();
+                                     .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(amountA.size(), 1);
-    QCOMPARE(amountA.first().toMap().value(QStringLiteral("amount")).toLongLong(), qlonglong{99});
-    const QVariantList amountB = query.select({"amount"})
+    QCOMPARE(amountA.first().value(QStringLiteral("amount")).toLongLong(), qlonglong{99});
+    const QList<QVariantMap> amountB = query.select({"amount"})
                                      .where(OP::EQ(QStringLiteral("k"), QStringLiteral("uB")))
-                                     .perform();
+                                     .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(amountB.size(), 1);
-    QCOMPARE(amountB.first().toMap().value(QStringLiteral("amount")).toLongLong(), qlonglong{20});
+    QCOMPARE(amountB.first().value(QStringLiteral("amount")).toLongLong(), qlonglong{20});
 
     // UPDATE to a typed NULL, then IS NULL finds it
     const auto nulled = query.update({{QStringLiteral("label"), nullString()}})
@@ -1873,14 +1872,14 @@ void RegressionTest::update_where_order_roundtrip()
     QCOMPARE(nulled.rowsAffected, 1);
     QCOMPARE(resultKeys(query.select({"k"})
                             .where(OP::IS_NULL(QStringLiteral("label")))
-                            .perform()),
+                            .execute().rows),
              QStringList{QStringLiteral("uA")});
 
     // DELETE
     const auto removed = query.delete_(OP::EQ(QStringLiteral("k"), QStringLiteral("uC"))).execute();
     QVERIFY2(removed.succeeded(), qPrintable(removed.error.text()));
     QCOMPARE(removed.rowsAffected, 1);
-    QCOMPARE(resultKeys(query.select({"k"}).orderBy(QStringLiteral("k"), Order::ASC).perform()),
+    QCOMPARE(resultKeys(query.select({"k"}).orderBy(QStringLiteral("k"), Order::ASC).execute().rows),
              (QStringList{QStringLiteral("uA"), QStringLiteral("uB")}));
 }
 
@@ -1927,7 +1926,7 @@ void RegressionTest::nested_clause_roundtrip()
     QCOMPARE(resultKeys(query.select({"k"})
                             .where(grouping())
                             .orderBy(QStringLiteral("k"), Order::ASC)
-                            .perform()),
+                            .execute().rows),
              (QStringList{QStringLiteral("n1"), QStringLiteral("n2")}));
 
     // NOT over a compound clause
@@ -1935,7 +1934,7 @@ void RegressionTest::nested_clause_roundtrip()
                             .where(!(OP::EQ(QStringLiteral("label"), omega)
                                      || OP::GT(QStringLiteral("amount"), QVariant::fromValue(big))))
                             .orderBy(QStringLiteral("k"), Order::ASC)
-                            .perform()),
+                            .execute().rows),
              QStringList{QStringLiteral("n5")});
 
     // IN inside an AND
@@ -1944,36 +1943,36 @@ void RegressionTest::nested_clause_roundtrip()
                                    && OP::IN(QStringLiteral("label"),
                                              QVariantList{QStringLiteral("alpha")}))
                             .orderBy(QStringLiteral("k"), Order::ASC)
-                            .perform()),
+                            .execute().rows),
              (QStringList{QStringLiteral("n2"), QStringLiteral("n5")}));
 
     // empty IN is deterministically false, not a broken query
-    const QVariantList emptyIn = query.select({"k"})
+    const QList<QVariantMap> emptyIn = query.select({"k"})
                                      .where(OP::IN(QStringLiteral("label"), QVariantList{})
                                             && OP::EQ(QStringLiteral("flag"), true))
-                                     .perform();
+                                     .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(resultKeys(emptyIn), QStringList{});
 
     // SQL three-valued semantics: a comparison bound to NULL never
     // matches, not even a stored NULL
-    const QVariantList nullCompared = query.select({"k"})
+    const QList<QVariantMap> nullCompared = query.select({"k"})
                                           .where(OP::EQ(QStringLiteral("label"), nullString()))
-                                          .perform();
+                                          .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(resultKeys(nullCompared), QStringList{});
 
     // IS NULL finds the stored NULL
     QCOMPARE(resultKeys(query.select({"k"})
                             .where(OP::IS_NULL(QStringLiteral("label")))
-                            .perform()),
+                            .execute().rows),
              QStringList{QStringLiteral("n6")});
 
     // DELETE with the same nested clause, then only the unmatched rows stay
     const auto removed = query.delete_(grouping()).execute();
     QVERIFY2(removed.succeeded(), qPrintable(removed.error.text()));
     QCOMPARE(removed.rowsAffected, 2);
-    QCOMPARE(resultKeys(query.select({"k"}).orderBy(QStringLiteral("k"), Order::ASC).perform()),
+    QCOMPARE(resultKeys(query.select({"k"}).orderBy(QStringLiteral("k"), Order::ASC).execute().rows),
              (QStringList{QStringLiteral("n3"), QStringLiteral("n4"), QStringLiteral("n5"),
                           QStringLiteral("n6")}));
 }
@@ -2116,12 +2115,12 @@ void RegressionTest::typed_write_roundtrip()
     // The table as text: k, label, amount and flag per row in k order, a NULL spelled out
     const auto table = [&] {
         QStringList rows;
-        const QVariantList stored = query.select({"k", "label", "amount", "flag"})
+        const QList<QVariantMap> stored = query.select({"k", "label", "amount", "flag"})
                                           .orderBy(QStringLiteral("k"), Order::ASC)
-                                          .perform();
-        for (const QVariant& row : stored)
+                                          .execute().rows;
+        for (const QVariantMap& row : stored)
         {
-            const QVariantMap fields = row.toMap();
+            const QVariantMap fields = row;
             const auto cell = [&fields](const QString& column, auto show) {
                 const QVariant value = fields.value(column);
                 return value.isNull() ? QStringLiteral("NULL") : show(value);
@@ -2151,10 +2150,10 @@ void RegressionTest::typed_write_roundtrip()
 
     // The NULL is a stored NULL: isNull() finds it, a comparison with true does not
     QSet<QString> flagged;
-    for (const QVariant& row : query.select({"k"}).where(t.flag.isNull()).perform())
-        flagged.insert(row.toMap().value(QStringLiteral("k")).toString());
+    for (const QVariantMap& row : query.select({"k"}).where(t.flag.isNull()).execute().rows)
+        flagged.insert(row.value(QStringLiteral("k")).toString());
     QCOMPARE(flagged, (QSet<QString>{QStringLiteral("wA"), QStringLiteral("wC")}));
-    QVERIFY(query.select({"k"}).where(t.flag == true).perform().isEmpty());
+    QVERIFY(query.select({"k"}).where(t.flag == true).execute().rows.isEmpty());
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
 
     // NOT NULL is the database's call: the typed NULL reaches it and comes back as its error
@@ -2210,7 +2209,7 @@ void RegressionTest::typed_write_roundtrip()
     QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
 
     // ...and inside a transaction a refused write is a failure like any other
-    const auto tx = query.withTransaction([&] {
+    const auto tx = query.transact([&] {
         QVERIFY(query.update(t).set(t.label, QStringLiteral("Ghost")).where(t.k == QStringLiteral("wB")).execute());
         QVERIFY(refusedWrite(query.delete_(t), QStringLiteral("without where()"), &refusal));
     });
@@ -2323,10 +2322,10 @@ void RegressionTest::typed_insert_roundtrip()
     // A stored row by key, label, amount and flag as text, a NULL spelled out; the fixture
     // table holds this test's rows alone
     const auto stored = [&](const QString& k) {
-        const QVariantList rows = query.select({"label", "amount", "flag"}).where(OP::EQ(QStringLiteral("k"), k)).perform();
+        const QList<QVariantMap> rows = query.select({"label", "amount", "flag"}).where(OP::EQ(QStringLiteral("k"), k)).execute().rows;
         if (rows.size() != 1)
             return QStringLiteral("<%1 rows>").arg(rows.size());
-        const QVariantMap fields = rows.constFirst().toMap();
+        const QVariantMap fields = rows.constFirst();
         const auto cell = [&fields](const QString& column, auto show) {
             const QVariant value = fields.value(column);
             return value.isNull() ? QStringLiteral("NULL") : show(value);
@@ -2336,7 +2335,7 @@ void RegressionTest::typed_insert_roundtrip()
             cell(QStringLiteral("amount"), [](const QVariant& value) { return QString::number(value.toLongLong()); }),
             cell(QStringLiteral("flag"), [](const QVariant& value) { return QString::number(value.toBool()); }));
     };
-    const auto count = [&] { return query.select({"k"}).perform().size(); };
+    const auto count = [&] { return query.select({"k"}).execute().rows.size(); };
 
     // A plain row, then a bulk one with a widened integer, an empty string and typed NULLs
     const auto first = query.insert(t, t.k, t.label, t.amount, t.flag)
@@ -2376,9 +2375,9 @@ void RegressionTest::typed_insert_roundtrip()
         QCOMPARE(single.rowsAffected, fixture.reportsAffectedRowsWithOutput() ? 1 : -1);
         QCOMPARE(single.rows.size(), 1);
         QCOMPARE(single.rows.constFirst().value(QStringLiteral("k")).toString(), QStringLiteral("x4"));
-        const QVariantList byKey = query.select({"id"}).where(OP::EQ(QStringLiteral("k"), QStringLiteral("x4"))).perform();
+        const QList<QVariantMap> byKey = query.select({"id"}).where(OP::EQ(QStringLiteral("k"), QStringLiteral("x4"))).execute().rows;
         QCOMPARE(single.rows.constFirst().value(QStringLiteral("id")).toLongLong(),
-                 byKey.constFirst().toMap().value(QStringLiteral("id")).toLongLong());
+                 byKey.constFirst().value(QStringLiteral("id")).toLongLong());
 
         const auto many = query.insert(t, t.k, t.label)
                               .values(QStringLiteral("x5"), QStringLiteral("a"))
@@ -2428,7 +2427,7 @@ void RegressionTest::typed_insert_roundtrip()
     QCOMPARE(count(), before);
 
     // ...and inside a transaction a refused insert is a failure like any other
-    const auto tx = query.withTransaction([&] {
+    const auto tx = query.transact([&] {
         QVERIFY(query.insert(t, t.k).values(QStringLiteral("Ghost")).execute());
         QVERIFY(refusedTypedInsert(query.insert(t, t.k, t.k).values(QStringLiteral("Ghost"), QStringLiteral("Twice")),
                                    QStringLiteral("Duplicate INSERT column: k")));
@@ -2558,10 +2557,10 @@ void RegressionTest::predicate_roundtrip()
     // comparison trips STL4043 on Qt 5.15 with the current MSVC STL
     QString problem;
     const auto selects = [&](OP::Clause clause, const QStringList& expected) {
-        const QVariantList rows = query.select({"k"})
+        const QList<QVariantMap> rows = query.select({"k"})
                                       .where(std::move(clause))
                                       .orderBy(QStringLiteral("k"), Order::ASC)
-                                      .perform();
+                                      .execute().rows;
         const QString selected = resultKeys(rows).join(QStringLiteral(", "));
         const QString wanted = expected.join(QStringLiteral(", "));
         if (query.hasError() || selected != wanted)
@@ -2777,11 +2776,10 @@ void RegressionTest::order_group_distinct_roundtrip()
     // current MSVC STL
     QString problem;
     const auto rows = [&](Selector selector, std::initializer_list<QString> keys, const QString& expected) {
-        const QVariantList stored = std::move(selector).perform();
+        const QList<QVariantMap> stored = std::move(selector).execute().rows;
         QStringList got;
-        for (const QVariant& row : stored)
+        for (const QVariantMap& fields : stored)
         {
-            const QVariantMap fields = row.toMap();
             QStringList cells;
             for (const QString& key : keys)
             {
@@ -2848,11 +2846,11 @@ void RegressionTest::order_group_distinct_roundtrip()
                   {QStringLiteral("label"), QStringLiteral("flag")}, QStringLiteral("Ann|1; Ann|0; Bob|1")),
              qPrintable(problem));
     // ...the NULL once among them, wherever the engine sorts it
-    const QVariantList labels = query.select(t, {t.label}).distinct().orderBy(t.label, Order::ASC).perform();
+    const QList<QVariantMap> labels = query.select(t, {t.label}).distinct().orderBy(t.label, Order::ASC).execute().rows;
     QSet<QString> distinct;
-    for (const QVariant& row : labels)
+    for (const QVariantMap& row : labels)
     {
-        const QVariant label = row.toMap().value(QStringLiteral("label"));
+        const QVariant label = row.value(QStringLiteral("label"));
         distinct.insert(label.isNull() ? QStringLiteral("<NULL>") : label.toString());
     }
     QVERIFY2(!query.hasError() && labels.size() == 3 && distinct.contains(QStringLiteral("<NULL>"))
@@ -3045,11 +3043,10 @@ void RegressionTest::aggregate_roundtrip()
     // trips STL4043 on Qt 5.15 with the current MSVC STL
     QString problem;
     const auto rows = [&](Selector selector, const QStringList& keys, const QString& expected) {
-        const QVariantList stored = std::move(selector).perform();
+        const QList<QVariantMap> stored = std::move(selector).execute().rows;
         QStringList got;
-        for (const QVariant& row : stored)
+        for (const QVariantMap& fields : stored)
         {
-            const QVariantMap fields = row.toMap();
             QStringList cells;
             for (const QString& key : keys)
             {
@@ -3100,13 +3097,13 @@ void RegressionTest::aggregate_roundtrip()
     // An aggregate predicate is for having(): a WHERE refuses it at build time, and a refused
     // UPDATE or DELETE leaves the data as it was
     const auto intact = [&] {
-        const QVariantList stored = query.select(t, {COUNT().as("rows"), SUM(t.amount).as("total")}).perform();
+        const QList<QVariantMap> stored = query.select(t, {COUNT().as("rows"), SUM(t.amount).as("total")}).execute().rows;
         return !query.hasError() && stored.size() == 1
-            && stored.first().toMap().value(QStringLiteral("rows")).toLongLong() == 6
-            && stored.first().toMap().value(QStringLiteral("total")).toLongLong() == 700;
+            && stored.first().value(QStringLiteral("rows")).toLongLong() == 6
+            && stored.first().value(QStringLiteral("total")).toLongLong() == 700;
     };
     QVERIFY2(intact(), qPrintable(tag + query.lastError().text()));
-    QVERIFY(query.select(t, {t.k}).where(COUNT() > 1).perform().isEmpty());
+    QVERIFY(query.select(t, {t.k}).where(COUNT() > 1).execute().rows.isEmpty());
     QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("having()")),
              qPrintable(tag + query.lastError().text()));
     QSqlBuilder::ExecutionResult refusal{ExecutionResult::Status::Success, QSqlError(), -1};
@@ -3157,7 +3154,7 @@ void RegressionTest::raw_bindings()
     };
     const QString insert = QStringLiteral("INSERT INTO %1 (k, label, payload, amount) VALUES (?, ?, ?, ?)").arg(table);
     for (const QVariantList& row : rows)
-        QVERIFY2(query.performSQL(insert, row).isActive(), qPrintable(tag + query.lastError().text()));
+        QVERIFY2(query.executeSql(insert, row).isActive(), qPrintable(tag + query.lastError().text()));
 
     // A parameterized CTE: one input inside it and one after it, bound in that order. The
     // window is open at both ends, so only the middle row is in it...
@@ -3165,7 +3162,7 @@ void RegressionTest::raw_bindings()
         "WITH recent AS (SELECT id, k, label, payload, amount FROM %1 WHERE amount > ?) "
         "SELECT id, k, label, payload, amount FROM recent WHERE amount < ? ORDER BY id").arg(table);
     const auto window = [&](qlonglong low, qlonglong high) {
-        return query.performSQL(cte, {QVariant::fromValue(low), QVariant::fromValue(high)});
+        return query.executeSql(cte, {QVariant::fromValue(low), QVariant::fromValue(high)});
     };
     QSqlQuery inside = window(10, 30);
     QVERIFY2(inside.isActive(), qPrintable(tag + query.lastError().text()));
@@ -3182,7 +3179,7 @@ void RegressionTest::raw_bindings()
     QVERIFY2(!swapped.next(), qPrintable(tag + "the swapped inputs gave a row: a placeholder took the value of another"));
 
     // what was bound is what is stored, value for value
-    QSqlQuery stored = query.performSQL(QStringLiteral("SELECT k, label, payload, amount FROM %1 ORDER BY id").arg(table), {});
+    QSqlQuery stored = query.executeSql(QStringLiteral("SELECT k, label, payload, amount FROM %1 ORDER BY id").arg(table), {});
     QVERIFY2(stored.isActive(), qPrintable(tag + query.lastError().text()));
     for (const QVariantList& row : rows)
     {
@@ -3237,19 +3234,19 @@ void RegressionTest::raw_bindings_transaction()
     // A statement the engine rejects outright, its values bound: the write before it is rolled
     // back, its error is the transaction's, and nothing more goes to the connection after it
     QSqlError failure;
-    const auto rejected = query.withTransaction([&] {
-        QVERIFY(query.performSQL(insert, {QStringLiteral("tx-written"), QStringLiteral("earlier write")}).isActive());
+    const auto rejected = query.transact([&] {
+        QVERIFY(query.executeSql(insert, {QStringLiteral("tx-written"), QStringLiteral("earlier write")}).isActive());
 
-        const QSqlQuery bad = query.performSQL(badInsert, {QStringLiteral("tx-rejected"), QStringLiteral("x")});
+        const QSqlQuery bad = query.executeSql(badInsert, {QStringLiteral("tx-rejected"), QStringLiteral("x")});
         QVERIFY(!bad.isActive());
         QVERIFY(query.hasError());
         failure = query.lastError();
 
-        const QSqlQuery bound = query.performSQL(insert, {QStringLiteral("tx-never"), QStringLiteral("bound")});
+        const QSqlQuery bound = query.executeSql(insert, {QStringLiteral("tx-never"), QStringLiteral("bound")});
         QVERIFY(!bound.isActive());
         QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
         QVERIFY(query.lastError().databaseText().contains(failure.databaseText()));
-        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO %1 (k) VALUES ('tx-never')").arg(table)).isActive());
+        QVERIFY(!query.executeSql(QStringLiteral("INSERT INTO %1 (k) VALUES ('tx-never')").arg(table)).isActive());
         QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
     });
     QCOMPARE(rejected.status, TransactionStatus::RolledBack);
@@ -3259,10 +3256,10 @@ void RegressionTest::raw_bindings_transaction()
     verifyKeys(QStringList());
 
     // A statement the engine runs and refuses: NOT NULL is the database's to say
-    const auto refused = query.withTransaction([&] {
-        QVERIFY(query.performSQL(insert, {QStringLiteral("tx-written"), QStringLiteral("earlier write")}).isActive());
+    const auto refused = query.transact([&] {
+        QVERIFY(query.executeSql(insert, {QStringLiteral("tx-written"), QStringLiteral("earlier write")}).isActive());
 
-        const QSqlQuery nulled = query.performSQL(insert, {nullString(), QStringLiteral("NULL into NOT NULL")});
+        const QSqlQuery nulled = query.executeSql(insert, {nullString(), QStringLiteral("NULL into NOT NULL")});
         QVERIFY(!nulled.isActive());
         QVERIFY(query.hasError());
         failure = query.lastError();
@@ -3274,14 +3271,14 @@ void RegressionTest::raw_bindings_transaction()
 
     // The overload without values is as it was: a plain statement runs, a plain one that
     // fails ends the transaction too, and a bound statement after it stays off the connection
-    QVERIFY(query.performSQL(QStringLiteral("INSERT INTO %1 (k) VALUES ('plain')").arg(table)).isActive());
-    const auto plain = query.withTransaction([&] {
-        QVERIFY(query.performSQL(QStringLiteral("INSERT INTO %1 (k) VALUES ('tx-plain')").arg(table)).isActive());
-        QVERIFY(!query.performSQL(QStringLiteral("INSERT INTO %1 (k, no_such_column) VALUES ('tx-rejected', 'x')")
+    QVERIFY(query.executeSql(QStringLiteral("INSERT INTO %1 (k) VALUES ('plain')").arg(table)).isActive());
+    const auto plain = query.transact([&] {
+        QVERIFY(query.executeSql(QStringLiteral("INSERT INTO %1 (k) VALUES ('tx-plain')").arg(table)).isActive());
+        QVERIFY(!query.executeSql(QStringLiteral("INSERT INTO %1 (k, no_such_column) VALUES ('tx-rejected', 'x')")
                                       .arg(table))
                     .isActive());
         failure = query.lastError();
-        QVERIFY(!query.performSQL(insert, {QStringLiteral("tx-never"), QStringLiteral("bound")}).isActive());
+        QVERIFY(!query.executeSql(insert, {QStringLiteral("tx-never"), QStringLiteral("bound")}).isActive());
         QCOMPARE(query.lastError().type(), QSqlError::TransactionError);
         QVERIFY(query.lastError().databaseText().contains(failure.databaseText()));
     });
@@ -3327,10 +3324,10 @@ void RegressionTest::postgresqlJsonText()
 
     const QString key = QStringLiteral("json");
     const QString insert = QStringLiteral("INSERT INTO %1 (k, label) VALUES (?, ?)").arg(fixture.table());
-    QVERIFY2(query.performSQL(insert, {key, json}).isActive(), qPrintable(tag + query.lastError().text()));
+    QVERIFY2(query.executeSql(insert, {key, json}).isActive(), qPrintable(tag + query.lastError().text()));
 
     // read back and compared as text, before any parsing
-    QSqlQuery stored = query.performSQL(QStringLiteral("SELECT label FROM %1 WHERE k = ?").arg(fixture.table()), {key});
+    QSqlQuery stored = query.executeSql(QStringLiteral("SELECT label FROM %1 WHERE k = ?").arg(fixture.table()), {key});
     QVERIFY2(stored.isActive(), qPrintable(tag + query.lastError().text()));
     QVERIFY(stored.next());
     const QString text = stored.value(0).toString();
@@ -3338,7 +3335,7 @@ void RegressionTest::postgresqlJsonText()
     QVERIFY(!stored.next());
 
     // found by that text as a parameter: the stored text and the bound one are the same to the server
-    QSqlQuery byText = query.performSQL(QStringLiteral("SELECT k FROM %1 WHERE label = ?").arg(fixture.table()), {json});
+    QSqlQuery byText = query.executeSql(QStringLiteral("SELECT k FROM %1 WHERE label = ?").arg(fixture.table()), {json});
     QVERIFY2(byText.isActive(), qPrintable(tag + query.lastError().text()));
     QVERIFY(byText.next());
     QCOMPARE(byText.value(0).toString(), key);
@@ -3546,7 +3543,7 @@ void RegressionTest::sqlserverJoins()
 
     QSqlDatabase db = fixture.connection();
     Query query(db, fixture.table());
-    QVERIFY2(query.performSQL(QStringLiteral("CREATE TABLE #qsqlb_roles (id bigint PRIMARY KEY, "
+    QVERIFY2(query.executeSql(QStringLiteral("CREATE TABLE #qsqlb_roles (id bigint PRIMARY KEY, "
                                               "name nvarchar(64), amount bigint, active bit)"))
                  .isActive(),
              qPrintable(query.lastError().text()));
@@ -3570,15 +3567,15 @@ void RegressionTest::sqlserverJoins()
     const auto m = TableRef(fixture.table()).as("m");
     const auto r = TableRef(QStringLiteral("#qsqlb_roles")).as("r");
 
-    const QVariantList inner = query.select(m, {m["k"], r["name"].as("role")})
+    const QList<QVariantMap> inner = query.select(m, {m["k"], r["name"].as("role")})
                                    .join(r, m["amount"] == r["amount"])
                                    .orderBy(QStringLiteral("k"), Order::ASC)
-                                   .perform();
+                                   .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QStringList pairs;
-    for (const QVariant& row : inner)
-        pairs << row.toMap().value(QStringLiteral("k")).toString() + QLatin1Char('=')
-            + row.toMap().value(QStringLiteral("role")).toString();
+    for (const QVariantMap& row : inner)
+        pairs << row.value(QStringLiteral("k")).toString() + QLatin1Char('=')
+            + row.value(QStringLiteral("role")).toString();
     QCOMPARE(pairs, (QStringList{QStringLiteral("m1=admin"), QStringLiteral("m2=user"), QStringLiteral("m3=admin")}));
 
     // One bound value in the join condition and a different one in WHERE: the
@@ -3597,39 +3594,40 @@ void RegressionTest::sqlserverJoins()
         "WHERE [r].[name] IN (?) ORDER BY k ASC;").arg(fixture.table()),
         QVariantList{true, QStringLiteral("admin")}, &why),
         qPrintable(why));
-    QCOMPARE(resultKeys(activeRoleNamed(true, QStringLiteral("admin")).perform()),
+    QCOMPARE(resultKeys(activeRoleNamed(true, QStringLiteral("admin")).execute().rows),
              (QStringList{QStringLiteral("m1"), QStringLiteral("m3")}));
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
-    QVERIFY(activeRoleNamed(QStringLiteral("admin"), true).perform().isEmpty());
-    QVERIFY2(query.hasError(), "the swapped values gave the same result: ON must bind the bit and WHERE the name");
+    const auto swapped = activeRoleNamed(QStringLiteral("admin"), true).execute();
+    QVERIFY(swapped.rows.isEmpty());
+    QVERIFY2(!swapped, "the swapped values gave the same result: ON must bind the bit and WHERE the name");
 
-    const QVariantList left = query.select(m, {m["k"], r["name"]})
+    const QList<QVariantMap> left = query.select(m, {m["k"], r["name"]})
                                   .join(r, m["amount"] == r["amount"], Join::LEFT)
                                   .orderBy(QStringLiteral("k"), Order::ASC)
-                                  .perform();
+                                  .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(resultKeys(left), (QStringList{QStringLiteral("m1"), QStringLiteral("m2"), QStringLiteral("m3"),
                                             QStringLiteral("m4")}));
-    QVERIFY(left.last().toMap().value(QStringLiteral("name")).isNull());
+    QVERIFY(left.last().value(QStringLiteral("name")).isNull());
 
     // RIGHT JOIN keeps the role without a member; CROSS JOIN pairs every row with every role
-    const QVariantList right = query.select(m, {m["k"], r["name"]})
+    const QList<QVariantMap> right = query.select(m, {m["k"], r["name"]})
                                    .join(r, m["amount"] == r["amount"], Join::RIGHT)
-                                   .perform();
+                                   .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(right.size(), 4);
     QSet<QString> names;
-    for (const QVariant& row : right)
-        names.insert(row.toMap().value(QStringLiteral("name")).toString());
+    for (const QVariantMap& row : right)
+        names.insert(row.value(QStringLiteral("name")).toString());
     QCOMPARE(names, (QSet<QString>{QStringLiteral("admin"), QStringLiteral("user"), QStringLiteral("ghost")}));
-    QCOMPARE(query.select(m, {m["k"]}).crossJoin(r).perform().size(), 12);
+    QCOMPARE(query.select(m, {m["k"]}).crossJoin(r).execute().rows.size(), 12);
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 
     // a bare name shared by both sources is the server's error, never a guess
     QVERIFY(query.select(m, {m["k"]})
                 .join(r, m["amount"] == r["amount"])
                 .where(OP::EQ("amount", 10))
-                .perform()
+                .execute().rows
                 .isEmpty());
     QVERIFY2(query.hasError() && query.lastError().databaseText().contains(QStringLiteral("amount")),
              qPrintable(query.lastError().text()));
@@ -3660,21 +3658,23 @@ void RegressionTest::sqlserverPagination()
                               QVariantList{3, 4}, &why),
              qPrintable(why));
 
-    QCOMPARE(resultKeys(query.select({"k"}).orderBy("id", Order::ASC).offset(10).perform()),
+    QCOMPARE(resultKeys(query.select({"k"}).orderBy("id", Order::ASC).offset(10).execute().rows),
              (QStringList{QStringLiteral("p11"), QStringLiteral("p12")}));
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
-    QCOMPARE(resultKeys(query.select({"k"}).orderBy("id", Order::ASC).limit(3).perform()),
+    QCOMPARE(resultKeys(query.select({"k"}).orderBy("id", Order::ASC).limit(3).execute().rows),
              (QStringList{QStringLiteral("p01"), QStringLiteral("p02"), QStringLiteral("p03")}));
-    QCOMPARE(resultKeys(query.select({"k"}).orderBy("id", Order::DESC).offset(3).limit(4).perform()),
+    QCOMPARE(resultKeys(query.select({"k"}).orderBy("id", Order::DESC).offset(3).limit(4).execute().rows),
              (QStringList{QStringLiteral("p09"), QStringLiteral("p08"), QStringLiteral("p07"), QStringLiteral("p06")}));
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     // a page past the end is empty, not an error
-    QVERIFY(query.select({"k"}).orderBy("id", Order::ASC).offset(12).limit(4).perform().isEmpty());
+    QVERIFY(query.select({"k"}).orderBy("id", Order::ASC).offset(12).limit(4).execute().rows.isEmpty());
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 
     // refused before the driver: OFFSET/FETCH needs the sort order
-    QVERIFY(query.select({"k"}).limit(4).perform().isEmpty());
-    QVERIFY2(query.lastError().databaseText().contains(QStringLiteral("orderBy()")), qPrintable(query.lastError().text()));
+    const auto unsorted = query.select({"k"}).limit(4).execute();
+    QCOMPARE(unsorted.status, QSqlBuilder::SelectResult::Status::CompileError);
+    QVERIFY(unsorted.rows.isEmpty());
+    QVERIFY2(unsorted.error.databaseText().contains(QStringLiteral("orderBy()")), qPrintable(unsorted.error.text()));
 }
 
 void RegressionTest::sqlserverTransactionRollback()
@@ -3688,7 +3688,7 @@ void RegressionTest::sqlserverTransactionRollback()
     QSqlDatabase db = fixture.connection();
     Query query(db, fixture.table());
     QSqlError failure;
-    const auto tx = query.withTransaction([&] {
+    const auto tx = query.transact([&] {
         QVERIFY(query.insert({"k"}).values({QStringLiteral("tx-rolled-back")}).execute());
 
         // NULL into the NOT NULL column: the server rejects this one statement
@@ -3702,23 +3702,23 @@ void RegressionTest::sqlserverTransactionRollback()
     });
     QCOMPARE(tx.status, TransactionStatus::RolledBack);
     QCOMPARE(tx.error, failure);
-    QVERIFY(query.select({"k"}).perform().isEmpty());
+    QVERIFY(query.select({"k"}).execute().rows.isEmpty());
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 
-    const auto committed = query.withTransaction([&] {
+    const auto committed = query.transact([&] {
         QVERIFY(query.insert({"k"}).values({QStringLiteral("tx-a")}).execute());
         QVERIFY(query.update({{"label", QStringLiteral("set")}}).where(OP::EQ("k", QStringLiteral("tx-a"))).execute());
     });
     QVERIFY2(committed.committed(), qPrintable(committed.error.text()));
-    const QVariantList stored = query.select({"k", "label"}).perform();
+    const QList<QVariantMap> stored = query.select({"k", "label"}).execute().rows;
     QCOMPARE(stored.size(), 1);
-    QCOMPARE(stored.first().toMap().value(QStringLiteral("label")).toString(), QStringLiteral("set"));
+    QCOMPARE(stored.first().value(QStringLiteral("label")).toString(), QStringLiteral("set"));
 
     // an exception from the callback rolls back as well
     bool caught = false;
     try
     {
-        query.withTransaction([&] {
+        query.transact([&] {
             query.insert({"k"}).values({QStringLiteral("tx-thrown")}).execute();
             throw std::runtime_error("abort");
         });
@@ -3728,7 +3728,7 @@ void RegressionTest::sqlserverTransactionRollback()
         caught = true;
     }
     QVERIFY(caught);
-    QVERIFY(query.select({"k"}).where(OP::EQ("k", QStringLiteral("tx-thrown"))).perform().isEmpty());
+    QVERIFY(query.select({"k"}).where(OP::EQ("k", QStringLiteral("tx-thrown"))).execute().rows.isEmpty());
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 }
 
@@ -3758,7 +3758,7 @@ void RegressionTest::sqlserverInsertLimits()
     const auto refused = std::move(tooMany).execute();
     QCOMPARE(refused.status, ExecutionResult::Status::CompileError);
     QVERIFY2(refused.error.databaseText().contains(QStringLiteral("1000")), qPrintable(refused.error.text()));
-    QCOMPARE(query.select({"k"}).perform().size(), 1000);
+    QCOMPARE(query.select({"k"}).execute().rows.size(), 1000);
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
 
     // ... and the prepared RPC leaves room for 2093 parameters of the statement's own:
@@ -3771,7 +3771,7 @@ void RegressionTest::sqlserverInsertLimits()
         budgetColumns << name;
         ddl += QStringLiteral(", [%1] nvarchar(50)").arg(name);
     }
-    QVERIFY2(query.performSQL(ddl + QLatin1Char(')')).isActive(), qPrintable(query.lastError().text()));
+    QVERIFY2(query.executeSql(ddl + QLatin1Char(')')).isActive(), qPrintable(query.lastError().text()));
     Query budget(db, QStringLiteral("#qsqlb_budget"));
 
     const auto bulkRows = [&budget, &budgetColumns](int rows) {
@@ -3804,7 +3804,7 @@ void RegressionTest::sqlserverInsertLimits()
     const auto overRefused = std::move(over).execute();
     QCOMPARE(overRefused.status, ExecutionResult::Status::CompileError);
     QVERIFY2(overRefused.error.databaseText().contains(QStringLiteral("2093")), qPrintable(overRefused.error.text()));
-    QCOMPARE(budget.select(TableRef(QStringLiteral("#qsqlb_budget")), columns({QStringLiteral("id")})).perform().size(), 161);
+    QCOMPARE(budget.select(TableRef(QStringLiteral("#qsqlb_budget")), columns({QStringLiteral("id")})).execute().rows.size(), 161);
     QVERIFY2(!budget.hasError(), qPrintable(budget.lastError().text()));
 }
 
@@ -3828,7 +3828,7 @@ void RegressionTest::sqlserverOutputRefusals()
     QString error;
     QVERIFY2(triggerTable.create(&error), qPrintable(error));
     const QString trigger = QStringLiteral("qsqlb_trig_") + triggerTable.suffix();
-    QVERIFY2(query.performSQL(QStringLiteral("CREATE TRIGGER %1 ON %2 AFTER INSERT AS BEGIN SET NOCOUNT ON; END")
+    QVERIFY2(query.executeSql(QStringLiteral("CREATE TRIGGER %1 ON %2 AFTER INSERT AS BEGIN SET NOCOUNT ON; END")
                                   .arg(trigger, triggerTable.name()))
                  .isActive(),
              qPrintable(query.lastError().text()));
@@ -3836,13 +3836,13 @@ void RegressionTest::sqlserverOutputRefusals()
     const auto refused = withTrigger.insert({"k"}).values({QStringLiteral("t")}).returning({"id"}).execute();
     QCOMPARE(refused.status, ExecutionResult::Status::ExecError);
     QVERIFY2(refused.error.databaseText().contains(QStringLiteral("OUTPUT")), qPrintable(refused.error.text()));
-    const QVariantList untouched = withTrigger.select({"k"}).perform();
+    const QList<QVariantMap> untouched = withTrigger.select({"k"}).execute().rows;
     QVERIFY2(!withTrigger.hasError(), qPrintable(withTrigger.lastError().text()));
     QVERIFY(untouched.isEmpty());
     // the plain INSERT does not need OUTPUT
     QVERIFY2(withTrigger.insert({"k"}).values({QStringLiteral("t")}).execute(),
              qPrintable(withTrigger.lastError().text()));
-    QCOMPARE(withTrigger.select({"k"}).perform().size(), 1);
+    QCOMPARE(withTrigger.select({"k"}).execute().rows.size(), 1);
     QVERIFY2(!withTrigger.hasError(), qPrintable(withTrigger.lastError().text()));
 
     // An untyped QVariant() is bound by QODBC as a varbinary NULL, which SQL Server
@@ -3854,27 +3854,21 @@ void RegressionTest::sqlserverOutputRefusals()
     {
         QVERIFY2(query.insert({"k", "day"}).values({QStringLiteral("typed"), nullDate()}).execute(),
                  qPrintable(query.lastError().text()));
-        QCOMPARE(resultKeys(query.select({"k"}).where(OP::IS_NULL(QStringLiteral("day"))).perform()),
+        QCOMPARE(resultKeys(query.select({"k"}).where(OP::IS_NULL(QStringLiteral("day"))).execute().rows),
                  (QStringList{QStringLiteral("typed")}));
     }
 
-    // QODBC's lastInsertId() is SELECT @@IDENTITY, a session-wide value: generatedId stays empty
+    // The key comes back as the column returning() names, OUTPUT INSERTED.[id] here; nothing
+    // else is asked of the driver for it
     const auto keyed = query.insert({"k"}).values({QStringLiteral("keyed")}).returning({"id"}).execute();
     QVERIFY2(keyed.succeeded(), qPrintable(keyed.error.text()));
-    QVERIFY(!keyed.generatedId);
     QCOMPARE(keyed.rows.size(), 1);
     QVERIFY(keyed.rows.first().value(QStringLiteral("id")).toLongLong() > 0);
 
-    // legacy perform(): the key comes from the driver's metadata as OUTPUT INSERTED.[id]
-    const QList<int> ids = query.insert({"k"}).values({QStringLiteral("legacy")}).perform();
-    QVERIFY2(ids.size() == 1, qPrintable(query.lastError().text()));
-    QVERIFY(ids.first() > 0);
-
-    // an explicit legacy key is a column name on SQL Server, not an expression
-    Query expression(db, fixture.table(), QStringLiteral("id + 1"));
-    QVERIFY(expression.insert({"k"}).values({QStringLiteral("y")}).perform().isEmpty());
-    QVERIFY2(expression.lastError().databaseText().contains(QStringLiteral("id + 1")),
-             qPrintable(expression.lastError().text()));
+    // Without returning() no key is asked for or discovered, whatever the Query was given as one
+    const auto unkeyed = query.insert({"k"}).values({QStringLiteral("unkeyed")}).execute();
+    QVERIFY2(unkeyed.succeeded(), qPrintable(unkeyed.error.text()));
+    QVERIFY(unkeyed.rows.isEmpty());
 }
 
 // Issue #1: a file as QByteArray into varbinary(max) through QODBC. The legacy
@@ -3890,9 +3884,10 @@ void RegressionTest::issue1_binary_file_insert()
     QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
 
     QSqlDatabase db = fixture.connection();
-    // The key is given: QODBC's metadata does not list the primary key of a #temporary table
-    Query files(db, QStringLiteral("#qsqlb_files"), QStringLiteral("id"));
-    QVERIFY2(files.performSQL(QStringLiteral("CREATE TABLE #qsqlb_files (id bigint IDENTITY(1,1) PRIMARY KEY, "
+    // QODBC's metadata does not list the primary key of a #temporary table: returning() names
+    // the column instead, and no key is discovered
+    Query files(db, QStringLiteral("#qsqlb_files"));
+    QVERIFY2(files.executeSql(QStringLiteral("CREATE TABLE #qsqlb_files (id bigint IDENTITY(1,1) PRIMARY KEY, "
                                               "customer_id int NOT NULL, file_name nvarchar(4000) NOT NULL, "
                                               "file_binary varbinary(max))"))
                  .isActive(),
@@ -3911,18 +3906,22 @@ void RegressionTest::issue1_binary_file_insert()
     const int customerId = 42;
     const std::string fileName = QStringLiteral("\u0414\u043E\u0433\u043E\u0432\u043E\u0440 #1.bin").toStdString();
 
-    // the reported call, in shape
-    const QList<int> ids = files.insert({"customer_id", "file_name", "file_binary"})
-                               .values({customerId, fileName.data(), fileBinary})
-                               .perform();
-    QVERIFY2(ids.size() == 1, qPrintable(files.lastError().text()));
+    // the reported call, in shape, with the row key asked for explicitly
+    const auto inserted = files.insert({"customer_id", "file_name", "file_binary"})
+                              .values({customerId, fileName.data(), fileBinary})
+                              .returning({"id"})
+                              .execute();
+    QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
+    QCOMPARE(inserted.rows.size(), 1);
+    const qlonglong rowId = inserted.rows.first().value(QStringLiteral("id")).toLongLong();
+    QVERIFY(rowId > 0);
 
-    const QVariantList stored = files.select(filesTable, customerColumns)
-                                     .where(OP::EQ("id", ids.first()))
-                                     .perform();
-    QVERIFY2(!files.hasError(), qPrintable(files.lastError().text()));
-    QCOMPARE(stored.size(), 1);
-    const QVariantMap row = stored.first().toMap();
+    const auto stored = files.select(filesTable, customerColumns)
+                           .where(OP::EQ("id", rowId))
+                           .execute();
+    QVERIFY2(stored.succeeded(), qPrintable(stored.error.text()));
+    QCOMPARE(stored.rows.size(), 1);
+    const QVariantMap row = stored.rows.first();
     QCOMPARE(row.value(QStringLiteral("file_binary")).toByteArray(), fileBinary);
     QVERIFY(!row.value(QStringLiteral("file_binary")).isNull());
     QCOMPARE(row.value(QStringLiteral("customer_id")).toInt(), customerId);
@@ -3933,7 +3932,6 @@ void RegressionTest::issue1_binary_file_insert()
                            .values({43, QStringLiteral("empty.bin"), QByteArray("")})
                            .execute();
     QVERIFY2(empty.succeeded(), qPrintable(empty.error.text()));
-    QVERIFY(!empty.generatedId);
 
     const QByteArray zeros(4096, '\0');
     const auto nul = files.insert({"customer_id", "file_name", "file_binary"})
@@ -3948,22 +3946,22 @@ void RegressionTest::issue1_binary_file_insert()
     QByteArray replacement(70000, Qt::Uninitialized);
     for (int i = 0; i < replacement.size(); ++i)
         replacement[i] = char(255 - (i & 0xff));
-    const auto updated = files.update({{"file_binary", replacement}}).where(OP::EQ("id", ids.first())).execute();
+    const auto updated = files.update({{"file_binary", replacement}}).where(OP::EQ("id", rowId)).execute();
     QVERIFY2(updated.succeeded(), qPrintable(updated.error.text()));
     QCOMPARE(updated.rowsAffected, 1);
     // read back by the row key: SQL Server cannot compare varbinary(max) with the
     // image type QODBC gives a bound QByteArray
-    const QVariantList rewritten = files.select(filesTable, customerColumns).where(OP::EQ("id", ids.first())).perform();
+    const QList<QVariantMap> rewritten = files.select(filesTable, customerColumns).where(OP::EQ("id", rowId)).execute().rows;
     QVERIFY2(!files.hasError(), qPrintable(files.lastError().text()));
     QCOMPARE(rewritten.size(), 1);
-    QCOMPARE(rewritten.first().toMap().value(QStringLiteral("file_binary")).toByteArray(), replacement);
+    QCOMPARE(rewritten.first().value(QStringLiteral("file_binary")).toByteArray(), replacement);
 
-    const QVariantList emptied = files.select(filesTable, columns({QStringLiteral("file_binary")}))
+    const QList<QVariantMap> emptied = files.select(filesTable, columns({QStringLiteral("file_binary")}))
                                         .where(OP::EQ("file_name", QStringLiteral("empty.bin")))
-                                        .perform();
+                                        .execute().rows;
     QCOMPARE(emptied.size(), 1);
-    QVERIFY(!emptied.first().toMap().value(QStringLiteral("file_binary")).isNull());
-    QCOMPARE(emptied.first().toMap().value(QStringLiteral("file_binary")).toByteArray().size(), 0);
+    QVERIFY(!emptied.first().value(QStringLiteral("file_binary")).isNull());
+    QCOMPARE(emptied.first().value(QStringLiteral("file_binary")).toByteArray().size(), 0);
 
     // NULL stays NULL, bound as the binary kind the column takes
     const auto nulled = files.update({{"file_binary", nullByteArray()}})
@@ -3972,7 +3970,7 @@ void RegressionTest::issue1_binary_file_insert()
     QVERIFY2(nulled.succeeded(), qPrintable(nulled.error.text()));
     QCOMPARE(columnValues(files.select(filesTable, columns({QStringLiteral("file_name")}))
                                   .where(OP::IS_NULL("file_binary"))
-                                  .perform(),
+                                  .execute().rows,
                               QStringLiteral("file_name")),
              (QStringList{QStringLiteral("zeros.bin")}));
     QVERIFY2(!files.hasError(), qPrintable(files.lastError().text()));

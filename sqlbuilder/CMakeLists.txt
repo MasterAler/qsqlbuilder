@@ -17,6 +17,8 @@ add_library(QSqlBuilder STATIC
     Dialect.h
     DialectTraits.h
     ExecutionResult.h
+    InsertResult.h
+    SelectResult.h
     TransactionResult.h
     Query.h
     QueryContext.h

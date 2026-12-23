@@ -152,11 +152,6 @@ QSqlBuilder::CompilationResult Updater::build(const DialectTraits& traits) const
     return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }
 
-bool Updater::perform() &&
-{
-    return std::move(*this).execute().rowsAffected > 0;
-}
-
 QSqlBuilder::ExecutionResult Updater::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());

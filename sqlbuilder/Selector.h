@@ -4,6 +4,7 @@
 #include <QVariant>
 
 #include "Where.h"
+#include "SelectResult.h"
 QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
@@ -162,10 +163,13 @@ public:
     QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
 
     /*!
-     * \brief perform   -- executes the query, returning the data
-     * \return          -- list of QVariantMaps with keys similar to columns & aliases provided earlier
+     * \brief execute   -- executes the query on the connection of the Query it was created from
+     * \return          -- the rows, each a map from result column name to value, or the error
+     *                     that stopped the statement; a SELECT is a collection of rows whatever
+     *                     its LIMIT, and one that matches nothing succeeds with none
+     * \throws std::logic_error for a builder that has no Query: it can only be compiled
      */
-    QVariantList perform() &&;
+    QSqlBuilder::SelectResult execute() &&;
 
 private:
     friend class Query;

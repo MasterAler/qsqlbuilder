@@ -48,9 +48,7 @@ public:
      * \param db        -- a valid, open connection; it is borrowed and must stay open
      *                     while the Query and the generators created from it are used
      * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform(); on SQL Server,
-     *                     which uses OUTPUT INSERTED, a key column name. When omitted, perform()
-     *                     discovers the first primary key column.
+     * \param pkey      -- the key primaryKeyName() reports without asking the database
      * \throws std::invalid_argument if db is invalid, closed or its dialect cannot be resolved
      * \throws std::runtime_error if the driver of db belongs to another thread
      *                     or its thread is already gone
@@ -167,12 +165,13 @@ public:
     }
 
     /*!
-     * \brief withTransaction -- runs the operations inside a transaction on this Query's
+     * \brief transact    -- runs the operations inside a transaction on this Query's
      *                         connection and reports how it ended
-     * \param operations      -- some callable, containing queries' execution. It may move or
-     *                         reassign this very Query on the same thread: the transaction is
-     *                         committed or rolled back on the connection it started on
-     * \return                -- Committed, RolledBack, BeginFailed (nothing ran: unusable
+     * \param operations   -- some callable without arguments, named or temporary, with the
+     *                         queries' execution in it. It may move or reassign this very
+     *                         Query on the same thread: the transaction is committed or
+     *                         rolled back on the connection it started on
+     * \return            -- Committed, RolledBack, BeginFailed (nothing ran: unusable
      *                         connection, failed BEGIN or a nested call, which is refused on
      *                         every database), CommitFailed or RollbackFailed; the deciding
      *                         failure is also recorded as lastError()
@@ -188,21 +187,14 @@ public:
      *                         that cause (ExecutionResult::Status::TransactionFailed). Operations
      *                         on other connections, a caller's own QSqlQuery and a transaction
      *                         begun outside the library are not seen.
-     * \throws                -- whatever the callback throws, after the rollback; a ROLLBACK
+     * \throws            -- whatever the callback throws, after the rollback; a ROLLBACK
      *                         that fails on the way is recorded as lastError() and warned about
      */
-    QSqlBuilder::TransactionResult withTransaction(std::function<void()>&& operations);
-
-    /*!
-     * \brief transact      -- compatibility form of withTransaction()
-     * \param operations    -- the same callable, with the same guarantees
-     * \return              -- whether the transaction was committed; lastError() says why it was not
-     */
-    bool     transact(std::function<void()>&& operations);
+    QSqlBuilder::TransactionResult transact(std::function<void()> operations);
 
 public:
     /*!
-     * \brief performSQL -- performs *raw* SQL, because not all use-cases can be covered
+     * \brief executeSql -- performs *raw* SQL, because not all use-cases can be covered
      *  in the current library implementation in principle.
      *  Only a named Query performs raw SQL: the returned QSqlQuery is bound to the
      *  caller-owned connection. Finish using the cursor while the Query is alive
@@ -214,11 +206,11 @@ public:
      * \param sql        -- string with SQL query to be executed
      * \return           -- Qt's query object with the state of the query
      */
-    QSqlQuery performSQL(const QString& sql) const &;
-    QSqlQuery performSQL(const QString& sql) const && = delete;
+    QSqlQuery executeSql(const QString& sql) const &;
+    QSqlQuery executeSql(const QString& sql) const && = delete;
 
     /*!
-     * \brief performSQL -- the same, with the values bound instead of being part
+     * \brief executeSql -- the same, with the values bound instead of being part
      *  of the SQL: the statement is prepared, each QVariant is bound, in order, to
      *  one of its positional placeholders (`?`, as the compiled statements get
      *  them), and it is executed. The connection, the transaction and the
@@ -232,8 +224,8 @@ public:
      * \param bindings   -- one value per placeholder, in placeholder order
      * \return           -- Qt's query object with the state of the query
      */
-    QSqlQuery performSQL(const QString& sql, const QVariantList& bindings) const &;
-    QSqlQuery performSQL(const QString& sql, const QVariantList& bindings) const && = delete;
+    QSqlQuery executeSql(const QString& sql, const QVariantList& bindings) const &;
+    QSqlQuery executeSql(const QString& sql, const QVariantList& bindings) const && = delete;
 
     /*!
      * \brief lastError -- wrapper method for obtaining last error of the last query

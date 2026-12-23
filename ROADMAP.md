@@ -21,13 +21,13 @@ Initial supported targets after verification: Qt 5.15 / Qt 6, C++17, PostgreSQL,
 | Package managers | #22, #23 | Test Conan 2 with external and Conan-managed Qt, then validate a vcpkg overlay with vcpkg-managed Qt. |
 
 Potential follow-ups, deliberately not required to ship a useful first version:
-- #14: everyday predicates, grouping, ordering and DISTINCT, split into small PRs (#45, #46, then basic aggregates (#47)). Subqueries are out of the fluent API: `Query::performSQL()` covers them.
+- #14: everyday predicates, grouping, ordering and DISTINCT, split into small PRs (#45, #46, then basic aggregates (#47)). Subqueries are out of the fluent API: `Query::executeSql()` covers them.
 
 Candidate releases: 0.2 (safe core), 0.3 (modern DSL/build), 0.4 (dialect coverage), 1.0 (documented stable API/package). These are proposed planning labels, not committed dates or tags.
 
 ## Compilation and execution
 
-Keep the fluent API. A builder stores the statement being written. `build()` compiles that state into SQL and ordered, typed bindings. `perform()` uses the same compilation path and executes the result on the selected connection. These names describe responsibilities and leave room for API review.
+Keep the fluent API. A builder stores the statement being written. `build()` compiles that state into SQL and ordered, typed bindings. `execute()` uses the same compilation path and executes the result on the selected connection, and each statement returns its own result (#27). These names describe responsibilities and leave room for API review.
 
 - **#4** lets builders retain a shared `QueryContext` for connection lifetime and execution. Keep that dependency out of expressions, the compiler and compiled statements. Legacy metadata helpers may still use the connection.
 - **#5–#6** provide a way to construct and compile ordinary statements with explicit inputs without creating a connected `Query`. Keep metadata lookups for implicit columns or keys lazy and isolated. Supply dialect choices as plain inputs so #12 can vary SQL rendering without duplicating CRUD builders.

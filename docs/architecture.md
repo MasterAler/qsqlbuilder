@@ -25,22 +25,23 @@ struct CompiledQuery {
 
 In #5, internal fragments compose SQL and ordered bindings without a connection. After resolving operand roles, the caller appends trusted SQL syntax and explicit value fragments in SQL order, for example UPDATE SET before WHERE. A value fragment emits one positional marker and retains the original QVariant, including typed SQL NULL. Compilation rejects an empty statement. The driver validates SQL syntax and schema. Dialect choices are explicit inputs to the caller's rendering code.
 
-Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `performSQL()` or a caller-managed `QSqlQuery`, as appropriate.
+Trusted syntax fragments are for parameter-free SQL supplied by the renderer. Arbitrary raw statements and syntax the driver might interpret as a marker (such as a PostgreSQL `?` operator) use `executeSql()` or a caller-managed `QSqlQuery`, as appropriate.
 
-Raw SQL with values (decided in #37): `Query::performSQL(sql, bindings)` takes the prepared path of the compiled statements for a statement the caller wrote. The SQL goes to `prepare()` as it is, positional placeholders included; each `QVariant` is bound in order with `addBindValue()`, and the live `QSqlQuery` comes back for iteration. Nothing is parsed, escaped or substituted, so the caller keeps to one statement and to `?` markers, and a NULL arrives typed as the caller made it.
+Raw SQL with values (decided in #37, named `executeSql()` since #27): `Query::executeSql(sql, bindings)` takes the prepared path of the compiled statements for a statement the caller wrote. The SQL goes to `prepare()` as it is, positional placeholders included; each `QVariant` is bound in order with `addBindValue()`, and the live `QSqlQuery` comes back for iteration. Nothing is parsed, escaped or substituted, so the caller keeps to one statement and to `?` markers, and a NULL arrives typed as the caller made it.
 
 #6 exposes `QSqlBuilder::CompilationResult` from `build()`: a
 `CompiledQuery` with SQL and bindings or a `CompileError`. Standalone
 builders take the table and explicit statement inputs. Connected builders
-resolve the legacy implicit projection and the returning key on demand, then
-call the same renderer.
+resolve the legacy implicit projection on demand, then call the same
+renderer.
 
-Connection lifetime (#4, updated in #27): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `performSQL()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
+Connection lifetime (#4, updated in #27): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `executeSql()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
 
-Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `performSQL()` cursors, bound values included, retain the existing connection lifetime contract, and a failed `prepare()` or `exec()` there is recorded and handed to a running transaction like any operation failure. Optional prepared SQL logging prints only the SQL template.
+Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `executeSql()` cursors, bound values included, retain the existing connection lifetime contract, and a failed `prepare()` or `exec()` there is recorded and handed to a running transaction like any operation failure. Optional prepared SQL logging prints only the SQL template.
 
-Transactions (#7): `Query::withTransaction()` runs a callback between BEGIN and
-COMMIT or ROLLBACK on the connection of the Query it was called on, and returns a
+Transactions (#7, one entry point since #27): `Query::transact()` runs a
+callback, named or temporary and taken by value, between BEGIN and COMMIT or
+ROLLBACK on the connection of the Query it was called on, and returns a
 `TransactionResult` with the status (Committed, RolledBack, BeginFailed,
 CommitFailed, RollbackFailed), the first failure and a failed ROLLBACK. While the
 callback runs, a transaction scope registered for the connection in its thread
@@ -57,14 +58,24 @@ rethrown after the rollback. The registry is thread-local and keyed by
 connection name: nothing is shared between connections or threads. Limits: a
 caller-driven `QSqlQuery`, a transaction begun outside the library and
 operations attempted from another thread (which fail with a connection error)
-are not tracked; the legacy `bool transact()` is kept as a wrapper that reports
-only whether the transaction committed.
+are not tracked. The result converts to `bool` explicitly, and `committed()`
+says whether the transaction committed.
 
 Write safety (#7): an UPDATE without `where()` fails compilation unless
-`allRows()` allows it; DELETE always requires an explicit clause. UPDATE and
-DELETE return the affected-row count or the error from `execute()`; `perform()`
-keeps its "affected rows > 0" meaning. INSERT returns its own status, count and
-any requested columns through the same prepared execution path.
+`allRows()` allows it; DELETE always requires an explicit clause.
+
+Results (#27, stage 3): `execute()` is the only way to run a statement, and
+each statement returns its own result. SELECT gives a `SelectResult` with
+`status`, `error` and `rows`, a `QList<QVariantMap>` keyed by result name: a
+collection whatever the LIMIT, empty when nothing matched, and an error when
+the statement failed, so the two are told apart. INSERT gives an
+`InsertResult`: the driver's count and the rows an explicit `returning()`
+asked for; no key is requested or discovered (`generatedId` and the automatic
+integer key list are gone). UPDATE and DELETE give an `ExecutionResult` with
+the affected-row count, zero included: zero is a write that ran and matched
+nothing and is a success, -1 a count the driver does not report. A result
+converts to no scalar and to no container, and is not iterated directly: the
+rows are a member. `lastError()` and `hasError()` stay as diagnostics.
 
 Typed writes (#33): `update(table)` and `delete_(table)` take a `TableRef`, a
 declared struct included by its conversion, and compile offline. `set(column,
@@ -123,7 +134,7 @@ auto rows = Query(db)
     .select(u, {u["id"], u["name"], r["title"]})
     .join(r, u["role_id"] == r["id"])
     .where((u["active"] == true) && OP::IS_NULL(u["deleted_at"]))
-    .perform();
+    .execute();
 ```
 
 In #8, `TableRef`, `ColumnRef` and `Projection` own their names, qualifiers
@@ -218,10 +229,8 @@ JOIN. The context probes and caches the SQLite version when it first builds
 a statement that needs either capability. Offline compilation defaults to
 PostgreSQL and can take an explicit dialect.
 
-An ordinary INSERT succeeds without requesting or discovering a key. The
-explicit result preserves Qt's types in a map keyed by the requested column
-names. Legacy INSERT `perform()` alone discovers the key for a connected Query
-and converts the first result column to `int`.
+An INSERT asks for no key unless `returning()` names one. The explicit
+result preserves Qt's types in a map keyed by the requested column names.
 
 SQL Server (decided in #13) is SQL Server 2012 or later: pagination is
 `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`, refused without an

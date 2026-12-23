@@ -233,7 +233,7 @@ bool QueryContext::refuseStatement()
     return true;
 }
 
-QSqlQuery QueryContext::performSQL(const QString& sql)
+QSqlQuery QueryContext::executeSql(const QString& sql)
 {
     if (refuseStatement())
         return detachedQuery();
@@ -250,7 +250,7 @@ QSqlQuery QueryContext::performSQL(const QString& sql)
     return sqlQuery;
 }
 
-QSqlQuery QueryContext::performSQL(const QString& sql, const QVariantList& bindings)
+QSqlQuery QueryContext::executeSql(const QString& sql, const QVariantList& bindings)
 {
     if (refuseStatement())
         return detachedQuery();
@@ -279,7 +279,7 @@ QSqlQuery QueryContext::performSQL(const QString& sql, const QVariantList& bindi
 }
 
 QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
-    const QSqlBuilder::CompilationResult& compilation, ResultColumns columns)
+    const QSqlBuilder::CompilationResult& compilation, ResultColumns columns, bool fromConnection)
 {
     using namespace QSqlBuilder;
     using namespace QSqlBuilderInternal;
@@ -287,6 +287,11 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
 
     if (const QSqlError refused = transactionFailure(); refused.isValid())
         return {Status::TransactionFailed, m_lastError = refused};
+
+    // Read off the connection before it could be compiled: with no usable connection
+    // there is no compilation to blame
+    if (fromConnection && !checkConnection())
+        return {Status::ConnectionError, recordFailure(m_lastError)};
 
     if (const auto* error = std::get_if<CompileError>(&compilation))
         return {Status::CompileError, recordFailure(
@@ -399,14 +404,14 @@ void Query::setQueryLoggingEnabled(bool enabled)
     QueryContext::LOG_QUERIES.store(enabled, std::memory_order_relaxed);
 }
 
-QSqlQuery Query::performSQL(const QString& sql) const &
+QSqlQuery Query::executeSql(const QString& sql) const &
 {
-    return contextOf(this)->performSQL(sql);
+    return contextOf(this)->executeSql(sql);
 }
 
-QSqlQuery Query::performSQL(const QString& sql, const QVariantList& bindings) const &
+QSqlQuery Query::executeSql(const QString& sql, const QVariantList& bindings) const &
 {
-    return contextOf(this)->performSQL(sql, bindings);
+    return contextOf(this)->executeSql(sql, bindings);
 }
 
 QSqlError Query::lastError() const
@@ -505,7 +510,7 @@ Updater Query::update(const QVariantMap& updateValues) const
     return Updater(this, updateValues);
 }
 
-QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& operations)
+QSqlBuilder::TransactionResult Query::transact(std::function<void()> operations)
 {
     using QSqlBuilder::TransactionResult;
     using Status = QSqlBuilder::TransactionStatus;
@@ -543,7 +548,7 @@ QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& op
     std::exception_ptr thrown;
     try
     {
-        std::move(operations)();
+        operations();
     }
     catch (...)
     {
@@ -591,9 +596,4 @@ QSqlBuilder::TransactionResult Query::withTransaction(std::function<void()>&& op
     const QSqlError rollbackError = finish(false);
     context->m_lastError = commitError;
     return TransactionResult{Status::CommitFailed, commitError, rollbackError};
-}
-
-bool Query::transact(std::function<void()>&& operations)
-{
-    return withTransaction(std::move(operations)).committed();
 }

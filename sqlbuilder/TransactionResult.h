@@ -4,7 +4,7 @@
 
 namespace QSqlBuilder {
 
-/*! \brief How a Query::withTransaction() ended */
+/*! \brief How Query::transact() ended */
 enum class TransactionStatus
 {
     Committed,      // COMMIT succeeded
@@ -17,9 +17,11 @@ enum class TransactionStatus
 
 /*!
  * \brief The TransactionResult struct
- * is the outcome of Query::withTransaction(). error is the first operation
- * that failed on the connection, not the last error recorded there. Once that
- * happened, no further operation was sent to the driver.
+ * is the outcome of Query::transact(). error is the first operation that
+ * failed on the connection, not the last error recorded there. Once that
+ * happened, no further operation was sent to the driver. The conversion to
+ * bool is explicit: `if (result)` and committed() both read "the transaction
+ * was committed", nothing else.
  */
 struct TransactionResult
 {

@@ -114,7 +114,7 @@ void PreparedTest::roundTripAfterCompilation()
     db.setDatabaseName(QStringLiteral(":memory:"));
     QVERIFY2(db.open(), qPrintable(db.lastError().text()));
     auto context = QueryContext::borrowed(db);
-    QVERIFY(context->performSQL(QStringLiteral(
+    QVERIFY(context->executeSql(QStringLiteral(
         "CREATE TABLE sample (label TEXT, payload BLOB, note TEXT, stamp TEXT, enabled INTEGER, amount INTEGER)"
     )).isActive());
 
@@ -157,7 +157,7 @@ void PreparedTest::operationOutcomes()
     db.setDatabaseName(QStringLiteral(":memory:"));
     QVERIFY2(db.open(), qPrintable(db.lastError().text()));
     auto context = QueryContext::borrowed(db);
-    QVERIFY(context->performSQL(QStringLiteral("CREATE TABLE sample (id INTEGER PRIMARY KEY)")).isActive());
+    QVERIFY(context->executeSql(QStringLiteral("CREATE TABLE sample (id INTEGER PRIMARY KEY)")).isActive());
 
     const auto badSql = QStringLiteral("SELECT FROM sample");
     const auto referenceError = [&] {
@@ -201,6 +201,12 @@ void PreparedTest::operationOutcomes()
     QCOMPARE(compileFailure.status, PreparedResult::Status::CompileError);
     QCOMPARE(compileFailure.error.databaseText(), std::get<CompileError>(invalid).message);
 
+    // A statement read off the connection before it can be compiled, as a SELECT with an
+    // implicit projection is, has no compilation to blame without a usable connection
+    const auto fromClosedConnection = context->performCompiled(invalid, QueryContext::ResultColumns::Ordered, true);
+    QCOMPARE(fromClosedConnection.status, PreparedResult::Status::ConnectionError);
+    QCOMPARE(fromClosedConnection.error.type(), QSqlError::ConnectionError);
+
     context.reset();
     QVERIFY(prepareFailure.error.isValid());
     QVERIFY(execFailure.error.isValid());
@@ -220,7 +226,7 @@ void PreparedTest::rawBindingsOutcomes()
     db.setDatabaseName(QStringLiteral(":memory:"));
     QVERIFY2(db.open(), qPrintable(db.lastError().text()));
     auto context = QueryContext::borrowed(db);
-    QVERIFY(context->performSQL(QStringLiteral(
+    QVERIFY(context->executeSql(QStringLiteral(
         "CREATE TABLE sample (id INTEGER PRIMARY KEY, k TEXT NOT NULL)")).isActive());
 
     // What the driver tells a caller that prepares and executes the same statement itself
@@ -236,7 +242,7 @@ void PreparedTest::rawBindingsOutcomes()
 
     const auto badSql = QStringLiteral("INSERT INTO sample (no_such_column) VALUES (?)");
     const auto prepareReference = directError(badSql, {QStringLiteral("x")});
-    const auto prepareFailure = context->performSQL(badSql, {QStringLiteral("x")});
+    const auto prepareFailure = context->executeSql(badSql, {QStringLiteral("x")});
     QVERIFY(prepareReference.isValid());
     QVERIFY(!prepareFailure.isActive());
     QCOMPARE(prepareFailure.lastError().text(), context->m_lastError.text());
@@ -247,12 +253,12 @@ void PreparedTest::rawBindingsOutcomes()
 
     const auto insert = QStringLiteral("INSERT INTO sample (id, k) VALUES (?, ?)");
     const QVariantList row{1, QStringLiteral("first")};
-    QVERIFY(context->performSQL(insert, row).isActive());
+    QVERIFY(context->executeSql(insert, row).isActive());
     QVERIFY(!context->m_lastError.isValid());
 
     // the same key again: prepared well, refused in execution
     const auto execReference = directError(insert, row);
-    const auto execFailure = context->performSQL(insert, row);
+    const auto execFailure = context->executeSql(insert, row);
     QVERIFY(execReference.isValid());
     QVERIFY(!execFailure.isActive());
     QCOMPARE(context->m_lastError.type(), execReference.type());
@@ -261,7 +267,7 @@ void PreparedTest::rawBindingsOutcomes()
     QCOMPARE(context->m_lastError.databaseText(), execReference.databaseText());
 
     // one value lands in its placeholder, and the error is gone with the next success
-    QSqlQuery selected = context->performSQL(QStringLiteral("SELECT k FROM sample WHERE id = ?"), {1});
+    QSqlQuery selected = context->executeSql(QStringLiteral("SELECT k FROM sample WHERE id = ?"), {1});
     QVERIFY(selected.isActive());
     QVERIFY(!context->m_lastError.isValid());
     QVERIFY(selected.next());
@@ -269,7 +275,7 @@ void PreparedTest::rawBindingsOutcomes()
     QVERIFY(!selected.next());
 
     db.close();
-    const auto refused = context->performSQL(QStringLiteral("SELECT 1"), {1});
+    const auto refused = context->executeSql(QStringLiteral("SELECT 1"), {1});
     QVERIFY(!refused.isActive());
     QVERIFY(refused.driver() != context->m_DB.driver());
     QCOMPARE(context->m_lastError.type(), QSqlError::ConnectionError);

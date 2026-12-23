@@ -48,10 +48,13 @@ Hand `Query` a connection you own: it is borrowed and never opened, closed or re
     db.open();
 
     Query query(db, "my_table");                  // db is borrowed, not taken over
-    auto rows = query.select({"id", "name"}).perform();
+    auto selected = query.select({"id", "name"}).execute();
+    if (selected)
+        for (const auto& row : selected.rows)
+            qDebug() << row.value("name");
 
     Query another(db, "other_table");             // any number of Query objects on one connection,
-    QSqlQuery raw = query.performSQL("SELECT 1"); // they share it and its transactions
+    QSqlQuery raw = query.executeSql("SELECT 1"); // they share it and its transactions
 }                                                // all Query objects are gone here
 QSqlDatabase::removeDatabase("my_connection");   // the owner disposes of the connection itself
 ```
@@ -62,7 +65,7 @@ QSqlDatabase::removeDatabase("my_connection");   // the owner disposes of the co
 
 ```cpp
 auto pending = Query(db, "my_table").select({"id"}).where(OP::GT("id", 10));
-auto rows = std::move(pending).perform();   // fine, the temporary Query is long gone
+auto rows = std::move(pending).execute().rows;   // fine, the temporary Query is long gone
 ```
 
 Errors are recorded in that context and read through `lastError()` of a living `Query`, so keep the `Query` in a variable when you need the details.
@@ -80,10 +83,11 @@ Pass the table to each operation on a `Query(db)`.
 using namespace QSqlBuilder;
 
 Query query(db);
-auto rows = query.select("users", {"id", "name"})
+auto users = query.select("users", {"id", "name"})
     .where(OP::EQ("active", true))
     .orderBy(ColumnRef("name"), Order::ASC)
-    .perform();
+    .execute();
+auto created = query.insert("users", {"name", "age"}).values({"Alice", 25}).returning({"id"}).execute();
 auto changed = query.update("users").set("name", "Alice")
     .where(OP::EQ("id", 42)).execute();
 auto removed = query.deleteFrom("users").where(OP::EQ("id", 42)).execute();
@@ -101,18 +105,22 @@ selects the base table's columns even after a JOIN.
 ```cpp
 const auto u = TableRef::qualified({"sales", "users"}).as("u");
 const auto r = TableRef::qualified({"sales", "roles"}).as("r");
-auto users = query.selectAll(u).join(r, u["role_id"] == r["id"]).perform();
+auto users = query.selectAll(u).join(r, u["role_id"] == r["id"]).execute();
 ```
 
 ### Compiling and binding
 
 `build()` returns a `QSqlBuilder::CompilationResult`, containing either a
 `CompiledQuery` with `sql()` and ordered `bindings()`, or a `CompileError`
-with a message. The same compiler supplies the statement that `perform()`
-prepares and executes. Execution keeps the legacy return types and reports
-compilation and driver errors through `Query::lastError()`; UPDATE and DELETE
-additionally return the affected-row count or the error from `execute()`.
-With logging enabled, generated CRUD logs the SQL template with placeholders.
+with a message. The same compiler supplies the statement that `execute()`
+prepares and executes, and each statement returns its own result: a
+`SelectResult` with `status`, `error` and `rows` from a SELECT, an
+`InsertResult` with the `rows` of an explicit `returning()` from an INSERT, and
+an `ExecutionResult` with the affected-row count from an UPDATE or a DELETE.
+A statement that ran and matched no row is a success with a count of zero; `-1`
+means the driver reports no count. `Query::lastError()` and `hasError()` keep
+the diagnostics of the connection's context. With logging enabled, generated
+CRUD logs the SQL template with placeholders.
 
 Construct a builder directly to inspect its SQL before registering a database:
 
@@ -129,7 +137,7 @@ auto built = Selector("my_table", {"id", "name"})
 The other standalone forms are `Inserter(table, fields).values(row)`,
 `Updater(table, values)` and `Deleter(table, clause)`, and the structured ones
 `Updater(table)` and `Deleter(table)` with a `TableRef` (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
-Use a builder from a connected `Query` to call `perform()`. Calling it on a standalone
+Use a builder from a connected `Query` to call `execute()`. Calling it on a standalone
 builder throws `std::logic_error`.
 
 - Predicate arguments, INSERT rows, UPDATE values and pagination counts are
@@ -147,13 +155,13 @@ builder throws `std::logic_error`.
   trusted SQL. UPDATE keys are quoted as single identifiers. Use
   `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
   SQL to these entry points and to `RawSql`. For a statement of your own with
-  values, use `performSQL(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
+  values, use `executeSql(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
   for placeholders or syntax the driver interprets as bind markers, a caller-managed `QSqlQuery`.
 - Use `Clause::build()` to inspect a predicate and its bindings. The deprecated `Clause(field, op, value)` constructor treats its operator and right-hand operand as trusted SQL.
 - Connected builders read metadata at build time for an omitted SELECT
-  projection. Legacy INSERT `perform()` discovers an omitted key just before
-  execution. The explicit metadata getters query the connection on demand.
-  JOINs let the database resolve the references.
+  projection. An INSERT asks for no key unless `returning()` names one. The
+  explicit metadata getters query the connection on demand. JOINs let the
+  database resolve the references.
 
 ### Dialect selection
 
@@ -201,7 +209,7 @@ const auto sameRole = u["role_id"] == r["id"];        // two identifiers
 const auto hasName = u["name"] == QStringLiteral("r.id");  // one bound value
 
 auto built = Selector(u, {u["id"].as("user_id"), u["name"]}).where(hasName).build();
-auto rows = Query(db).select(u, {u["id"].as("user_id"), u["name"]}).where(hasName).perform();
+auto rows = Query(db).select(u, {u["id"].as("user_id"), u["name"]}).where(hasName).execute().rows;
 ```
 
 `TableRef(name)`, `ColumnRef(name)`, `table[name]` and `.as(alias)` take
@@ -272,7 +280,7 @@ const Roles r("r");
 auto rows = Query(db).select(u, {u.id, u.name.as("user_name"), r.title})
     .join(r, u.roleId == r.id)
     .where(u.active == true && u.id > 100)
-    .perform();
+    .execute().rows;
 ```
 
 A `Column<T>` is a `ColumnRef` that also knows its type, so it goes wherever a
@@ -301,7 +309,7 @@ auto rows = Query(db).select(u, {u.id, u.name})
         && u.id.between(100, 200)     // "u"."id" BETWEEN ? AND ?, both bounds inclusive
         && u.roleId.notIn({1, 2})     // NOT ("u"."role_id" IN (?, ?))
         && u.email.isNotNull())       // NOT ("u"."email" IS NULL)
-    .perform();
+    .execute().rows;
 ```
 
 `like()` is for a `Column<QString>`; wildcards, escaping and case sensitivity
@@ -459,7 +467,7 @@ auto result = query.insert(u, u.name, u.active, u.roleId)
 
 - Two states, as with `Inserter` and `InserterPerformer`: before the first
   `values()` there is nothing to build or run; after it, `values()`,
-  `returning()`, `build()` and `execute()`, and no legacy `perform()`. The
+  `returning()`, `build()` and `execute()`, and no `perform()`. The
   statement is the non-template `Inserter`'s, composed rather than copied: the
   dialects, `RETURNING` and `OUTPUT INSERTED`, the limits and the execution are
   the ones described under [Insert](#insert), with the target and the fields
@@ -485,21 +493,21 @@ is `INSERT INTO [users] ([name], [active]) VALUES (?, ?);`.
 
 ```cpp
 const auto query = Query(db, "my_table");
-QSqlQuery q = query.performSQL("SELECT _id, name FROM my_table LIMIT 3;"); // keep query alive while q is used
+QSqlQuery q = query.executeSql("SELECT _id, name FROM my_table LIMIT 3;"); // keep query alive while q is used
 ```
 
 Values are bound, not spliced into the SQL: hand them over as `QVariant`s, one per `?` and in that order, and the statement is prepared and bound like the compiled CRUD.
 
 ```cpp
 const auto query = Query(db, "events");
-QSqlQuery recent = query.performSQL(
+QSqlQuery recent = query.executeSql(
     "WITH recent AS (SELECT * FROM events WHERE created_at > ?) "
     "SELECT * FROM recent WHERE camera_id = ?",
     {since, cameraId});
 while (recent.next()) { /* ... */ }
 ```
 
-Same connection, same `lastError()` and same transactions as the overload without values: a failed `prepare()` or `exec()` is recorded, and `withTransaction()` rolls back on it. The SQL is trusted and not parsed: keep it to one statement with positional `?` placeholders, and bind a NULL with the type of its column, as [SQL Server through QODBC](#sql-server-through-qodbc) shows. Should be something *really* complex, then use a plin QSqlQuery, as usually, the connection would be already configured.
+Same connection, same `lastError()` and same transactions as the overload without values: a failed `prepare()` or `exec()` is recorded, and `transact()` rolls back on it. The SQL is trusted and not parsed: keep it to one statement with positional `?` placeholders, and bind a NULL with the type of its column, as [SQL Server through QODBC](#sql-server-through-qodbc) shows. Should be something *really* complex, then use a plin QSqlQuery, as usually, the connection would be already configured.
 
 ### Select
 
@@ -510,18 +518,20 @@ auto res = Query(db, "my_table")
                 .orderBy("id", Order::DESC)
                 .limit(3)
                 .offset(20)
-                .perform();
+                .execute();
 
 res = Query(db, "my_table")
-                .select({"id", "name", "guid"})
-                .where(OP::IN("id", {23, 55, 66, 77}) || !OP::IS_NULL("some_key"))
-                .orderBy("id", Order::ASC)
-                .perform();
-``` 
-The result is a `QVariantList` of `QVariantMap` rows keyed by column name or projection alias.
-Keys come from the driver. QSQLITE can strip double quotes from a column name
-in the result metadata. Use an explicit alias such as
-`table["quoted\"name"].as("quoted_name")` for a stable key in that case.
+        .select({"id", "name", "guid"})
+        .where(OP::IN("id", {23, 55, 66, 77}) || !OP::IS_NULL("some_key"))
+        .orderBy("id", Order::ASC)
+        .execute();
+if (res)                                     // succeeded(): a failed SELECT has an error instead
+    for (const auto& row : res.rows)
+        qDebug() << row.value("name");
+else
+    qWarning() << res.error.text();
+```
+The result is a `QSqlBuilder::SelectResult` with `status`, `error` and `rows`, a `QList<QVariantMap>` keyed by column name or projection alias. A SELECT that ran and matched nothing succeeds with an empty `rows`, so an empty `rows` is no error; `LIMIT 1` too gives a collection of at most one row, never a scalar. Keys come from the driver. QSQLITE can strip double quotes from a column name in the result metadata. Use an explicit alias such as `table["quoted\"name"].as("quoted_name")` for a stable key in that case.
 
 NOTE: the WHERE part is implemented cpp-style, it generates lots of braces, but that is how your natural cpp logic is being translated into SQL without surprising permutations. Order of the calls does not matter, except for joins. That WHERE clauses are used by all the generators internally.
 
@@ -529,45 +539,43 @@ NOTE: the WHERE part is implemented cpp-style, it generates lots of braces, but 
 
 ```cpp
 const auto query = Query(db, "my_table"); // yeah, you can have a variable
-bool ok = query.delete_(OP::IN("id", {11, 22, 33})).perform();
-```
-Pretty simple, result means "affected rows > 0". The clause is mandatory:
-deleting every row takes an explicit one, for example
-`query.delete_(OP::Clause::trustedSql("1 = 1"))`. Over a declared table
-`delete_(u)` takes the clause from `where()` and `allRows()` is the explicit
-whole-table form (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
-
-`execute()` returns the outcome instead of the `bool`: the affected-row
-count, zero included, or the error.
-
-```cpp
 const auto result = query.delete_(OP::EQ("id", 11)).execute();
 if (!result)
     qWarning() << result.error.text();   // not executed: compile, connection, prepare or execution
                                           // failure, or the transaction had already failed
 else if (result.rowsAffected == 0)
     qInfo() << "no such row";            // executed fine, nothing matched
+else
+    qInfo() << result.rowsAffected << "row(s) deleted";
 ```
+
+Pretty simple. `execute()` returns an `ExecutionResult`: the affected-row
+count, zero included, or the error; `-1` is a count the driver does not
+report. A write that matched no row is a success, not an error. The clause is
+mandatory: deleting every row takes an explicit one, for example
+`query.delete_(OP::Clause::trustedSql("1 = 1"))`. Over a declared table
+`delete_(u)` takes the clause from `where()` and `allRows()` is the explicit
+whole-table form (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
  
 ### Update
 
 ```cpp
-bool ok = query
-            .update({{"descr", "OLOLOLO"}})
-            .where(OP::LE("id", 100500))
-            .perform();
+const auto updated = query
+    .update({{"descr", "OLOLOLO"}})
+    .where(OP::LE("id", 100500))
+    .execute();
+Q_ASSERT(updated.rowsAffected > 0);
+
+const auto all = query.update({{"descr", "OLOLOLO"}}).allRows().execute();
 ```
-Same as DELETE, result means "affected rows > 0", and `execute()` reports
-zero rows apart from errors. An empty UPDATE value map fails compilation.
+
+Same `ExecutionResult` as DELETE: zero rows affected is a success, apart from
+errors. An empty UPDATE value map fails compilation.
 An UPDATE without `where()` rewrites the whole table, so it fails compilation
 too until `allRows()` allows exactly that. The map takes a trusted SQL target
 string and binds in key order; `update(u)` over a declared table assigns with
 `set()` in call order and quotes the target (see
 [Typed UPDATE and DELETE](#typed-update-and-delete)):
-
-```cpp
-bool ok = query.update({{"descr", "OLOLOLO"}}).allRows().perform();
-```
 
 ### Insert
 
@@ -590,40 +598,27 @@ else
 ```
 
 `InsertResult` reports `status`, `error`, `rowsAffected` (`-1` if the driver
-cannot report it), `rows` and optional `generatedId`. Check `succeeded()` for
-the outcome. An ordinary INSERT needs no primary key and yields an empty
-`rows` list. `returning()` takes distinct column names, quotes them as
+cannot report it) and `rows`. Check `succeeded()` for
+the outcome. An ordinary INSERT needs no primary key, asks for none and yields
+an empty `rows` list. `returning()` takes distinct column names, quotes them as
 identifiers, and preserves their driver-supplied `QVariant` types and SQL NULLs.
 Returned rows have no guaranteed correspondence to the order of `values()`
 calls. An unsupported request fails compilation before the write.
 
-Use `returning({"id"})` to retrieve a generated key. `generatedId` is empty
-on the supported drivers because their `lastInsertId()` can report a
-connection-level value from a different statement. QSQLITE uses the last rowid,
-QPSQL uses the most recent sequence value, and QODBC runs
+`returning({"id"})` is also the way to get a generated key: nothing else asks
+for one. The drivers' `lastInsertId()` is not consulted, as it reports a value
+of the connection or the session that another statement may have produced:
+QSQLITE the last rowid, QPSQL the most recent sequence value, and QODBC
 `SELECT @@IDENTITY`, the last identity of the whole session.
 [SQLite rowid API](https://www.sqlite.org/c3ref/last_insert_rowid.html) · [QPSQL implementation](https://codebrowser.dev/qt6/qtbase/src/plugins/sqldrivers/psql/qsql_psql.cpp.html#740)
 `rowsAffected` is `-1` when the driver cannot report a count, as QODBC cannot
 for an INSERT that returned columns.
 
-Legacy `perform()` requests a key automatically and converts the first
-returned column to `int`:
-
-```cpp
-auto ids = query
-            .insert({"some_number", "guid", "date"})
-            .values({42, QUuid::createUuid().toString(), QDate::currentDate()})
-            .values({42, QUuid::createUuid().toString(), QDate::currentDate().addDays(3)})
-            .values({42, QUuid::createUuid().toString(), QDate::currentDate().addDays(-3)})
-            .perform();
-```
-For legacy `perform()` the default is the first primary-key column reported by
-Qt. Pass a trusted expression as the key, for example
-`Query(db, "my_table", "some_col")`, to override it. The standalone
-`Inserter(table, fields, returning)` constructor still accepts a trusted
-`RETURNING` expression. Both legacy forms need the engine's insert-result
-syntax: `RETURNING` on PostgreSQL and SQLite 3.35+, and `OUTPUT INSERTED` on
-SQL Server, where the key is a column name rather than an expression.
+The standalone `Inserter(table, fields, returning)` constructor still accepts a
+trusted `RETURNING` expression, for `build()` alone. It needs the engine's
+insert-result syntax: `RETURNING` on PostgreSQL and SQLite 3.35+, and
+`OUTPUT INSERTED` on SQL Server, where the key is a column name rather than an
+expression.
 
 ### Transactions
 
@@ -634,48 +629,54 @@ auto query = Query(db, TARGET_TABLE);
 
 const QString GOOD_NAME {"GOOD_TRANSACTION"};
 
-bool ok = query.transact([&]{ // don't use default capture in real project
-    auto ids = query
+const auto committed = query.transact([&]{ // don't use default capture in real project
+    const auto inserted = query
             .insert({"_otype", "guid", "name"})
             .values({33, QUuid::createUuid().toString(), GOOD_NAME})
             .values({33, QUuid::createUuid().toString(), GOOD_NAME})
-            .perform();
+            .returning({"_id"})
+            .execute();
 
-    if (query.hasError() || ids.size() != 2)
+    if (!inserted || inserted.rows.size() != 2)
         throw std::runtime_error("Expected two inserted rows");
 
-    bool d_ok = query.delete_(OP::EQ("_id", ids.first())).perform();
-    Q_ASSERT(d_ok);
+    const auto deleted = query.delete_(OP::EQ("_id", inserted.rows.first().value("_id"))).execute();
+    Q_ASSERT(deleted.succeeded());
+    Q_ASSERT(deleted.rowsAffected == 1);
     Q_ASSERT(!query.hasError());
 });
+bool ok = committed.committed();
 Q_ASSERT(ok);
 
 // The transaction has committed. Let's check there's only one of our two records left.
-auto check1 = query.select().where(OP::EQ("name", GOOD_NAME)).perform();
-Q_ASSERT(!query.hasError());
-Q_ASSERT(check1.count() == 1);
+const auto check1 = query.select().where(OP::EQ("name", GOOD_NAME)).execute();
+Q_ASSERT(check1);
+Q_ASSERT(check1.rows.count() == 1);
 ```
 
 Want to see it roll back? Let's try breaking the same transaction in two different ways.
 The table in the self-test has an integer primary key called `_id`. We'll insert two
 rows and then try to give them both the same ID.
 
-`transact()` tells us whether the transaction committed. Here we'll use
-`withTransaction()` so we can also see what went wrong.
+`transact()` returns a `TransactionResult`, so we can also see what went wrong.
 
 ```cpp
 const auto marker = QUuid::createUuid().toString();
-const auto result = query.withTransaction([&] {
-    const auto ids = query.insert({"_otype", "guid", "name"})
+const auto result = query.transact([&] {
+    const auto inserted = query.insert({"_otype", "guid", "name"})
         .values({33, QUuid::createUuid().toString(), marker})
         .values({33, QUuid::createUuid().toString(), marker})
-        .perform();
+        .returning({"_id"})
+        .execute();
 
-    if (query.hasError() || ids.size() != 2)
+    if (!inserted || inserted.rows.size() != 2)
         throw std::runtime_error("Expected two inserted rows");
 
+    const auto first = inserted.rows.first().value("_id");
+    const auto last = inserted.rows.last().value("_id");
+
     // Oops! The first row already has this ID.
-    query.update({{"_id", ids.first()}}).where(OP::EQ("_id", ids.last())).execute();
+    query.update({{"_id", first}}).where(OP::EQ("_id", last)).execute();
 });
 
 if (!result)
@@ -684,16 +685,16 @@ if (!result)
 Q_ASSERT(result.status == QSqlBuilder::TransactionStatus::RolledBack);
 
 // Did either row survive?
-const auto remaining = query.select({"_id"}).where(OP::EQ("name", marker)).perform();
-Q_ASSERT(!query.hasError());
-Q_ASSERT(remaining.isEmpty());
+const auto remaining = query.select({"_id"}).where(OP::EQ("name", marker)).execute();
+Q_ASSERT(remaining);
+Q_ASSERT(remaining.rows.isEmpty());
 ```
 
 The database rejects the UPDATE because the primary key must be unique.
 Now run the example again with just the UPDATE line changed to
 
 ```cpp
-query.update({}).where(OP::EQ("_id", ids.last())).execute();
+query.update({}).where(OP::EQ("_id", last)).execute();
 ```
 
 This time there's nothing to put in the SET clause, so the builder rejects the
@@ -704,6 +705,7 @@ but the rollback undid it. Compare `result.error.text()` to see which check fail
 - A nested call on the same connection returns `BeginFailed` without running its callback. The outer transaction continues.
 - If an operation or COMMIT fails, check `result.error` for the cause and `result.rollbackError` if the rollback also failed.
 - If the callback throws, the library attempts a rollback and rethrows the exception.
+- The callback is taken by value: a named lambda or `std::function` runs as well as a temporary, and a named one can run again.
 
 ### Select with JOINs
 
@@ -718,7 +720,7 @@ auto rows = Query(db).select(u, {u["id"].as("user_id"), r["id"].as("role_id"), t
     .join(r, u["role_id"] == r["id"])
     .join(t, (r["team_id"] == t["id"]) && (t["active"] == true), Join::LEFT)
     .where(u["active"] == true)
-    .perform();
+    .execute().rows;
 ```
 
 `join(table, on, type)` defaults to INNER. Each ON predicate can reference the
@@ -748,7 +750,7 @@ calls are arranged differently: JOIN … ON, WHERE, HAVING, then pagination.
 
 On a connected SQLite database, `Join::RIGHT` fails compilation before
 [SQLite 3.39.0](https://sqlite.org/releaselog/3_39_0.html).
-For FULL JOIN, use `performSQL()` or `QSqlQuery` with a database that supports it.
+For FULL JOIN, use `executeSql()` or `QSqlQuery` with a database that supports it.
 
 The column-pair overload `join("table", {"a", "b"}, type)` is gone: it picked a
 side for a name that both tables have, and not always the one you meant. Write
@@ -766,7 +768,7 @@ const auto other = TableRef("other_table_name");
 auto rows = query.select(base, {other["id"], base["some_text"], other["name"]})
     .join(other, base["some_fkey"] == other["id"])
     .orderBy("some_text", Order::ASC)
-    .perform();
+    .execute().rows;
 ```
 
 Nothing is looked up for a JOIN: the database resolves every reference exactly
@@ -789,11 +791,11 @@ const Users u("u");
 auto grouped = Query(db).select(u, {u.roleId, u.active, RawSql("COUNT(*)").as("total")})
     .groupBy(u.roleId).groupBy(u.active)
     .orderBy(u.roleId, Order::ASC).orderBy(u.active, Order::DESC)
-    .perform();
+    .execute().rows;
 // SELECT "u"."role_id", "u"."active", COUNT(*) AS "total" FROM "users" AS "u"
 // GROUP BY "u"."role_id", "u"."active" ORDER BY "u"."role_id" ASC, "u"."active" DESC;
 
-auto roles = Query(db).select(u, {u.roleId}).distinct().orderBy(u.roleId, Order::ASC).perform();
+auto roles = Query(db).select(u, {u.roleId}).distinct().orderBy(u.roleId, Order::ASC).execute().rows;
 // SELECT DISTINCT "u"."role_id" FROM "users" AS "u" ORDER BY "u"."role_id" ASC;
 ```
 
@@ -821,7 +823,7 @@ auto roles = Query(db).select(u, {u.roleId, COUNT().as("users"), AVG(u.id).as("m
     .groupBy(u.roleId)
     .having(COUNT() >= 2 && AVG(u.id) > 100)
     .orderBy(AVG(u.id), Order::DESC)
-    .perform();
+    .execute().rows;
 // SELECT "u"."role_id", COUNT(*) AS "users", AVG("u"."id") AS "mean_id" FROM "users" AS "u"
 // WHERE "u"."active" = ? GROUP BY "u"."role_id" HAVING (COUNT(*) >= ?) AND (AVG("u"."id") > ?)
 // ORDER BY AVG("u"."id") DESC;
@@ -855,7 +857,7 @@ if (!db.open())
 Query users(db, "users");
 auto row = users.insert({"name"}).values({"Alice"}).returning({"id"}).execute();
 // INSERT INTO users (name) OUTPUT INSERTED.[id] VALUES (?);
-auto page = users.select({"id", "name"}).orderBy("id", Order::ASC).offset(20).limit(10).perform();
+auto page = users.select({"id", "name"}).orderBy("id", Order::ASC).offset(20).limit(10).execute().rows;
 // SELECT [users].[id], [users].[name] FROM [users] ORDER BY id ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
 ```
 
@@ -884,8 +886,9 @@ Limits of the engine and the driver, reported rather than worked around:
 - **OUTPUT needs a plain target.** The server refuses `OUTPUT` without `INTO`
   while the table has an enabled trigger for that statement, an INSERT trigger
   for an INSERT; the plain INSERT is unaffected.
-- **Primary keys of `#temporary` tables are not discovered.** QODBC's
-  metadata does not list them, so legacy `perform()` needs its key there.
+- **Primary keys of `#temporary` tables are not listed.** QODBC's
+  metadata does not list them, so `primaryKeyName()` finds none there; an
+  INSERT does not depend on it, `returning()` names the column.
 - **No name for an unnamed expression.** QODBC names an unaliased projection
   expression with an empty string, and two of them fail as duplicate result
   names. Alias expressions with `.as()`.
@@ -903,20 +906,20 @@ const auto query = Query(db, "my_table");
 auto res = query.select({"*"})   // this means "SELECT * FROM ..." 
             .orderBy("_id", Order::ASC)
             .limit(5)
-            .perform();
+            .execute().rows;
 
 res = query.select()        // this means "SELECT id, name, ... FROM ...", using table metadata
             .orderBy("_id", Order::ASC)
             .limit(5)
-            .perform();
+            .execute().rows;
 
 using namespace QSqlBuilder;
 const TableRef table(query.tableName());
-res = query.select(table, {RawSql("COUNT(*)").as("count")}).perform();
+res = query.select(table, {RawSql("COUNT(*)").as("count")}).execute().rows;
 Q_ASSERT(!res.isEmpty());
-Q_ASSERT(res.first().toMap().contains("count"));
+Q_ASSERT(res.first().contains("count"));
 
-res = query.select(table, {RawSql("MAX(_id)").as("max_id")}).perform();
+res = query.select(table, {RawSql("MAX(_id)").as("max_id")}).execute().rows;
 ```
 
 There possible exist some other hacky ways to use the builder, I just did my best to make sure that the worst you'd get is a query error, reported through the `Query` class (exactly as Qt reports it, receiving from the database itself), all the rest builder classes and helpers are hopefully lightweight enought not to bring any unexpected trouble.

@@ -65,7 +65,7 @@ struct QueryContext
     QSqlBuilderInternal::DialectTraits versionedDialectTraits() const;
 
     /*!
-     * \brief transactionActive -- whether this thread runs a Query::withTransaction()
+     * \brief transactionActive -- whether this thread runs a Query::transact()
      * on the context's connection right now
      */
     bool transactionActive() const;
@@ -80,26 +80,35 @@ struct QueryContext
     QSqlError transactionFailure() const;
 
     /*!
-     * \brief performSQL -- executes raw SQL on the connection and records the error.
+     * \brief executeSql -- executes raw SQL on the connection and records the error.
      * A connection that is invalid, closed or bound to another thread fails here
      * before any driver is touched and returns a query detached from every
      * connection (a later exec() on it is refused): a QSqlQuery built from an
      * invalid handle silently falls back to Qt's default connection, and exec()
      * on a closed one fails without setting lastError().
      */
-    QSqlQuery performSQL(const QString& sql);
+    QSqlQuery executeSql(const QString& sql);
 
     /*!
-     * \brief performSQL -- the same, prepared: the SQL goes to prepare() as it
+     * \brief executeSql -- the same, prepared: the SQL goes to prepare() as it
      * is, placeholders included, and every QVariant is bound in order, as the
      * compiled statements are. A failed prepare() or exec() is recorded like
      * any other failure, and the returned query is not active.
      */
-    QSqlQuery performSQL(const QString& sql, const QVariantList& bindings);
+    QSqlQuery executeSql(const QString& sql, const QVariantList& bindings);
 
     enum class ResultColumns { Ordered, UniqueNames };
+
+    /*!
+     * \brief performCompiled -- executes a compiled statement with typed bindings.
+     * \param fromConnection  -- the statement is read off the connection before it
+     *                         can be compiled, as a SELECT with an implicit projection
+     *                         is: an unusable connection then fails it as such, before
+     *                         the compilation that could not take place is looked at
+     */
     QSqlBuilderInternal::PreparedResult performCompiled(
-        const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered);
+        const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered,
+        bool fromConnection = false);
 
     /*!
      * \brief tableColumnNames -- list of columns of an arbitrary table, empty
@@ -147,7 +156,7 @@ private:
  * that fails on its connection in its thread is reported to it, whichever
  * QueryContext ran it, so that the transaction decides on the first failure
  * and never on the last error a context happens to hold. Created by
- * Query::withTransaction() once BEGIN succeeded, destroyed when it ends.
+ * Query::transact() once BEGIN succeeded, destroyed when it ends.
  * Internal helper: not part of the public API.
  */
 struct TransactionScope

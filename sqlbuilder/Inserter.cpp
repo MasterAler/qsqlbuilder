@@ -17,8 +17,8 @@ struct Inserter::InserterPrivate
     std::optional<TableRef> target;
     // The legacy names as bare references, rendered as given; a structured target quotes them
     QList<ColumnRef> fields;
-    QString primaryKey;
     QList<QVariantList> rows;
+    // The legacy offline constructor's trusted RETURNING expression, for build() alone
     std::optional<QString> legacyReturning;
     std::optional<QList<ColumnRef>> returning;
 };
@@ -36,7 +36,7 @@ QList<ColumnRef> bareReferences(const QStringList& names)
 
 Inserter::Inserter(const Query* q, const QStringList& fields)
     : m_context(Query::contextOf(q))
-    , impl(new InserterPrivate{q->m_tableName, {}, bareReferences(fields), q->m_primaryKey, {}, {}, {}})
+    , impl(new InserterPrivate{q->m_tableName, {}, bareReferences(fields), {}, {}, {}})
 { }
 
 Inserter::Inserter(const QString& table, const QStringList& fields, const QString& returning)
@@ -46,7 +46,7 @@ Inserter::Inserter(const QString& table, const QStringList& fields, const QStrin
 }
 
 Inserter::Inserter(const QString& table, const QStringList& fields)
-    : impl(new InserterPrivate{table, {}, bareReferences(fields), {}, {}, {}, {}})
+    : impl(new InserterPrivate{table, {}, bareReferences(fields), {}, {}, {}})
 { }
 
 Inserter::Inserter(std::shared_ptr<QueryContext> context, TableRef table, const QStringList& fields)
@@ -55,7 +55,7 @@ Inserter::Inserter(std::shared_ptr<QueryContext> context, TableRef table, const 
 
 Inserter::Inserter(std::shared_ptr<QueryContext> context, TableRef table, QList<ColumnRef> fields)
     : m_context(std::move(context))
-    , impl(new InserterPrivate{{}, std::move(table), std::move(fields), {}, {}, {}, {}})
+    , impl(new InserterPrivate{{}, std::move(table), std::move(fields), {}, {}, {}})
 { }
 
 Inserter::~Inserter() = default;
@@ -170,7 +170,7 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits,
         else
         {
             if (legacyReturning->trimmed().isEmpty())
-                return CompileError{QStringLiteral("Legacy INSERT requires a RETURNING expression or a discoverable primary key")};
+                return CompileError{QStringLiteral("Legacy INSERT requires a RETURNING expression or a primary key column name")};
 
             if (traits.insertResult == InsertResultSyntax::OutputInserted)
             {
@@ -243,7 +243,7 @@ InsertResult InserterPerformer::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
     const auto executed = context.performCompiled(build());
-    InsertResult result{{executed.status, executed.error, executed.rowsAffected}, {}, std::nullopt};
+    InsertResult result{{executed.status, executed.error, executed.rowsAffected}, {}};
     if (impl->returning)
     {
         result.rows.reserve(executed.rows.size());
@@ -262,37 +262,4 @@ InsertResult InserterPerformer::execute() &&
     }
 
     return result;
-}
-
-QList<int> InserterPerformer::perform() &&
-{
-    auto& context = QueryContext::forExecution(m_context.get());
-    const auto traits = context.versionedDialectTraits();
-    QString returning = impl->primaryKey;
-    if (!impl->target && !impl->returning && returning.isEmpty() && traits.insertResult != InsertResultSyntax::Unsupported)
-    {
-        if (!context.checkConnection())
-            return {};
-
-        const QString primaryKey = context.primaryKeyName(impl->table);
-        if (!primaryKey.isEmpty())
-        {
-            if (traits.insertResult == InsertResultSyntax::OutputInserted)
-                returning = primaryKey;   // compile() qualifies it with INSERTED.
-            else
-            {
-                // Metadata supplies a single column name, even if it contains dots.
-                const auto quoted = ReferenceRenderer::identifier({primaryKey}, traits.strictQuotes).compile();
-                if (const auto* key = std::get_if<CompiledQuery>(&quoted))
-                    returning = key->sql();
-            }
-        }
-    }
-
-    const auto executed = context.performCompiled(compile(traits, returning));
-    QList<int> ids;
-    for (const auto& row : executed.rows)
-        ids.append(row.first().toInt());
-
-    return ids;
 }

@@ -110,14 +110,15 @@ public:
     }
     QSqlBuilder::CompilationResult build() const;
     QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const;
-    QSqlBuilder::InsertResult execute() &&;
 
     /*!
-     * \brief perform   -- executes the legacy integer-returning query
-     * \return          -- list of inserted records' ids  or empty list on failure,
-     * also check Query's hasError() if you want to ensure the result
+     * \brief execute   -- executes the generated query
+     * \return          -- the affected-row count or -1 where the driver reports none for a
+     *                     statement that returned columns, and the rows of an explicit
+     *                     returning(), each a map from the requested column name to its
+     *                     value; or the error. No key is asked for or discovered
      */
-    QList<int> perform() &&;
+    QSqlBuilder::InsertResult execute() &&;
 
 private:
     InserterPerformer returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;

@@ -363,21 +363,23 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
     return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }
 
-QVariantList Selector::perform() &&
+QSqlBuilder::SelectResult Selector::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    if (impl->needsMetadata() && !context.checkConnection())
-        return {};
 
-    const auto executed = context.performCompiled(build(), QueryContext::ResultColumns::UniqueNames);
-    QVariantList result;
-    result.reserve(executed.rows.size());
+    // The implicit projection is read from the connection, so an unusable one is
+    // reported as what it is, before the compilation that could not happen
+    const auto executed = context.performCompiled(build(), QueryContext::ResultColumns::UniqueNames,
+                                                  impl->needsMetadata());
+
+    QSqlBuilder::SelectResult result{executed.status, executed.error, {}};
+    result.rows.reserve(executed.rows.size());
     for (const auto& row : executed.rows)
     {
         QVariantMap fields;
         for (int i = 0; i < executed.columns.size(); ++i)
             fields[executed.columns.at(i)] = row.at(i);
-        result.append(fields);
+        result.rows.append(std::move(fields));
     }
     return result;
 }
