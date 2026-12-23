@@ -4602,9 +4602,11 @@ void sqlbuilder_unit_test::test_transaction_exception_rolls_back()
     catch (const std::runtime_error&)
     {
         caught = true;
-        rolledBack = query.select({QStringLiteral("name")})
-                         .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_EXCEPTION")))
-                         .execute().rows.isEmpty();
+        // Only a SELECT that ran says so: a failed one proves no rollback
+        const auto after = query.select({QStringLiteral("name")})
+                               .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_EXCEPTION")))
+                               .execute();
+        rolledBack = after.succeeded() && after.rows.isEmpty();
     }
     QVERIFY(caught);
     QVERIFY2(rolledBack, "the exception left the transaction open");
@@ -4643,9 +4645,11 @@ void sqlbuilder_unit_test::test_transaction_finish_failures()
         QCOMPARE(commit.rollbackError.type(), QSqlError::ConnectionError);
 
         QVERIFY(db.open());
-        QVERIFY(query.select({QStringLiteral("name")})
-                    .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_COMMIT_FAILED")))
-                    .execute().rows.isEmpty());
+        const auto committed = query.select({QStringLiteral("name")})
+                                   .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_COMMIT_FAILED")))
+                                   .execute();
+        QVERIFY2(committed, qPrintable(committed.error.text()));
+        QVERIFY(committed.rows.isEmpty());
 
         // ...and when an operation fails after the connection is gone, that
         // operation's error is kept and the failed ROLLBACK is reported with it
@@ -4673,9 +4677,11 @@ void sqlbuilder_unit_test::test_transaction_finish_failures()
         QCOMPARE(query.lastError().type(), QSqlError::ConnectionError);
 
         QVERIFY(db.open());
-        QVERIFY(query.select({QStringLiteral("name")})
-                    .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_ROLLBACK_FAILED")))
-                    .execute().rows.isEmpty());
+        const auto rolledBack = query.select({QStringLiteral("name")})
+                                    .where(OP::EQ(QStringLiteral("name"), QStringLiteral("TRX_ROLLBACK_FAILED")))
+                                    .execute();
+        QVERIFY2(rolledBack, qPrintable(rolledBack.error.text()));
+        QVERIFY(rolledBack.rows.isEmpty());
     }
 
     QSqlDatabase::removeDatabase(QStringLiteral("trx_broken"));
@@ -4726,7 +4732,9 @@ void sqlbuilder_unit_test::test_unconditional_update_requires_opt_in()
     const auto purged = query.delete_(OP::Clause::trustedSql(QStringLiteral("1 = 1"))).execute();
     QVERIFY(purged.succeeded());
     QCOMPARE(purged.rowsAffected, 3);
-    QCOMPARE(query.select({"id"}).execute().rows.count(), 0);
+    const auto left = query.select({"id"}).execute();
+    QVERIFY2(left, qPrintable(left.error.text()));
+    QCOMPARE(left.rows.count(), 0);
 }
 
 void sqlbuilder_unit_test::test_write_result_distinguishes_zero_rows()

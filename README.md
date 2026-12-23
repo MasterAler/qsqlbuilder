@@ -545,13 +545,15 @@ if (!result)
                                           // failure, or the transaction had already failed
 else if (result.rowsAffected == 0)
     qInfo() << "no such row";            // executed fine, nothing matched
+else if (result.rowsAffected < 0)
+    qInfo() << "deleted, count unknown"; // executed fine, the driver reports no count
 else
     qInfo() << result.rowsAffected << "row(s) deleted";
 ```
 
 Pretty simple. `execute()` returns an `ExecutionResult`: the affected-row
-count, zero included, or the error; `-1` is a count the driver does not
-report. A write that matched no row is a success, not an error. The clause is
+count, zero included, or the error; `-1` is an unknown count, one the driver
+does not report. A write that matched no row is a success, not an error. The clause is
 mandatory: deleting every row takes an explicit one, for example
 `query.delete_(OP::Clause::trustedSql("1 = 1"))`. Over a declared table
 `delete_(u)` takes the clause from `where()` and `allRows()` is the explicit
