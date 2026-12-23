@@ -31,9 +31,14 @@ Microsoft ODBC Driver 18); see [Tests](#tests) for the verified matrix. Other dr
 
 ## Usage
 
-There is a `Query` class, which is supposed to be used locally/on demand/once per set of requests. Should not be a global state. Other classes are internal generators and are designed to be rvalue-only. Thread-safety is that of `QSqlDatabase`: a `Query` belongs to the thread it was created in, and so does its connection. Of course, the generators consist of string manipulations only, that's pretty safe, but if you start a transaction in one thread (thransactions are supported) and perform a SELECT in the ither -- that should cause a failure. Exactly as it does with the QSqlDatabase. You can still have a `Query` lvalue instance (it is move-constructible). By the way, despite the methods returning some internall classes all the time, it won't cost you much in terms of performance, the classes are not only lightweight but also heavily use copy elision everywhere.
+Link to `QSqlBuilder::QSqlBuilder` and include `<QSqlBuilder/QSqlBuilder.h>` or
+an individual header such as `<QSqlBuilder/Query.h>`. The examples below use
+`using namespace QSqlBuilder;`, which also brings `OP` into scope. See the
+[migration guide](docs/migration.md) for before-and-after examples.
 
- The rest is better shown by example.
+Keep `Query` local to the thread that opened the connection. A `Query` can be
+reused for multiple statements. The builders it returns are move-only and
+their fluent calls take rvalues.
 
 ### Connections and lifetime
 
@@ -191,7 +196,9 @@ each statement logs its SQL template with the placeholders (see [Logging](#loggi
 Construct a builder directly to inspect its SQL before registering a database:
 
 ```cpp
-#include "Selector.h"
+#include <QSqlBuilder/Selector.h>
+
+using namespace QSqlBuilder;
 
 auto built = Selector("my_table", {"id", "name"})
     .where(OP::EQ("name", QStringLiteral("r.id")))
@@ -325,10 +332,10 @@ projected columns distinct aliases to keep both values.
 ### Declared columns
 
 When a table comes up in more than one place, declare it once as a plain
-struct and stop retyping the names. `Column.h` has what it needs:
+struct and stop retyping the names:
 
 ```cpp
-#include "Column.h"
+#include <QSqlBuilder/Column.h>
 
 using namespace QSqlBuilder;
 

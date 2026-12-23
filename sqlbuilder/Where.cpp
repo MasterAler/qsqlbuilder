@@ -1,14 +1,13 @@
-#include "Where.h"
+#include <QSqlBuilder/Where.h>
 #include "SqlFragment.h"
 
 #include <type_traits>
 #include <utility>
 
-namespace OP
+namespace QSqlBuilder::OP
 {
 
-using namespace QSqlBuilder;
-using namespace QSqlBuilderInternal;
+using namespace QSqlBuilder::detail;
 
 // The two inclusive bounds of a BETWEEN, bound in caller order.
 struct Bounds

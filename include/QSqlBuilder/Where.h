@@ -6,11 +6,13 @@
 #include "Dialect.h"
 #include "SqlReferences.h"
 
+namespace QSqlBuilder {
+
 class Deleter;
 class Selector;
 class Updater;
 
-namespace QSqlBuilderInternal { class SqlFragment; enum class IdentifierQuotes; }
+namespace detail { class SqlFragment; enum class IdentifierQuotes; }
 
 namespace OP
 {
@@ -41,15 +43,15 @@ private:
     explicit Clause(std::shared_ptr<const Node> node);
     static Clause empty();
     Clause combine(Kind kind, const Clause& other) const;
-    QSqlBuilderInternal::SqlFragment render(QSqlBuilderInternal::IdentifierQuotes quotes) const;
+    detail::SqlFragment render(detail::IdentifierQuotes quotes) const;
     // Whether a structured aggregate predicate is anywhere in the clause, under its grouping;
     // trusted SQL is not parsed. The builders ask, to keep aggregates in having() alone.
     bool hasAggregate() const;
 
     friend struct PredicateBuilder;
-    friend class ::Deleter;
-    friend class ::Selector;
-    friend class ::Updater;
+    friend class QSqlBuilder::Deleter;
+    friend class QSqlBuilder::Selector;
+    friend class QSqlBuilder::Updater;
 
     std::shared_ptr<const Node> m_node;
 };
@@ -85,8 +87,6 @@ Clause BETWEEN(const QString& fieldName, const QVariant& low, const QVariant& hi
 Clause BETWEEN(const QSqlBuilder::ColumnRef& column, const QVariant& low, const QVariant& high);
 
 }
-
-namespace QSqlBuilder {
 
 OP::Clause operator==(const ColumnRef& left, const ColumnRef& right);
 OP::Clause operator==(const ColumnRef& left, const QVariant& right);

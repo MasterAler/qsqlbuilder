@@ -1,70 +1,11 @@
 #pragma once
 
-#include "Where.h"
-
-#include <QMetaType>
-#include <QString>
-#include <QVariant>
-
 #include <initializer_list>
 #include <type_traits>
 #include <utility>
 
-namespace QSqlBuilderInternal {
-
-// A type handed to a constexpr function as a value.
-template <typename T>
-struct Type {};
-
-// The types the Qt SQL drivers bind natively.
-template <typename T>
-inline constexpr bool isBindable = std::is_same_v<T, bool> || std::is_same_v<T, int>
-                                   || std::is_same_v<T, uint> || std::is_same_v<T, qlonglong>
-                                   || std::is_same_v<T, qulonglong> || std::is_same_v<T, double>
-                                   || std::is_same_v<T, QString> || std::is_same_v<T, QByteArray>
-                                   || std::is_same_v<T, QDate> || std::is_same_v<T, QTime>
-                                   || std::is_same_v<T, QDateTime>;
-
-// Without bool and the character types.
-template <typename T>
-inline constexpr bool isInteger = std::is_integral_v<T> && !std::is_same_v<T, bool>
-                                  && !std::is_same_v<T, char> && !std::is_same_v<T, wchar_t>
-                                  && !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t>
-#if defined(__cpp_char8_t)
-                                  && !std::is_same_v<T, char8_t>
-#endif
-    ;
-
-// The values U a column of type T takes: the same type; for an integer column the integers
-// it can hold, the whole range of them, so nothing signed goes to an unsigned column; for
-// a bool column nothing but bool; for a double column floating-point values and integers
-// up to 32 bits; for a text column what Qt makes a QString from, string literals
-// included, but no number and no null pointer.
-template <typename T, typename U>
-constexpr bool valueRule(Type<T>, Type<U>)
-{
-    if constexpr (std::is_same_v<T, U>)
-        return true;
-    else if constexpr (isInteger<T> && isInteger<U>)
-        return std::is_signed_v<U> ? (std::is_signed_v<T> && sizeof(T) >= sizeof(U))
-                                   : (sizeof(T) > sizeof(U)
-                                      || (sizeof(T) == sizeof(U) && !std::is_signed_v<T>));
-    else if constexpr (std::is_same_v<T, double>)
-        return std::is_floating_point_v<U> || (isInteger<U> && sizeof(U) <= sizeof(int));
-    else if constexpr (std::is_same_v<T, QString>)
-        return std::is_convertible_v<U, QString> && !std::is_arithmetic_v<U> && !std::is_null_pointer_v<U>;
-    else
-        return false;
-}
-
-template <typename T, typename U>
-inline constexpr bool acceptsValue = valueRule(Type<T>{}, Type<std::decay_t<U>>{});
-
-// Columns compare when their types are the same or both are integers.
-template <typename T, typename U>
-inline constexpr bool comparableColumns = std::is_same_v<T, U> || (isInteger<T> && isInteger<U>);
-
-}
+#include "Where.h"
+#include "detail/ColumnTraits.h"
 
 namespace QSqlBuilder {
 
@@ -84,7 +25,7 @@ inline TableRef aliased(QString name, const QString& alias)
 template <typename T>
 class Column final : public ColumnRef
 {
-    static_assert(QSqlBuilderInternal::isBindable<T>,
+    static_assert(detail::isBindable<T>,
                   "Column<T>: T must be a type the Qt SQL drivers bind natively; use ColumnRef otherwise");
 
 public:
@@ -100,18 +41,18 @@ public:
     // escaping and the case sensitivity are the caller's and the database's. Another
     // column, or another kind of pattern, selects a refusal that names the rule.
     template <typename Pattern>
-    std::enable_if_t<std::is_same_v<T, QString> && QSqlBuilderInternal::acceptsValue<QString, Pattern>, OP::Clause>
+    std::enable_if_t<std::is_same_v<T, QString> && detail::acceptsValue<QString, Pattern>, OP::Clause>
     like(Pattern&& pattern) const
     {
         return OP::LIKE(*this, QVariant::fromValue(static_cast<value_type>(std::forward<Pattern>(pattern))));
     }
 
     template <typename Pattern>
-    std::enable_if_t<!(std::is_same_v<T, QString> && QSqlBuilderInternal::acceptsValue<QString, Pattern>),
-                     QSqlBuilderInternal::Rejected>
+    std::enable_if_t<!(std::is_same_v<T, QString> && detail::acceptsValue<QString, Pattern>),
+                     detail::Rejected>
     like(Pattern&&) const
     {
-        static_assert(QSqlBuilderInternal::AlwaysFalse<T, Pattern>::value,
+        static_assert(detail::AlwaysFalse<T, Pattern>::value,
                       "like() is for a text column, Column<QString>, and takes a string pattern. For another "
                       "column, or another kind of pattern, use OP::LIKE(column, variant)");
         return {};
@@ -120,7 +61,7 @@ public:
     // Both bounds inclusive, each checked by the value rules of the comparisons and bound
     // as the column's type, in caller order; one of another type selects a refusal.
     template <typename Low, typename High>
-    std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, Low> && QSqlBuilderInternal::acceptsValue<T, High>,
+    std::enable_if_t<detail::acceptsValue<T, Low> && detail::acceptsValue<T, High>,
                      OP::Clause>
     between(Low&& low, High&& high) const
     {
@@ -130,11 +71,11 @@ public:
     }
 
     template <typename Low, typename High>
-    std::enable_if_t<!(QSqlBuilderInternal::acceptsValue<T, Low> && QSqlBuilderInternal::acceptsValue<T, High>),
-                     QSqlBuilderInternal::Rejected>
+    std::enable_if_t<!(detail::acceptsValue<T, Low> && detail::acceptsValue<T, High>),
+                     detail::Rejected>
     between(Low&&, High&&) const
     {
-        static_assert(QSqlBuilderInternal::AlwaysFalse<T, Low, High>::value,
+        static_assert(detail::AlwaysFalse<T, Low, High>::value,
                       "between() takes each bound as a value of the column's own type: an integer column the "
                       "integers it can hold, a bool column bool, a text column strings. For another type use "
                       "OP::BETWEEN(column, low, high)");
@@ -157,7 +98,7 @@ public:
     template <typename U = value_type, typename = std::enable_if_t<!std::is_same_v<U, QString>>>
     OP::Clause in(std::initializer_list<U> values) const
     {
-        static_assert(QSqlBuilderInternal::acceptsValue<T, U>,
+        static_assert(detail::acceptsValue<T, U>,
                       "in() and notIn() take values of the column's own type: an integer column the "
                       "integers it can hold, a bool column bool, a double column floating-point values "
                       "and integers up to 32 bits. For another type use OP::IN(column, variants) or "
@@ -210,7 +151,7 @@ public:
     template <typename U>
     OP::Clause operator==(const Column<U>& other) const
     {
-        static_assert(QSqlBuilderInternal::comparableColumns<T, U>,
+        static_assert(detail::comparableColumns<T, U>,
                       "columns compare only when their types match or both are integers");
         return QSqlBuilder::operator==(*this, other);
     }
@@ -218,48 +159,48 @@ public:
     template <typename U>
     OP::Clause operator!=(const Column<U>& other) const
     {
-        static_assert(QSqlBuilderInternal::comparableColumns<T, U>,
+        static_assert(detail::comparableColumns<T, U>,
                       "columns compare only when their types match or both are integers");
         return QSqlBuilder::operator!=(*this, other);
     }
 
     // A value of another type would still convert to QVariant, so it gets named here.
-    template <typename U, typename = std::enable_if_t<!QSqlBuilderInternal::acceptsValue<T, U>
+    template <typename U, typename = std::enable_if_t<!detail::acceptsValue<T, U>
                                                       && !std::is_base_of_v<ColumnRef, std::decay_t<U>>>>
     OP::Clause operator==(const U&) const { return rejects<U>(); }
-    template <typename U, typename = std::enable_if_t<!QSqlBuilderInternal::acceptsValue<T, U>
+    template <typename U, typename = std::enable_if_t<!detail::acceptsValue<T, U>
                                                       && !std::is_base_of_v<ColumnRef, std::decay_t<U>>>>
     OP::Clause operator!=(const U&) const { return rejects<U>(); }
-    template <typename U, typename = std::enable_if_t<!QSqlBuilderInternal::acceptsValue<T, U>
+    template <typename U, typename = std::enable_if_t<!detail::acceptsValue<T, U>
                                                       && !std::is_base_of_v<ColumnRef, std::decay_t<U>>>>
     OP::Clause operator<(const U&) const { return rejects<U>(); }
-    template <typename U, typename = std::enable_if_t<!QSqlBuilderInternal::acceptsValue<T, U>
+    template <typename U, typename = std::enable_if_t<!detail::acceptsValue<T, U>
                                                       && !std::is_base_of_v<ColumnRef, std::decay_t<U>>>>
     OP::Clause operator<=(const U&) const { return rejects<U>(); }
-    template <typename U, typename = std::enable_if_t<!QSqlBuilderInternal::acceptsValue<T, U>
+    template <typename U, typename = std::enable_if_t<!detail::acceptsValue<T, U>
                                                       && !std::is_base_of_v<ColumnRef, std::decay_t<U>>>>
     OP::Clause operator>(const U&) const { return rejects<U>(); }
-    template <typename U, typename = std::enable_if_t<!QSqlBuilderInternal::acceptsValue<T, U>
+    template <typename U, typename = std::enable_if_t<!detail::acceptsValue<T, U>
                                                       && !std::is_base_of_v<ColumnRef, std::decay_t<U>>>>
     OP::Clause operator>=(const U&) const { return rejects<U>(); }
 
     // A value on the left: 100 < u.id is u.id > 100.
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator<(U&& value, const Column& column)
     {
         return column > std::forward<U>(value);
     }
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator<=(U&& value, const Column& column)
     {
         return column >= std::forward<U>(value);
     }
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator>(U&& value, const Column& column)
     {
         return column < std::forward<U>(value);
     }
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator>=(U&& value, const Column& column)
     {
         return column <= std::forward<U>(value);
@@ -268,22 +209,22 @@ public:
     // Equality on both sides, the same parameter form and the same OP helper. C++20 also
     // tries each operator with the operands swapped; a written candidate wins that tie
     // against a swapped one only when the two look alike.
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator==(const Column& column, U&& value)
     {
         return OP::EQ(column, QVariant::fromValue(static_cast<value_type>(std::forward<U>(value))));
     }
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator==(U&& value, const Column& column)
     {
         return OP::EQ(column, QVariant::fromValue(static_cast<value_type>(std::forward<U>(value))));
     }
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator!=(const Column& column, U&& value)
     {
         return OP::NEQ(column, QVariant::fromValue(static_cast<value_type>(std::forward<U>(value))));
     }
-    template <typename U, typename = std::enable_if_t<QSqlBuilderInternal::acceptsValue<T, U>>>
+    template <typename U, typename = std::enable_if_t<detail::acceptsValue<T, U>>>
     friend OP::Clause operator!=(U&& value, const Column& column)
     {
         return OP::NEQ(column, QVariant::fromValue(static_cast<value_type>(std::forward<U>(value))));
@@ -293,50 +234,11 @@ private:
     template <typename U>
     OP::Clause rejects() const
     {
-        static_assert(QSqlBuilderInternal::AlwaysFalse<U>::value,
+        static_assert(detail::AlwaysFalse<U>::value,
                       "a typed column takes values of its own type: an integer column the integers "
                       "it can hold, a bool column bool, a text column strings. For another type use "
                       "the OP helper with the column, as in OP::EQ(column, variant)");
         return OP::Clause::trustedSql(QString());
-    }
-};
-
-}
-
-namespace QSqlBuilderInternal {
-
-// The SQL NULL of type T, for sqlNull: a null QVariant of that type, on Qt 5 and Qt 6 alike.
-template <typename T>
-QVariant typedNull()
-{
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    return QVariant(QMetaType::fromType<T>());
-#else
-    // QVariant takes a type by its QVariant::Type only, which the built-in QMetaType ids share
-    return QVariant(static_cast<QVariant::Type>(qMetaTypeId<T>()));
-#endif
-}
-
-// set() on a Column<T>: the value rules of the comparisons above, bound as the declared
-// type, and sqlNull as that type's NULL.
-template <typename T>
-struct AssignmentBinding<QSqlBuilder::Column<T>>
-{
-    static constexpr bool typed = true;
-
-    template <typename Value>
-    static constexpr bool accepts()
-    {
-        return acceptsValue<T, Value> || std::is_same_v<std::decay_t<Value>, QSqlBuilder::SqlNull>;
-    }
-
-    template <typename Value>
-    static QVariant bind(Value&& value)
-    {
-        if constexpr (std::is_same_v<std::decay_t<Value>, QSqlBuilder::SqlNull>)
-            return typedNull<T>();
-        else
-            return QVariant::fromValue(static_cast<T>(std::forward<Value>(value)));
     }
 };
 

@@ -198,7 +198,7 @@ group, sort or count by a constant.
 
 Declaration is optional and lives in user code: a plain struct with a `TableRef`
 and `Column<T>` members, one instance per table reference. `Column<T>`
-(`sqlbuilder/Column.h`) derives from `ColumnRef` and adds typed comparisons,
+(`<QSqlBuilder/Column.h>`) derives from `ColumnRef` and adds typed comparisons,
 `in()` and `isNull()`; it compiles through the same references, predicates and
 bindings as `u["name"]`, and the library knows nothing about a declared table.
 The compiler checks member names and value types: an integer column takes the
@@ -272,6 +272,13 @@ Server 2022 with Microsoft ODBC Driver 18, including the binary round trip of
 around, are listed in the README.
 
 ## 7. Testing and packaging
+
+The public C++ API lives in `QSqlBuilder`, including `QSqlBuilder::OP`. The
+`QSqlBuilder::QSqlBuilder` target exposes `include/`, with the umbrella header
+and self-contained individual headers under `QSqlBuilder/`. Templates use
+helpers under `QSqlBuilder/detail/`. The definitions of the execution context,
+SQL fragments and dialect traits stay in the library sources. The standalone
+CMake consumer checks the header boundary and uses SQLite in memory.
 
 Pure builder tests compare SQL and bindings, including escaped/qualified identifiers, nested predicates, multi-row INSERT and binding order. Integration tests use disposable SQLite, dedicated PostgreSQL and SQL Server test instances. Track tested versions and feature matrix. Do not run original hard-coded test setup against existing user databases.
 

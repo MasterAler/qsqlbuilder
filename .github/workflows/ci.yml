@@ -59,6 +59,12 @@ jobs:
       - name: Unit tests
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Standalone consumer
+        run: |
+          cmake -S test/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake-args }}
+          cmake --build build-consumer --config Release
+          ctest --test-dir build-consumer -C Release --output-on-failure
+
   # Opt-in integration suite: the legacy QtTest suite against a dedicated,
   # disposable PostgreSQL database in a service container. The suite creates
   # and drops its own tables there.

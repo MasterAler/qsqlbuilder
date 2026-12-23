@@ -1,4 +1,4 @@
-#include "Selector.h"
+#include <QSqlBuilder/Selector.h>
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -9,7 +9,7 @@
 #include <utility>
 
 using namespace QSqlBuilder;
-using namespace QSqlBuilderInternal;
+using namespace QSqlBuilder::detail;
 
 namespace
 {

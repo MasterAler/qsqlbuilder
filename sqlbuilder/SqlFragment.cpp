@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace QSqlBuilderInternal {
+namespace QSqlBuilder::detail {
 
 SqlFragment SqlFragment::trustedSyntax(QString sql)
 {

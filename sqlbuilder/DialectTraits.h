@@ -1,10 +1,10 @@
 #pragma once
 
-#include "Dialect.h"
+#include <QSqlBuilder/Dialect.h>
 
 #include <QString>
 
-namespace QSqlBuilderInternal {
+namespace QSqlBuilder::detail {
 
 enum class IdentifierQuotes { DoubleQuotes, Brackets, Backticks };
 enum class Pagination { LimitOffset, LimitRequiredForOffset, OffsetFetch };

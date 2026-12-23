@@ -1,4 +1,4 @@
-#include "SqlReferences.h"
+#include <QSqlBuilder/SqlReferences.h>
 #include "SqlFragment.h"
 
 #include <utility>
@@ -37,7 +37,7 @@ TableRef TableRef::as(QString alias) const
 
 ColumnRef TableRef::operator[](QString column) const
 {
-    QStringList parts = QSqlBuilderInternal::ReferenceRenderer::qualifier(*this);
+    QStringList parts = QSqlBuilder::detail::ReferenceRenderer::qualifier(*this);
     if (!parts.isEmpty())
         parts.append(std::move(column));
     return ColumnRef(std::move(parts), m_alias.has_value());
@@ -106,7 +106,7 @@ Projection::Projection(Aggregate expression) : m_expression(std::move(expression
 
 }
 
-namespace QSqlBuilderInternal {
+namespace QSqlBuilder::detail {
 
 using namespace QSqlBuilder;
 

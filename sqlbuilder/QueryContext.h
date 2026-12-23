@@ -9,13 +9,13 @@
 #include <QVariantList>
 #include <QVersionNumber>
 
-#include "CompiledQuery.h"
+#include <QSqlBuilder/CompiledQuery.h>
 #include "DialectTraits.h"
-#include "ExecutionResult.h"
+#include <QSqlBuilder/ExecutionResult.h>
 
 QT_FORWARD_DECLARE_CLASS(QSqlQuery)
 
-namespace QSqlBuilderInternal {
+namespace QSqlBuilder::detail {
 
 struct PreparedResult
 {
@@ -31,8 +31,6 @@ struct PreparedResult
     QList<QVariantList> rows;
     int rowsAffected = -1;
 };
-
-}
 
 /*!
  * \brief The QueryContext struct
@@ -60,8 +58,8 @@ struct QueryContext
 
     static QueryContext& forExecution(QueryContext* context);
 
-    QSqlBuilderInternal::DialectTraits dialectTraits() const;
-    QSqlBuilderInternal::DialectTraits versionedDialectTraits() const;
+    detail::DialectTraits dialectTraits() const;
+    detail::DialectTraits versionedDialectTraits() const;
 
     /*!
      * \brief transactionActive -- whether this thread runs a Query::transact()
@@ -98,7 +96,7 @@ struct QueryContext
 
     enum class ResultColumns { Ordered, UniqueNames };
 
-    QSqlBuilderInternal::PreparedResult executeCompiled(
+    detail::PreparedResult executeCompiled(
         const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered);
 
     /*!
@@ -154,3 +152,5 @@ struct TransactionScope
 private:
     QString m_connectionName;
 };
+
+}

@@ -1,4 +1,4 @@
-#include "Updater.h"
+#include <QSqlBuilder/Updater.h>
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -6,10 +6,16 @@
 #include <utility>
 
 using namespace QSqlBuilder;
-using namespace QSqlBuilderInternal;
+using namespace QSqlBuilder::detail;
 
 struct Updater::UpdaterPrivate
 {
+    struct Assignment
+    {
+        ColumnRef column;
+        QVariant value;
+    };
+
     TableRef target;
     QList<Assignment> assignments;
     std::optional<OP::Clause> where;
@@ -36,7 +42,7 @@ Updater Updater::set(const QString& column, const QVariant& value) &&
 
 void Updater::assign(ColumnRef column, QVariant value)
 {
-    impl->assignments.append(Assignment{std::move(column), std::move(value)});
+    impl->assignments.append(UpdaterPrivate::Assignment{std::move(column), std::move(value)});
 }
 
 Updater Updater::where(OP::Clause clause) &&

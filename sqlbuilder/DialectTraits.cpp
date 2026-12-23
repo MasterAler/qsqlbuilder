@@ -4,7 +4,7 @@
 
 #include <stdexcept>
 
-namespace QSqlBuilderInternal {
+namespace QSqlBuilder::detail {
 
 DialectTraits DialectTraits::standalone(QSqlBuilder::Dialect dialect)
 {

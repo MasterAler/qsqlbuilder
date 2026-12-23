@@ -15,6 +15,7 @@ if(QSQLBUILDER_BUILD_TESTS)
 
     add_executable(tst_sqlbuilder_prepared tst_prepared.cpp)
     target_link_libraries(tst_sqlbuilder_prepared PRIVATE QSqlBuilder::QSqlBuilder Qt${QT_VERSION_MAJOR}::Test)
+    target_include_directories(tst_sqlbuilder_prepared PRIVATE ../sqlbuilder)
     set_target_properties(tst_sqlbuilder_prepared PROPERTIES AUTOMOC ON)
     add_test(NAME prepared COMMAND tst_sqlbuilder_prepared)
 
@@ -54,6 +55,7 @@ if(QSQLBUILDER_BUILD_INTEGRATION_TESTS)
     target_link_libraries(tst_sqlbuilder_integration PRIVATE
         QSqlBuilder::QSqlBuilder
         Qt${QT_VERSION_MAJOR}::Test)
+    target_include_directories(tst_sqlbuilder_integration PRIVATE ../sqlbuilder)
 
     set_target_properties(tst_sqlbuilder_integration PROPERTIES
         AUTOMOC ON)

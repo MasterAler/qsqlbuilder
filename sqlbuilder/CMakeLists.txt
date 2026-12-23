@@ -3,6 +3,8 @@
 # Exposes the namespaced CMake target QSqlBuilder::QSqlBuilder:
 # a static library linked against Qt Core and Qt Sql.
 
+set(public_headers_dir ${PROJECT_SOURCE_DIR}/include/QSqlBuilder)
+
 add_library(QSqlBuilder STATIC
     Query.cpp
     DialectTraits.cpp
@@ -13,30 +15,33 @@ add_library(QSqlBuilder STATIC
     Inserter.cpp
     Deleter.cpp
     Updater.cpp
-    CompiledQuery.h
-    Dialect.h
     DialectTraits.h
-    ExecutionResult.h
-    InsertResult.h
-    SelectResult.h
-    TransactionResult.h
-    Query.h
     QueryContext.h
     SqlFragment.h
-    SqlReferences.h
-    Selector.h
-    Where.h
-    Column.h
-    Inserter.h
-    InsertResult.h
-    TypedInserter.h
-    Deleter.h
-    Updater.h)
+    ${public_headers_dir}/Column.h
+    ${public_headers_dir}/CompiledQuery.h
+    ${public_headers_dir}/Deleter.h
+    ${public_headers_dir}/Dialect.h
+    ${public_headers_dir}/ExecutionResult.h
+    ${public_headers_dir}/InsertResult.h
+    ${public_headers_dir}/Inserter.h
+    ${public_headers_dir}/QSqlBuilder.h
+    ${public_headers_dir}/Query.h
+    ${public_headers_dir}/SelectResult.h
+    ${public_headers_dir}/Selector.h
+    ${public_headers_dir}/SqlReferences.h
+    ${public_headers_dir}/TransactionResult.h
+    ${public_headers_dir}/TypedInserter.h
+    ${public_headers_dir}/Updater.h
+    ${public_headers_dir}/Where.h
+    ${public_headers_dir}/detail/AssignmentBinding.h
+    ${public_headers_dir}/detail/ColumnTraits.h
+    ${public_headers_dir}/detail/TypedValues.h)
 
 add_library(QSqlBuilder::QSqlBuilder ALIAS QSqlBuilder)
 
 target_include_directories(QSqlBuilder PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>)
 
 target_link_libraries(QSqlBuilder PUBLIC
     Qt${QT_VERSION_MAJOR}::Core

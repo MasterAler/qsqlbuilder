@@ -10,7 +10,7 @@
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
-using namespace QSqlBuilderInternal;
+using namespace QSqlBuilder::detail;
 using namespace QSqlBuilder;
 
 static_assert(!std::is_default_constructible_v<PreparedResult>);

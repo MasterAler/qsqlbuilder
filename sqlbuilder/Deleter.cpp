@@ -1,4 +1,4 @@
-#include "Deleter.h"
+#include <QSqlBuilder/Deleter.h>
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -6,7 +6,7 @@
 #include <utility>
 
 using namespace QSqlBuilder;
-using namespace QSqlBuilderInternal;
+using namespace QSqlBuilder::detail;
 
 struct Deleter::DeleterPrivate
 {

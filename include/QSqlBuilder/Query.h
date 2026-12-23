@@ -1,30 +1,26 @@
 #pragma once
 
-#include <memory>
-#include <functional>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QStringList>
 #include <QVariantList>
+
+#include <functional>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
-#include "Dialect.h"
-#include "TransactionResult.h"
-#include "Where.h"
-// complete: the builders update(table) and deleteFrom(table) hand back are used at once
 #include "Deleter.h"
-#include "Updater.h"
-// the typed insert(table, columns...): its builder templates return by value too
+#include "Dialect.h"
+#include "Inserter.h"
+#include "Selector.h"
+#include "TransactionResult.h"
 #include "TypedInserter.h"
+#include "Updater.h"
 
-QT_FORWARD_DECLARE_CLASS(QSqlDatabase)
-QT_FORWARD_DECLARE_CLASS(QSqlQuery)
-QT_FORWARD_DECLARE_CLASS(QSqlError)
+namespace QSqlBuilder {
 
-// internal execution context shared with the generators (QueryContext.h)
-struct QueryContext;
-
-QT_FORWARD_DECLARE_CLASS(Selector)
-QT_FORWARD_DECLARE_CLASS(Inserter)
+namespace detail { struct QueryContext; }
 
 /*!
  * \brief The Query class
@@ -89,15 +85,15 @@ public:
     // A declared table stands in for its TableRef. A template: a braced list deduces nothing,
     // so insert("table", {"name"}) keeps finding the QStringList form alone.
     template <typename Table, typename... Columns,
-              std::enable_if_t<QSqlBuilderInternal::typedInsert<Table, Columns...>, int> = 0>
+              std::enable_if_t<detail::typedInsert<Table, Columns...>, int> = 0>
     QSqlBuilder::TypedInserter<typename Columns::value_type...> insert(Table&& table, const Columns&... columns) const;
 
     // No column: the arity is known here.
     template <typename Table, typename... Columns,
-              std::enable_if_t<QSqlBuilderInternal::typedInsertWithoutColumns<Table, Columns...>, int> = 0>
-    QSqlBuilderInternal::Rejected insert(Table&&, const Columns&...) const
+              std::enable_if_t<detail::typedInsertWithoutColumns<Table, Columns...>, int> = 0>
+    detail::Rejected insert(Table&&, const Columns&...) const
     {
-        static_assert(QSqlBuilderInternal::AlwaysFalse<Table>::value,
+        static_assert(detail::AlwaysFalse<Table>::value,
                       "insert(table, columns...) names at least one column: insert(u, u.name). "
                       "For plain names use insert(\"table\", {\"name\"})");
         return {};
@@ -105,10 +101,10 @@ public:
 
     // A column that is no Column<T> (Column.h), or a table that is no table reference.
     template <typename Table, typename... Columns,
-              std::enable_if_t<QSqlBuilderInternal::notTypedInsert<Table, Columns...>, int> = 0>
-    QSqlBuilderInternal::Rejected insert(Table&&, const Columns&...) const
+              std::enable_if_t<detail::notTypedInsert<Table, Columns...>, int> = 0>
+    detail::Rejected insert(Table&&, const Columns&...) const
     {
-        static_assert(QSqlBuilderInternal::AlwaysFalse<Table, Columns...>::value,
+        static_assert(detail::AlwaysFalse<Table, Columns...>::value,
                       "insert(table, columns...) takes a TableRef or a declared table and its Column<T> "
                       "members (Column.h). For dynamic columns use insert(table, {table[\"name\"]})");
         return {};
@@ -216,18 +212,20 @@ private:
     friend class Updater;
 
     // Throws std::invalid_argument for a null Query, std::logic_error for a moved-from one.
-    static std::shared_ptr<QueryContext> contextOf(const Query* query);
+    static std::shared_ptr<detail::QueryContext> contextOf(const Query* query);
 
     // Null only in a moved-from Query.
-    std::shared_ptr<QueryContext> impl;
+    std::shared_ptr<detail::QueryContext> impl;
 };
 
 template <typename Table, typename... Columns,
-          std::enable_if_t<QSqlBuilderInternal::typedInsert<Table, Columns...>, int>>
+          std::enable_if_t<detail::typedInsert<Table, Columns...>, int>>
 QSqlBuilder::TypedInserter<typename Columns::value_type...>
 Query::insert(Table&& table, const Columns&... columns) const
 {
     const QSqlBuilder::TableRef target = std::forward<Table>(table);
     return QSqlBuilder::TypedInserter<typename Columns::value_type...>(
-        contextOf(this), target, QSqlBuilderInternal::references(columns...));
+        contextOf(this), target, detail::references(columns...));
+}
+
 }
