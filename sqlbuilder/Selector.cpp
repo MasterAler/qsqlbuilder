@@ -223,7 +223,15 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         const auto qualifier = ReferenceRenderer::qualifier(impl->table);
         if (qualifier.isEmpty())
             return CompileError{QStringLiteral("SELECT requires a source table")};
-        sql.append(ReferenceRenderer::identifier({qualifier.constLast()}, traits.quotes))
+        const QString& name = qualifier.constLast();
+        for (const auto& join : impl->joins)
+        {
+            const auto joinedQualifier = ReferenceRenderer::qualifier(join.table);
+            if (!joinedQualifier.isEmpty() && sameIdentifier(name, joinedQualifier.constLast(), traits.identifierCase))
+                return CompileError{QStringLiteral(
+                    "Ambiguous selectAll() qualifier: %1; use unique table aliases").arg(name)};
+        }
+        sql.append(ReferenceRenderer::identifier({name}, traits.quotes))
             .append(SqlFragment::trustedSyntax(QStringLiteral(".*")));
     }
 

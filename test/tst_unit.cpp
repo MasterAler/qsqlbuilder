@@ -110,6 +110,7 @@ private slots:
     void test_typed_insert();
     void test_dynamic_insert();
     void test_select_all_with_joins();
+    void test_select_all_ambiguous_qualifier();
     void test_shorthand_crud();
     void test_error_reporting();
     void test_column_getter();
@@ -3369,6 +3370,50 @@ void sqlbuilder_unit_test::test_select_all_with_joins()
     const Users declared;
     compareStatement(query.selectAll(declared).build(), QStringLiteral("SELECT \"users\".* FROM \"users\";"), {});
     QVERIFY(std::holds_alternative<CompileError>(query.selectAll(TableRef::qualified({})).build()));
+}
+
+void sqlbuilder_unit_test::test_select_all_ambiguous_qualifier()
+{
+    using namespace QSqlBuilder;
+    SKIP_WITHOUT_SQLITE();
+    QVERIFY(exec(QStringLiteral("ATTACH DATABASE ':memory:' AS aux")));
+    QVERIFY(exec(QStringLiteral("CREATE TABLE main.wildcard_users (main_id INTEGER, main_name TEXT)")));
+    QVERIFY(exec(QStringLiteral("CREATE TABLE aux.wildcard_users (aux_id INTEGER, aux_name TEXT)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO main.wildcard_users VALUES (1, 'Alice')")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO aux.wildcard_users VALUES (1, 'Bob')")));
+
+    const Query query(fixtureDatabase());
+    const auto main = TableRef::qualified({"main", "wildcard_users"});
+    const auto aux = TableRef::qualified({"aux", "wildcard_users"});
+    const auto checkConflict = [](const CompilationResult& result) {
+        const auto* error = std::get_if<CompileError>(&result);
+        QVERIFY(error);
+        QVERIFY(error->message.contains(QStringLiteral("wildcard_users")));
+        QVERIFY(error->message.contains(QStringLiteral("use unique table aliases")));
+    };
+
+    auto collision = query.selectAll(main).join(aux, main["main_id"] == aux["aux_id"]);
+    checkConflict(collision.build());
+    checkConflict(collision.build(Dialect::PostgreSQL));
+    checkConflict(collision.build(Dialect::SqlServer));
+    checkConflict(query.selectAll(main).crossJoin(aux.as("wildcard_users")).build());
+    checkConflict(query.selectAll(main.as("wildcard_users")).crossJoin(aux).build());
+
+    auto caseOnly = query.selectAll(main).crossJoin(aux.as("WILDCARD_USERS"));
+    checkConflict(caseOnly.build(Dialect::SQLite));
+    QVERIFY(std::holds_alternative<CompiledQuery>(caseOnly.build(Dialect::PostgreSQL)));
+    QVERIFY(std::holds_alternative<CompiledQuery>(caseOnly.build(Dialect::SqlServer)));
+
+    const auto u = main.as("u");
+    const auto v = aux.as("v");
+    const QVariantMap expected{{"main_id", 1}, {"main_name", QStringLiteral("Alice")}};
+    const auto checkRows = [&](const QVariantList& rows) {
+        QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap(), expected);
+    };
+    checkRows(query.selectAll(u).join(v, u["main_id"] == v["aux_id"]).perform());
+    checkRows(query.selectAll(main).join(v, main["main_id"] == v["aux_id"]).perform());
 }
 
 void sqlbuilder_unit_test::test_shorthand_crud()
