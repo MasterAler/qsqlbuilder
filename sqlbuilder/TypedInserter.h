@@ -177,8 +177,8 @@ class TypedRowInserter : public QSqlBuilderInternal::TypedValues<TypedRowInserte
 {
 public:
     Q_DISABLE_COPY(TypedRowInserter)
-    TypedRowInserter(TypedRowInserter&&) = default;
-    TypedRowInserter& operator=(TypedRowInserter&&) = default;
+    TypedRowInserter(TypedRowInserter&&) noexcept = default;
+    TypedRowInserter& operator=(TypedRowInserter&&) noexcept = default;
 
     // Checked at build like the fields
     TypedRowInserter returning(std::initializer_list<ColumnRef> columns) &&
@@ -216,8 +216,8 @@ public:
     // Offline: values(), then build(), PostgreSQL by default
     TypedInserter(const TableRef& table, const Column<Types>&... columns)
         : m_inserter(nullptr, table, QSqlBuilderInternal::references(columns...)) {}
-    TypedInserter(TypedInserter&&) = default;
-    TypedInserter& operator=(TypedInserter&&) = default;
+    TypedInserter(TypedInserter&&) noexcept = default;
+    TypedInserter& operator=(TypedInserter&&) noexcept = default;
 
 private:
     // Qualified: an unqualified friend names a class of the enclosing namespace, here a

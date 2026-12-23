@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 using namespace QSqlBuilder;
@@ -78,6 +79,18 @@ struct Selector::SelectorPrivate
             projection.append(ColumnRef(field));
         return std::unique_ptr<SelectorPrivate>(new SelectorPrivate{TableRef(table), std::move(projection)});
     }
+
+    // The builder's moves are noexcept because the state moves without an exception, and its
+    // declaration alone would not say so: a defaulted move defined outside the class keeps its
+    // noexcept even where a member's move could throw, and no compiler in use refuses that. It
+    // is said here instead, in the body of a member, where this private type is complete and can
+    // be named: a member that moves with an exception fails the build.
+    static constexpr void movesWithoutThrowing()
+    {
+        static_assert(std::is_nothrow_move_constructible_v<SelectorPrivate>
+                          && std::is_nothrow_move_assignable_v<SelectorPrivate>,
+                      "a member of the state moves with an exception, and the builder's moves are noexcept");
+    }
 };
 
 Selector::Selector(const QString& table, const QStringList& fields)
@@ -100,8 +113,8 @@ Selector::Selector(std::shared_ptr<QueryContext> context, TableRef table)
 }
 
 Selector::~Selector() = default;
-Selector::Selector(Selector&&) = default;
-Selector& Selector::operator=(Selector&&) = default;
+Selector::Selector(Selector&&) noexcept = default;
+Selector& Selector::operator=(Selector&&) noexcept = default;
 
 Selector Selector::join(TableRef otherTable, OP::Clause on, Join joinType) &&
 {

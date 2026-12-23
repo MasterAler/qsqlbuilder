@@ -3,6 +3,7 @@
 #include "SqlFragment.h"
 
 #include <QSet>
+#include <type_traits>
 #include <utility>
 
 using namespace QSqlBuilder;
@@ -16,6 +17,15 @@ struct Inserter::InserterPrivate
     QList<ColumnRef> fields;
     QList<QVariantList> rows;
     std::optional<QList<ColumnRef>> returning;
+
+    // The state is what makes the noexcept moves of Inserter and RowInserter true;
+    // SelectorPrivate::movesWithoutThrowing() says why it is said here
+    static constexpr void movesWithoutThrowing()
+    {
+        static_assert(std::is_nothrow_move_constructible_v<InserterPrivate>
+                          && std::is_nothrow_move_assignable_v<InserterPrivate>,
+                      "a member of the state moves with an exception, and the builder's moves are noexcept");
+    }
 };
 
 namespace
@@ -43,22 +53,22 @@ Inserter::Inserter(std::shared_ptr<QueryContext> context, TableRef table, QList<
 { }
 
 Inserter::~Inserter() = default;
-Inserter::Inserter(Inserter&&) = default;
-Inserter& Inserter::operator=(Inserter&&) = default;
+Inserter::Inserter(Inserter&&) noexcept = default;
+Inserter& Inserter::operator=(Inserter&&) noexcept = default;
 
 RowInserter Inserter::values(const QVariantList& data) &&
 {
     return RowInserter(std::move(*this)).values(data);
 }
 
-RowInserter::RowInserter(Inserter&& inserter)
+RowInserter::RowInserter(Inserter&& inserter) noexcept
     : m_context(std::move(inserter.m_context))
     , impl(std::move(inserter.impl))
 { }
 
 RowInserter::~RowInserter() = default;
-RowInserter::RowInserter(RowInserter&&) = default;
-RowInserter& RowInserter::operator=(RowInserter&&) = default;
+RowInserter::RowInserter(RowInserter&&) noexcept = default;
+RowInserter& RowInserter::operator=(RowInserter&&) noexcept = default;
 
 RowInserter RowInserter::values(const QVariantList& data) &&
 {

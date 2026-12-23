@@ -170,6 +170,10 @@ The fifth step of the API work changed these:
 | `Query::setQueryLoggingEnabled(true)` | a logging rule: `QLoggingCategory::setFilterRules("qsqlbuilder.sql.debug=true")` or `QT_LOGGING_RULES` (see [Logging](#logging)) |
 | `std::move(clause)` into a builder, after which the clause still built its predicate | the move hands the clause over for real; the empty clause fails to build wherever it is used next |
 
+The builders stay move-only, and their move operations are `noexcept` now.
+Before, they were potentially-throwing by type, although nothing in them
+could throw.
+
 ### Compiling and binding
 
 `build()` returns a `QSqlBuilder::CompilationResult`, containing either a

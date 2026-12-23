@@ -147,6 +147,8 @@ private slots:
     void test_empty_clause_never_runs();
     // ...and logging goes through QLoggingCategory
     void test_logging_categories();
+    // ...and a builder is move-only with noexcept moves
+    void test_builders_move_noexcept();
 
 private:
     bool exec(const QString& sql);
@@ -546,6 +548,15 @@ struct AsksAggregate
     template <typename Clause>
     auto operator()(const Clause& clause) const -> decltype(clause.hasAggregate());
 };
+
+// Whether a builder is move-only and both of its moves are noexcept by type
+template <typename Builder>
+inline constexpr bool movesCleanly = std::is_move_constructible_v<Builder>
+    && std::is_move_assignable_v<Builder>
+    && std::is_nothrow_move_constructible_v<Builder>
+    && std::is_nothrow_move_assignable_v<Builder>
+    && !std::is_copy_constructible_v<Builder>
+    && !std::is_copy_assignable_v<Builder>;
 
 // An empty clause: a predicate after std::move handed it over, as a builder leaves it
 OP::Clause emptyClause()
@@ -5627,6 +5638,44 @@ void sqlbuilder_unit_test::test_logging_categories()
         }
         QVERIFY(db.open());
     }
+}
+
+void sqlbuilder_unit_test::test_builders_move_noexcept()
+{
+    // Step 5 of #27: a builder is move-only, its moves are noexcept by type, and the fluent
+    // calls stay rvalue-qualified and hand the builder back by value
+    using namespace QSqlBuilder;
+
+    // The members every builder moves: the shared context, and the clause a state keeps. The
+    // private state of each builder is asserted in the library, where it is defined
+    static_assert(std::is_nothrow_move_constructible_v<std::shared_ptr<QueryContext>>
+                  && std::is_nothrow_move_assignable_v<std::shared_ptr<QueryContext>>);
+    static_assert(std::is_nothrow_move_constructible_v<OP::Clause> && std::is_nothrow_move_assignable_v<OP::Clause>);
+
+    static_assert(movesCleanly<Query>);
+    static_assert(movesCleanly<Selector> && movesCleanly<Inserter> && movesCleanly<RowInserter>);
+    static_assert(movesCleanly<Deleter> && movesCleanly<Updater>);
+    static_assert(movesCleanly<TypedInserter<int>> && movesCleanly<TypedRowInserter<int>>);
+    static_assert(movesCleanly<TypedInserter<QString, bool, qlonglong>>
+                  && movesCleanly<TypedRowInserter<QString, bool, qlonglong>>);
+    // ...and the constructor that hands an Inserter over to its row state
+    static_assert(std::is_nothrow_constructible_v<RowInserter, Inserter>);
+
+    // The fluent calls take the builder as an rvalue and return it by value
+    static_assert(std::is_same_v<std::invoke_result_t<Wheres, Selector, OP::Clause>, Selector>);
+    static_assert(std::is_same_v<std::invoke_result_t<Wheres, Deleter, OP::Clause>, Deleter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Wheres, Updater, OP::Clause>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<RvalueHavings, Selector, OP::Clause>, Selector>);
+    static_assert(std::is_same_v<std::invoke_result_t<RvalueSorts, Selector, ColumnRef, Order>, Selector>);
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Inserter, QVariantList>, RowInserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Values, RowInserter, QVariantList>, RowInserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Returns, RowInserter, QStringList>, RowInserter>);
+
+    // A moved builder carries its statement whole: the context and the state both
+    auto source = Selector("sample", {"id"}).where(OP::EQ("id", 7)).limit(3);
+    const auto moved = std::move(source);
+    compareStatement(moved.build(), QStringLiteral(
+        "SELECT \"sample\".\"id\" FROM \"sample\" WHERE \"id\" = ? LIMIT ?;"), {7, 3});
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)

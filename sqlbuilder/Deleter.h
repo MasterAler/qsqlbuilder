@@ -28,8 +28,8 @@ public:
     explicit Deleter(QSqlBuilder::TableRef table);
     ~Deleter();
 
-    Deleter(Deleter&&);
-    Deleter& operator=(Deleter&&);
+    Deleter(Deleter&&) noexcept;
+    Deleter& operator=(Deleter&&) noexcept;
 
     /*!
      * \brief where     -- "WHERE ..." clause (see OP namespace for details)

@@ -32,8 +32,8 @@ public:
     explicit Updater(QSqlBuilder::TableRef table);
     ~Updater();
 
-    Updater(Updater&&);
-    Updater& operator=(Updater&&);
+    Updater(Updater&&) noexcept;
+    Updater& operator=(Updater&&) noexcept;
 
     Updater set(const QString& column, const QVariant& value) &&;
 

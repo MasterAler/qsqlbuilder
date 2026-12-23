@@ -60,8 +60,8 @@ public:
     Selector(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     ~Selector();
 
-    Selector(Selector&&);
-    Selector& operator=(Selector&&);
+    Selector(Selector&&) noexcept;
+    Selector& operator=(Selector&&) noexcept;
 
     /*!
      * \brief join                      -- adds "JOIN ..." part

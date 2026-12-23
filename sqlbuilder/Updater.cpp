@@ -3,6 +3,7 @@
 #include "SqlFragment.h"
 
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 using namespace QSqlBuilder;
@@ -14,6 +15,15 @@ struct Updater::UpdaterPrivate
     QList<Assignment> assignments;
     std::optional<OP::Clause> where;
     bool allRows = false;
+
+    // The state is what makes Updater's noexcept moves true; SelectorPrivate::movesWithoutThrowing()
+    // says why it is said here
+    static constexpr void movesWithoutThrowing()
+    {
+        static_assert(std::is_nothrow_move_constructible_v<UpdaterPrivate>
+                          && std::is_nothrow_move_assignable_v<UpdaterPrivate>,
+                      "a member of the state moves with an exception, and the builder's moves are noexcept");
+    }
 };
 
 Updater::Updater(TableRef table)
@@ -26,8 +36,8 @@ Updater::Updater(std::shared_ptr<QueryContext> context, TableRef table)
 { }
 
 Updater::~Updater() = default;
-Updater::Updater(Updater&&) = default;
-Updater& Updater::operator=(Updater&&) = default;
+Updater::Updater(Updater&&) noexcept = default;
+Updater& Updater::operator=(Updater&&) noexcept = default;
 
 Updater Updater::set(const QString& column, const QVariant& value) &&
 {

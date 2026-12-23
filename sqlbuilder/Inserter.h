@@ -41,8 +41,8 @@ public:
     Inserter(const QString& table, const QStringList& fields);
     ~Inserter();
 
-    Inserter(Inserter&&);
-    Inserter& operator=(Inserter&&);
+    Inserter(Inserter&&) noexcept;
+    Inserter& operator=(Inserter&&) noexcept;
 
     /*!
      * \brief values    -- adds list of values to be inserted to the generator
@@ -83,10 +83,10 @@ public:
      * \brief RowInserter -- move-constructs the class from Inserter
      * \param inserter          -- Inserter class to be constructed from
      */
-    RowInserter(Inserter&& inserter);
+    RowInserter(Inserter&& inserter) noexcept;
 
-    RowInserter(RowInserter&&);
-    RowInserter& operator=(RowInserter&&);
+    RowInserter(RowInserter&&) noexcept;
+    RowInserter& operator=(RowInserter&&) noexcept;
 
     /*!
      * \brief values    -- adds list of values to be inserted to the generator

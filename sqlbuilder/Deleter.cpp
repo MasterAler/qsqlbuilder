@@ -3,6 +3,7 @@
 #include "SqlFragment.h"
 
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 using namespace QSqlBuilder;
@@ -13,6 +14,15 @@ struct Deleter::DeleterPrivate
     TableRef target;
     std::optional<OP::Clause> where;
     bool allRows = false;
+
+    // The state is what makes Deleter's noexcept moves true; SelectorPrivate::movesWithoutThrowing()
+    // says why it is said here
+    static constexpr void movesWithoutThrowing()
+    {
+        static_assert(std::is_nothrow_move_constructible_v<DeleterPrivate>
+                          && std::is_nothrow_move_assignable_v<DeleterPrivate>,
+                      "a member of the state moves with an exception, and the builder's moves are noexcept");
+    }
 };
 
 Deleter::Deleter(TableRef table)
@@ -25,8 +35,8 @@ Deleter::Deleter(std::shared_ptr<QueryContext> context, TableRef table)
 { }
 
 Deleter::~Deleter() = default;
-Deleter::Deleter(Deleter&&) = default;
-Deleter& Deleter::operator=(Deleter&&) = default;
+Deleter::Deleter(Deleter&&) noexcept = default;
+Deleter& Deleter::operator=(Deleter&&) noexcept = default;
 
 Deleter Deleter::where(OP::Clause clause) &&
 {
