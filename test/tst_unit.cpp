@@ -475,6 +475,12 @@ struct Deletes
     auto operator()(const Owner& owner, Args&&... args) const -> decltype(owner.delete_(std::forward<Args>(args)...));
 };
 
+struct DeleteFroms
+{
+    template <typename Owner, typename... Args>
+    auto operator()(const Owner& owner, Args&&... args) const -> decltype(owner.deleteFrom(std::forward<Args>(args)...));
+};
+
 struct TableNameOf
 {
     template <typename Owner>
@@ -3111,7 +3117,7 @@ void sqlbuilder_unit_test::test_aggregates()
     QVERIFY2(updated.status == ExecutionResult::Status::CompileError && updated.rowsAffected == -1
                  && updated.error.databaseText().contains(QStringLiteral("an UPDATE")),
              qPrintable(updated.error.text()));
-    const auto removed = query.delete_(plain).where(plain.id == 1 || MAX(plain.salary) > 0).execute();
+    const auto removed = query.deleteFrom(plain).where(plain.id == 1 || MAX(plain.salary) > 0).execute();
     QVERIFY2(removed.status == ExecutionResult::Status::CompileError && removed.rowsAffected == -1
                  && removed.error.databaseText().contains(QStringLiteral("a DELETE")),
              qPrintable(removed.error.text()));
@@ -3271,7 +3277,7 @@ void sqlbuilder_unit_test::test_everyday_predicates()
     QVERIFY2(updated.succeeded(), qPrintable(updated.error.text()));
     QCOMPARE(updated.rowsAffected, 1);
     QVERIFY2(selects(u.id == 4 && u.age == 30, {QStringLiteral("4")}), qPrintable(problem));
-    const auto removed = query.delete_(p).where(p.name.like("O'B%")).execute();
+    const auto removed = query.deleteFrom(p).where(p.name.like("O'B%")).execute();
     QVERIFY2(removed.succeeded(), qPrintable(removed.error.text()));
     QCOMPARE(removed.rowsAffected, 1);
     QVERIFY2(selects(u.id == 5, QStringList()), qPrintable(problem));
@@ -3354,7 +3360,7 @@ void sqlbuilder_unit_test::test_typed_writes()
     QVERIFY2(nullName.error.databaseText().contains(QStringLiteral("NOT NULL")), qPrintable(nullName.error.text()));
 
     // DELETE by a typed predicate
-    const auto removed = query.delete_(m).where(m.name == QStringLiteral("Alice")).execute();
+    const auto removed = query.deleteFrom(m).where(m.name == QStringLiteral("Alice")).execute();
     QVERIFY2(removed.succeeded(), qPrintable(removed.error.text()));
     QCOMPARE(removed.rowsAffected, 1);
     QCOMPARE(table(), (QStringList{"1|Ann|10|1|a", "3|Cy|7|1|retitled"}));
@@ -3375,10 +3381,10 @@ void sqlbuilder_unit_test::test_typed_writes()
     auto unguarded = query.update(m).set(m.name, "Ghost");
     QVERIFY2(refusedWrite(std::move(unguarded).execute(), QStringLiteral("without where()")),
              qPrintable(query.lastError().text()));
-    auto purge = query.delete_(m);
+    auto purge = query.deleteFrom(m);
     QVERIFY2(refusedWrite(std::move(purge).execute(), QStringLiteral("without where()")),
              qPrintable(query.lastError().text()));
-    auto purgeAliased = query.delete_(Members("m")).allRows();
+    auto purgeAliased = query.deleteFrom(Members("m")).allRows();
     QVERIFY2(refusedWrite(std::move(purgeAliased).execute(), QStringLiteral("aliased")),
              qPrintable(query.lastError().text()));
     // an alias that spells the target's own name is another reference, typed or dynamic
@@ -3401,7 +3407,7 @@ void sqlbuilder_unit_test::test_typed_writes()
     const auto tx = query.transact([&] {
         const auto renamed = query.update(m).set(m.name, "Ghost").where(m.id == 1).execute();
         QVERIFY(renamed.succeeded());
-        const auto unconditional = query.delete_(m).execute();
+        const auto unconditional = query.deleteFrom(m).execute();
         QVERIFY(refusedWrite(unconditional, QStringLiteral("without where()")));
     });
     QCOMPARE(tx.status, TransactionStatus::RolledBack);
@@ -3412,7 +3418,7 @@ void sqlbuilder_unit_test::test_typed_writes()
     QVERIFY2(all.succeeded(), qPrintable(all.error.text()));
     QCOMPARE(all.rowsAffected, 2);
     QCOMPARE(table(), (QStringList{"1|Ann|10|0|a", "3|Cy|7|0|retitled"}));
-    const auto purged = query.delete_(m).allRows().execute();
+    const auto purged = query.deleteFrom(m).allRows().execute();
     QVERIFY2(purged, qPrintable(purged.error.text()));
     QCOMPARE(purged.rowsAffected, 2);
     QCOMPARE(table(), QStringList());
@@ -3811,10 +3817,11 @@ void sqlbuilder_unit_test::test_shorthand_crud()
                      QStringLiteral("UPDATE \"users\" SET \"name\" = ?;"), {QStringLiteral("Bob")});
     compareStatement(query.deleteFrom("users").allRows().build(Dialect::PostgreSQL),
                      QStringLiteral("DELETE FROM \"users\";"), {});
-    const Query legacy(fixtureDatabase());
-    compareStatement(legacy.update(QStringLiteral("users")).set("name", "Bob").allRows().build(Dialect::PostgreSQL),
+    // a named QString is the string overload too, a literal or not
+    const Query named(fixtureDatabase());
+    compareStatement(named.update(QStringLiteral("users")).set("name", "Bob").allRows().build(Dialect::PostgreSQL),
                      QStringLiteral("UPDATE \"users\" SET \"name\" = ?;"), {QStringLiteral("Bob")});
-    QVERIFY(std::holds_alternative<CompileError>(legacy.update(QStringLiteral("users")).build()));
+    QVERIFY(std::holds_alternative<CompileError>(named.update(QStringLiteral("users")).build()));
     QVERIFY(std::holds_alternative<CompileError>(query.select(table, {}).build()));
     QVERIFY(std::holds_alternative<CompileError>(query.select(source, {}).build()));
     QVERIFY(std::holds_alternative<CompileError>(query.select(table, {" "}).build()));
@@ -5080,9 +5087,21 @@ void sqlbuilder_unit_test::test_table_bound_api_removed()
     static_assert(!std::is_invocable_v<Selects, Query>);
     static_assert(!std::is_invocable_v<Selects, Query, QStringList>);
     static_assert(std::is_invocable_v<Selects, Query, QString, QStringList>);
+    // ...and with update(map) gone, update() is a pair of overloads, like deleteFrom(): a
+    // string or a reference, a declared table by its conversion. The predicate overload of
+    // delete_() took its table from the Query, and the name went with it: the old spelling
+    // is unavailable for a reference and for a declared table alike
     static_assert(!std::is_invocable_v<Updates, Query, QVariantMap>);
+    static_assert(std::is_invocable_v<Updates, Query, QString>);
+    static_assert(std::is_invocable_v<Updates, Query, QSqlBuilder::TableRef>);
+    static_assert(std::is_invocable_v<Updates, Query, Users>);
+    static_assert(!std::is_invocable_v<Deletes, Query>);
     static_assert(!std::is_invocable_v<Deletes, Query, OP::Clause>);
-    static_assert(std::is_invocable_v<Deletes, Query, QSqlBuilder::TableRef>);
+    static_assert(!std::is_invocable_v<Deletes, Query, QSqlBuilder::TableRef>);
+    static_assert(!std::is_invocable_v<Deletes, Query, Users>);
+    static_assert(std::is_invocable_v<DeleteFroms, Query, QString>);
+    static_assert(std::is_invocable_v<DeleteFroms, Query, QSqlBuilder::TableRef>);
+    static_assert(std::is_invocable_v<DeleteFroms, Query, Users>);
 
     static_assert(!std::is_invocable_v<TableNameOf, Query>);
     static_assert(!std::is_invocable_v<ColumnNamesOf, Query>);

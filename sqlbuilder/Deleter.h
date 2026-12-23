@@ -22,7 +22,7 @@ class Deleter
 public:
     /*!
      * \brief Deleter   -- the structured form for where() and allRows(), compiled offline;
-     *                     a Query hands over the connection with delete_(table)
+     *                     a Query hands over the connection with deleteFrom(table)
      * \param table      -- the table to delete from; an aliased one fails to build on every dialect
      */
     explicit Deleter(QSqlBuilder::TableRef table);

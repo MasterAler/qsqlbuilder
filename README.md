@@ -119,6 +119,7 @@ What replaced each part:
 | `query.select({"id"})`, `query.select()` | `query.select("users", {"id"})`, `query.selectAll("users")` |
 | `query.insert({"name"})` | `query.insert("users", {"name"})` |
 | `query.delete_(OP::EQ("id", 1))` | `query.deleteFrom("users").where(OP::EQ("id", 1))` |
+| `query.delete_(users)`, for a declared table | `query.deleteFrom(users)`; `update(users)` is as before |
 | `query.update(QVariantMap{{"name", "Ann"}})` | `query.update("users").set("name", "Ann")` |
 | `Updater("users", QVariantMap{{"name", "Ann"}})` | `Updater(TableRef("users")).set("name", "Ann")` |
 | `query.tableName()`, `columnNames()`, `primaryKeyName()`, `tableColumnNames()` | nothing is looked up: name the table and its columns yourself |
@@ -362,14 +363,14 @@ stays for the untyped case. The types are those the Qt SQL drivers bind natively
 `QByteArray`, `QDate`, `QTime` and `QDateTime`. What the compiler checks is your
 C++ side, the names you use and the types you compare with; whether the
 database has the column and agrees with the type is still its call, as with
-`u["id"]`. `update(u)`, `delete_(u)` and `insert(u, u.name, …)` go through the same
+`u["id"]`. `update(u)`, `deleteFrom(u)` and `insert(u, u.name, …)` go through the same
 columns (next two sections), and `orderBy()` and `groupBy()` take them too
 (see [Grouping, ordering and DISTINCT](#grouping-ordering-and-distinct)).
 
 ### Typed UPDATE and DELETE
 
-A declared table is a write target too. `update()` and `delete_()` take the
-struct, or any `TableRef`, and `set()` assigns through its columns:
+A declared table is a write target too. `update()` and `deleteFrom()` take the
+string, the struct or any `TableRef`, and `set()` assigns through its columns:
 
 ```cpp
 using namespace QSqlBuilder;
@@ -385,7 +386,7 @@ auto updated = query.update(u)
     .execute();
 // UPDATE "users" SET "name" = ?, "active" = ?, "role_id" = ? WHERE "users"."id" = ?;
 
-auto removed = query.delete_(u)
+auto removed = query.deleteFrom(u)
     .where(u.id == 42)
     .execute();
 // DELETE FROM "users" WHERE "users"."id" = ?;
@@ -425,7 +426,7 @@ auto removed = query.delete_(u)
   have kept the second value in silence, and two on PostgreSQL. A bare
   `ColumnRef("name")` is the database's to resolve.
 - Without `where()` both statements fail compilation until `allRows()` allows the
-  whole table: `query.delete_(u).allRows()` is `DELETE FROM "users";`. A refused
+  whole table: `query.deleteFrom(u).allRows()` is `DELETE FROM "users";`. A refused
   write reports `ExecutionResult::Status::CompileError` and leaves the data intact.
 
 The standalone builders compile offline: `Updater(u).set(u.name, "Alice").allRows().build(Dialect::SqlServer)`
@@ -587,7 +588,7 @@ count, zero included, or the error; `-1` is an unknown count, one the driver
 does not report. A write that matched no row is a success, not an error. The clause is
 mandatory: deleting every row takes an explicit one, for example
 `query.deleteFrom("my_table").where(OP::Clause::trustedSql("1 = 1"))`. Over a declared table
-`delete_(u)` takes the clause from `where()` and `allRows()` is the explicit
+`deleteFrom(u)` takes the clause from `where()` and `allRows()` is the explicit
 whole-table form (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
  
 ### Update

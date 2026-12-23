@@ -77,7 +77,7 @@ nothing and is a success, -1 a count the driver does not report. A result
 converts to no scalar and to no container, and is not iterated directly: the
 rows are a member. `lastError()` and `hasError()` stay as diagnostics.
 
-Typed writes (#33): `update(table)` and `delete_(table)` take a `TableRef`, a
+Typed writes (#33): `update(table)` and `deleteFrom(table)` take a `TableRef`, a
 declared struct included by its conversion, and compile offline. `set(column,
 value)` keeps assignments in call order and binds SET before WHERE. A
 `Column<T>` applies the #11 value rules at compile time, then converts to `T`

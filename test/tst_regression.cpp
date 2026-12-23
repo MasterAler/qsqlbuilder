@@ -2221,7 +2221,7 @@ void RegressionTest::typed_write_roundtrip()
     QVERIFY2(!nullKey.error.databaseText().isEmpty(), qPrintable(tag + nullKey.error.text()));
 
     // DELETE by a typed predicate
-    const auto removed = query.delete_(t).where(t.amount >= 25).execute();
+    const auto removed = query.deleteFrom(t).where(t.amount >= 25).execute();
     QVERIFY2(removed.succeeded(), qPrintable(tag + removed.error.text()));
     QCOMPARE(removed.rowsAffected, 2);
     QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
@@ -2231,9 +2231,9 @@ void RegressionTest::typed_write_roundtrip()
     QSqlBuilder::ExecutionResult refusal{ExecutionResult::Status::Success, QSqlError(), -1};
     QVERIFY2(refusedWrite(query.update(aliased).set(t.flag, true).where(t.k == QStringLiteral("wB")),
                           QStringLiteral("aliased"), &refusal), qPrintable(tag + refusal.error.text()));
-    QVERIFY2(refusedWrite(query.delete_(aliased).where(t.k == QStringLiteral("wB")), QStringLiteral("aliased"), &refusal),
+    QVERIFY2(refusedWrite(query.deleteFrom(aliased).where(t.k == QStringLiteral("wB")), QStringLiteral("aliased"), &refusal),
              qPrintable(tag + refusal.error.text()));
-    QVERIFY2(refusedWrite(query.delete_(aliased).allRows(), QStringLiteral("aliased"), &refusal),
+    QVERIFY2(refusedWrite(query.deleteFrom(aliased).allRows(), QStringLiteral("aliased"), &refusal),
              qPrintable(tag + refusal.error.text()));
     QVERIFY2(refusedWrite(query.update(t).set(other.flag, true).where(t.k == QStringLiteral("wB")),
                           QStringLiteral("another table reference"), &refusal), qPrintable(tag + refusal.error.text()));
@@ -2243,7 +2243,7 @@ void RegressionTest::typed_write_roundtrip()
                           &refusal), qPrintable(tag + refusal.error.text()));
     QVERIFY2(refusedWrite(query.update(t).set(t.flag, true), QStringLiteral("without where()"), &refusal),
              qPrintable(tag + refusal.error.text()));
-    QVERIFY2(refusedWrite(query.delete_(t), QStringLiteral("without where()"), &refusal),
+    QVERIFY2(refusedWrite(query.deleteFrom(t), QStringLiteral("without where()"), &refusal),
              qPrintable(tag + refusal.error.text()));
     QVERIFY2(refusedWrite(query.update(t).set("flag", true).set(t.flag, false).where(t.k == QStringLiteral("wB")),
                           QStringLiteral("Duplicate SET column: flag"), &refusal), qPrintable(tag + refusal.error.text()));
@@ -2270,7 +2270,7 @@ void RegressionTest::typed_write_roundtrip()
     // ...and inside a transaction a refused write is a failure like any other
     const auto tx = query.transact([&] {
         QVERIFY(query.update(t).set(t.label, QStringLiteral("Ghost")).where(t.k == QStringLiteral("wB")).execute());
-        QVERIFY(refusedWrite(query.delete_(t), QStringLiteral("without where()"), &refusal));
+        QVERIFY(refusedWrite(query.deleteFrom(t), QStringLiteral("without where()"), &refusal));
     });
     QCOMPARE(tx.status, TransactionStatus::RolledBack);
     QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
@@ -2280,7 +2280,7 @@ void RegressionTest::typed_write_roundtrip()
     QVERIFY2(all.succeeded(), qPrintable(tag + all.error.text()));
     QCOMPARE(all.rowsAffected, 1);
     QCOMPARE(table(), (QStringList{"wB|seedB|20|1"}));
-    const auto purged = query.delete_(t).allRows().execute();
+    const auto purged = query.deleteFrom(t).allRows().execute();
     QVERIFY2(purged.succeeded(), qPrintable(tag + purged.error.text()));
     QCOMPARE(purged.rowsAffected, 1);
     QCOMPARE(table(), QStringList());
@@ -2687,7 +2687,7 @@ void RegressionTest::predicate_roundtrip()
 
     // Through the writes: the clause selects what is deleted, SET binds before a WHERE of
     // two bounds, and what they left is what the predicates find
-    const auto removed = query.delete_(t).where(t.label.like("O'B%") && t.flag == false).execute();
+    const auto removed = query.deleteFrom(t).where(t.label.like("O'B%") && t.flag == false).execute();
     QVERIFY2(removed.succeeded(), qPrintable(tag + removed.error.text()));
     QCOMPARE(removed.rowsAffected, 2);
     QVERIFY2(selects(t.label.like("O'B%"), {QStringLiteral("p3")}), qPrintable(problem));
@@ -3271,7 +3271,7 @@ void RegressionTest::aggregate_roundtrip()
     QSqlBuilder::ExecutionResult refusal{ExecutionResult::Status::Success, QSqlError(), -1};
     QVERIFY2(refusedWrite(query.update(t).set(t.amount, 0).where(COUNT() > 1), QStringLiteral("an UPDATE"), &refusal),
              qPrintable(tag + refusal.error.text()));
-    QVERIFY2(refusedWrite(query.delete_(t).where(t.k == QStringLiteral("a1") || MAX(t.amount) > 0),
+    QVERIFY2(refusedWrite(query.deleteFrom(t).where(t.k == QStringLiteral("a1") || MAX(t.amount) > 0),
                           QStringLiteral("a DELETE"), &refusal),
              qPrintable(tag + refusal.error.text()));
     QVERIFY2(intact(), qPrintable(tag + query.lastError().text()));

@@ -441,6 +441,16 @@ Deleter Query::deleteFrom(QSqlBuilder::TableRef table) const
     return Deleter(contextOf(this), std::move(table));
 }
 
+Updater Query::update(const QString& table) const
+{
+    return Updater(contextOf(this), QSqlBuilder::TableRef(table));
+}
+
+Updater Query::update(QSqlBuilder::TableRef table) const
+{
+    return Updater(contextOf(this), std::move(table));
+}
+
 QSqlBuilder::TransactionResult Query::transact(std::function<void()> operations)
 {
     using QSqlBuilder::TransactionResult;

@@ -10,7 +10,7 @@
 #include "Dialect.h"
 #include "TransactionResult.h"
 #include "Where.h"
-// complete: update(table) and delete_(table) are templates and return these by value
+// complete: the builders update(table) and deleteFrom(table) hand back are used at once
 #include "Deleter.h"
 #include "Updater.h"
 // the typed insert(table, columns...): its builder templates return by value too
@@ -121,35 +121,24 @@ public:
     }
 
     /*!
-     * \brief deleteFrom  -- creates DELETE query generator for `table`; the string is one identifier
-     * \return            -- delete generator: it takes where() or allRows()
+     * \brief deleteFrom  -- creates DELETE query generator for `table`: a quoted table
+     *                       reference, then where() or allRows()
+     * \param table        -- the table to delete from; the string is one identifier, and a
+     *                       declared table stands in for its TableRef
+     * \return             -- delete generator
      */
     Deleter deleteFrom(const QString& table) const;
     Deleter deleteFrom(QSqlBuilder::TableRef table) const;
 
-    // A structured DELETE from `table`: a quoted table reference, then where() or
-    // allRows(). A declared table stands in for its TableRef.
-    template <typename Table, typename = std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef>>>
-    Deleter delete_(Table&& table) const
-    {
-        QSqlBuilder::TableRef target = std::forward<Table>(table);
-        return deleteFrom(std::move(target));
-    }
-
-    // An UPDATE of `table`, one identifier: set(column, value) assignments in call order,
-    // then where() or allRows(). A declared table stands in for its TableRef.
-    template <typename Table, std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef> ||
-                                              std::is_convertible_v<Table&&, QString>, int> = 0>
-    Updater update(Table&& table) const
-    {
-        if constexpr (std::is_convertible_v<Table&&, QSqlBuilder::TableRef>)
-        {
-            QSqlBuilder::TableRef target = std::forward<Table>(table);
-            return Updater(contextOf(this), std::move(target));
-        }
-        else
-            return Updater(contextOf(this), QSqlBuilder::TableRef(std::forward<Table>(table)));
-    }
+    /*!
+     * \brief update   -- creates UPDATE query generator for `table`: set(column, value)
+     *                    assignments in call order, then where() or allRows()
+     * \param table    -- the table to update; the string is one identifier, and a declared
+     *                    table stands in for its TableRef
+     * \return         -- update generator
+     */
+    Updater update(const QString& table) const;
+    Updater update(QSqlBuilder::TableRef table) const;
 
     /*!
      * \brief transact    -- runs the operations inside a transaction on this Query's
