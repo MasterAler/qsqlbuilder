@@ -126,7 +126,7 @@ What replaced each part:
 | `orderBy("LOWER(name)", Order::ASC)`, `groupBy("DATE(day)")` | `orderBy(RawSql("LOWER(name)"), Order::ASC)`, `groupBy(RawSql("DATE(day)"))` |
 | `having("COUNT(*) > 1")` | `having(OP::Clause::trustedSql("COUNT(*) > 1"))` |
 | `Inserter("users", {"name"}, "id")`, `Deleter("users", OP::EQ(...))` | `Inserter("users", {"name"})`, `Deleter(TableRef("users")).where(OP::EQ(...))` |
-| `OP::Clause("id", "=", 1)` | `OP::Clause::trustedSql("id = 1")`, or a structured predicate, `OP::EQ("id", 1)` |
+| `OP::Clause("id", "=", "1")` | `OP::EQ("id", 1)`: the value was spliced in as SQL and is bound now; a trusted predicate of your own is `OP::Clause::trustedSql("id = 1")` |
 
 A string that names a column is one identifier everywhere now: `orderBy("u.id")`
 sorts by a column called `u.id`. Qualify it as `users["id"]`.
@@ -404,12 +404,15 @@ auto removed = query.deleteFrom(u)
   query.update(u).set(u.name, 42);               // a text column takes strings
   query.update(u).set(u.id, QVariant(7));        // QVariant is no value of a typed column
   query.update(u).set(u.table["name"], sqlNull); // a plain reference has no type for sqlNull
-  query.update(u).set("name", "Alice");          // a column reference, not a name
   ```
 
-- The dynamic form stays: a plain `ColumnRef` takes any `QVariant`, as in
-  `set(u.table["name"], variant)`. For a typed column with an untyped value, pass
-  it as a plain reference, as `OP::EQ` does for a comparison:
+- The dynamic form stays, on a declared table too: a plain `ColumnRef` or a name
+  takes any `QVariant`, as in `set(u.table["name"], variant)`. That compiles and
+  runs, `query.update(u).set("name", "Alice")` included, and it is unchecked: no
+  column type is applied, and nothing before the database says that `name` is a
+  column of `u`. For the static check use the declared column,
+  `.set(u.name, "Alice")`. For a typed column with an untyped value, pass it as a
+  plain reference, as `OP::EQ` does for a comparison:
   `set(QSqlBuilder::ColumnRef(u.id), variant)`. A plain reference never takes
   over a typed column, and it takes no `sqlNull`: without a type it binds a typed
   NULL `QVariant` the explicit way, `QVariant(QMetaType::fromType<QString>())` on

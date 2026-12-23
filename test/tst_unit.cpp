@@ -3809,6 +3809,11 @@ void sqlbuilder_unit_test::test_shorthand_crud()
 
     const Users u;
     static_assert(std::is_same_v<decltype(query.update("users").set("name", "Bob")), Updater>);
+    // The dynamic form on a declared table compiles and binds, unchecked: a name takes any
+    // QVariant and no column type applies, while sqlNull still asks for one
+    static_assert(std::is_same_v<decltype(query.update(u).set("name", "Bob")), Updater>);
+    static_assert(std::is_same_v<decltype(query.update(u).set("name", QVariant(7))), Updater>);
+    static_assert(std::is_same_v<decltype(query.update(u).set("name", sqlNull)), Rejected>);
     static_assert(std::is_same_v<decltype(query.update(u).set(u.name, sqlNull)), Updater>);
     static_assert(std::is_same_v<decltype(query.update(u).set(u.roleId, "text")), Rejected>);
     static_assert(std::is_same_v<decltype(query.update("users").set("name", sqlNull)), Rejected>);
