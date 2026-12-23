@@ -8,7 +8,7 @@ Well, here is a simple & easy-to-use (I hope!) SQL query builder using Qt's type
 It uses all the same QSqlDatabase, QSqlQuery, etc., but you'll be saved the effort of writing 100500 strings with SQL (*and hunting down typos in each of them*) in your sources.
 There are Doxygen comments in the headers, and the [tests](test) double as usage examples.
 
-For some sophisticated purposes you'd probably like to use some ORM, for example an excellent [sqlpp11](https://github.com/rbock/sqlpp11), but sometimes you *just don't need that much*. That's where a small builder can save you some time.
+For more sophisticated queries you might prefer something like the excellent [sqlpp11](https://github.com/rbock/sqlpp11), but sometimes you *just don't need that much*. That's where a small builder can save you some time.
 
 When could a thing like this come in handy?
 
@@ -199,6 +199,11 @@ Replace `perform()` with `execute()` and check the result before using its
 `returning({"id"})`. The [migration guide](docs/migration.md) also covers
 transactions, raw SQL, grouping and sorting.
 
+If your code names builder types explicitly, `InserterPerformer` is now
+`RowInserter` and `TypedInserterPerformer` is `TypedRowInserter`. Use
+`Join` and `Order` in place of `Join::JoinType` and `Order::OrderType`.
+You can keep writing `Join::LEFT` and `Order::DESC`.
+
 ### Compiling and binding
 
 `build()` returns a `QSqlBuilder::CompilationResult`, containing either a
@@ -238,20 +243,20 @@ builder throws `std::logic_error`.
   the WHERE values.
   INSERT binds left to right within each row, in the order of `values()` calls.
 - Comparisons, LIKE, BETWEEN and IN follow SQL's NULL semantics: an unknown
-  result selects no row. Use `OP::IS_NULL` or `!OP::IS_NULL` to match NULL or
+  result selects no row. Use `OP::IS_NULL` or `OP::IS_NOT_NULL` to match NULL or
   non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
   `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
-  predicate and their bindings.
+  predicate and its bindings.
 - A named predicate can be given to any number of builders: `where()`, `having()`
   and `join()` take a clause by value and copy a named one. `std::move` hands the
   clause over and leaves it empty. An empty clause is refused at build time
   wherever it is used, alone or inside a compound condition, so no statement runs
   without its predicate; it is usable again once assigned to.
-- `orderBy()` and `groupBy()` take a column name or a `RawSql` expression.
+- `orderBy()` and `groupBy()` accept names, column references and trusted
+  `RawSql` expressions. You can also sort by an aggregate.
   `having()` takes a clause. For a trusted SQL predicate, use
-  `OP::Clause::trustedSql()`. Supply parameter-free SQL to those two. For a
-  statement of your own with values, use `executeSql(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
-  for placeholders or syntax the driver interprets as bind markers, a caller-managed `QSqlQuery`.
+  `OP::Clause::trustedSql()`. Keep both kinds of SQL fragment free of bind
+  markers. To bind values in your own statement, see [Raw SQL](#raw-sql-something-too-complex-to-be-generated).
 - Use `OP::Clause::build()` to inspect a predicate and its bindings.
 - Nothing is looked up for a builder: the caller names every table and column,
   an INSERT asks for no key unless `returning()` names one, and JOINs let the
@@ -306,6 +311,10 @@ while the array in it is.
 
 ### Structured SELECT references
 
+Here `main` is the SQLite database name. `sameRole` compares two columns
+and can go straight into `join(r, sameRole)`. In `hasName` the very same
+spelling, `r.id`, is just text someone might have typed into a search box.
+
 ```cpp
 using namespace QSqlBuilder;
 
@@ -335,7 +344,8 @@ A string that names a table or a column is one identifier, in the shorthand
 (`select("users", {"id", "name"})`, `insert(table, fields)`, `orderBy("name", Order::ASC)`,
 `groupBy("name")`) as in `ColumnRef(name)`: `users.id` is a column called that,
 and a qualification is `users["id"]` or `ColumnRef::qualified({"users", "id"})`.
-Every column is `selectAll(table)` or `RawSql("*")`. The names are quoted and
+Use `selectAll(table)` for all columns of the base table. A `RawSql("*")`
+projection includes the joined tables too. The names are quoted and
 preserve case, so use the stored spelling on databases that fold unquoted
 names. The `OP` helpers take a structured column, or a plain name or a dotted
 path of identifiers, `OP::EQ("u.id", 42)` being `"u"."id" = ?`; a column whose
@@ -685,7 +695,7 @@ want to empty the table, say so with
 `query.deleteFrom("my_table").allRows().execute()`. The same rule applies
 to a declared table. Do check the condition itself, though. An empty
 `NOT IN` list matches every row.
- 
+
 ### Update
 
 ```cpp
@@ -1058,8 +1068,8 @@ Limits of the engine and the driver, reported rather than worked around:
   expression with an empty string, and two of them fail as duplicate result
   names. Alias expressions with `.as()`.
 - **The deprecated driver.** The `SQL Server` driver shipped with Windows carries
-  strings, blobs, numbers and
-  `datetime2` parameters, but cannot bind `QDate` or `QTime` and returns
+  strings, blobs, numbers and `datetime2` parameters. It cannot bind `QDate`
+  or `QTime` and returns
   `date`, `time` and `datetime2` columns as text. Microsoft ODBC Driver 17 or
   18 is the supported one.
 
@@ -1116,7 +1126,10 @@ SQL Server ran in the `mcr.microsoft.com/mssql/server:2022-latest` container (De
 
 The `unit`, `prepared`, `regression` and `macros` tests run without an external server. The database tests use disposable SQLite databases. Tests that need successful `INSERT ... RETURNING` skip on SQLite versions before 3.35. The insert result regression also checks refusal before a write on older SQLite.
 
-The `regression` suite is data-driven: it pins the exact compiled SQL, the ordered typed bindings of nested clauses, UPDATE+WHERE, the typed `set()` UPDATE and `DELETE` of a declared table, and multi-row INSERT (and proves its comparison rejects a wrong binding order), and round-trips Unicode/quotes/whitespace, blobs with NUL bytes, typed NULLs, dates/times, booleans and 64-bit values through the prepared CRUD paths. The typed writes and the typed insert round-trip on every engine too: a typed NULL stored and found again, NOT NULL left to the engine's error, returned rows read by key, and the data intact after each refused build. For SQL Server it also pins the generated T-SQL and its compile-time refusals without a database, and runs JOIN, pagination, transaction, limit and binary ([#1](https://github.com/MasterAler/qsqlbuilder/issues/1)) smoke tests on the configured server.
+The `regression` suite checks the SQL and the order and types of the bound
+values. It also reads the data back, including Unicode, quotes, whitespace,
+blobs with embedded NULs, typed NULLs, dates, times and 64-bit integers.
+The SQL Server cases additionally check T-SQL, pagination and transactions.
 
 Its PostgreSQL rows are opt-in through the same `QSQLBUILDER_TEST_PG*` variables as the integration suite below and skip with a message when they are not set. Its SQL Server rows are opt-in through `QSQLBUILDER_TEST_MSSQL_ODBC`, a full ODBC connection string, and `QSQLBUILDER_TEST_MSSQL_DB`, the disposable `qsqlbuilder*` database it targets. Both external targets must be dedicated disposable databases whose names start with `qsqlbuilder`; the suite verifies it reached the named database, creates and drops its own uniquely named tables and never reuses existing ones.
 
