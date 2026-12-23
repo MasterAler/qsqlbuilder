@@ -169,6 +169,7 @@ public:
 
 private:
     friend class Query;
+    Selector(const Query* q, QSqlBuilder::TableRef table);
     Selector(const Query* q, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
     QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,

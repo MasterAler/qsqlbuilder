@@ -50,6 +50,8 @@ public:
     Updater(Updater&&);
     Updater& operator=(Updater&&);
 
+    Updater set(const QString& column, const QVariant& value) &&;
+
     /*!
      * \brief set       -- adds "column = value" to SET, in call order
      * \param column    -- a column reference of the target table
@@ -92,13 +94,15 @@ public:
     // sqlNull is one of those: a plain reference has no type to give it.
     template <typename Column, typename Value,
               std::enable_if_t<!QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::typed
-                                   && !QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>(),
+                                   && !QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>()
+                                   && !(std::is_convertible_v<const Column&, QString> &&
+                                        std::is_convertible_v<Value&&, QVariant>),
                                int> = 0>
     QSqlBuilderInternal::Rejected set(const Column&, Value&&) &&
     {
         static_assert(QSqlBuilderInternal::AlwaysFalse<Value>::value,
-                      "set() takes a column reference and a value it can bind: a plain ColumnRef, "
-                      "as in table[\"name\"], takes any QVariant, and sqlNull takes its type from "
+                      "set() takes a column name or reference and a value it can bind: "
+                      "a name or plain ColumnRef takes any QVariant, and sqlNull takes its type from "
                       "a Column<T> (Column.h). For a NULL through a plain ColumnRef bind a typed "
                       "NULL QVariant, as in QVariant(QMetaType::fromType<QString>())");
         return {};

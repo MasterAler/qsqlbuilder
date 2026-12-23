@@ -43,6 +43,11 @@ Updater::~Updater() = default;
 Updater::Updater(Updater&&) = default;
 Updater& Updater::operator=(Updater&&) = default;
 
+Updater Updater::set(const QString& column, const QVariant& value) &&
+{
+    return std::move(*this).set(ColumnRef(column), value);
+}
+
 void Updater::assign(ColumnRef column, QVariant value)
 {
     impl->assignments.append(Assignment{std::move(column), std::move(value)});

@@ -42,6 +42,7 @@ struct Selector::SelectorPrivate
     int limit = 0;
     std::optional<int> offset;
     QList<JoinPart> joins;
+    bool selectAll = false;
 
     static std::unique_ptr<SelectorPrivate> fromLegacy(const QString& table, const QStringList& fields)
     {
@@ -83,6 +84,12 @@ Selector::Selector(const Query* q, TableRef table, QList<Projection> fields)
     : Selector(std::move(table), std::move(fields))
 {
     m_context = Query::contextOf(q);
+}
+
+Selector::Selector(const Query* q, TableRef table)
+    : Selector(q, std::move(table), {})
+{
+    impl->selectAll = true;
 }
 
 Selector::~Selector() = default;
@@ -200,7 +207,7 @@ QSqlBuilder::CompilationResult Selector::build(const DialectTraits& traits) cons
         }
     }
 
-    if (fields.isEmpty())
+    if (fields.isEmpty() && !impl->selectAll)
         return QSqlBuilder::CompileError{QStringLiteral("SELECT requires an explicit or discoverable projection")};
 
     return compile(fields, traits);
@@ -210,6 +217,16 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
 {
     auto sql = SqlFragment::trustedSyntax(impl->distinct ? QStringLiteral("SELECT DISTINCT ")
                                                          : QStringLiteral("SELECT "));
+    if (impl->selectAll)
+    {
+        // SQLite accepts only one identifier before .*, even for a qualified FROM.
+        const auto qualifier = ReferenceRenderer::qualifier(impl->table);
+        if (qualifier.isEmpty())
+            return CompileError{QStringLiteral("SELECT requires a source table")};
+        sql.append(ReferenceRenderer::identifier({qualifier.constLast()}, traits.quotes))
+            .append(SqlFragment::trustedSyntax(QStringLiteral(".*")));
+    }
+
     // SQLite can interpret an unresolved bare quoted name as a string literal.
     const auto sourceQualifier = impl->joins.isEmpty() ? ReferenceRenderer::qualifier(impl->table) : QStringList{};
     QSet<QString> outputNames;

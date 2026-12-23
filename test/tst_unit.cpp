@@ -109,6 +109,8 @@ private slots:
     void test_typed_writes();
     void test_typed_insert();
     void test_dynamic_insert();
+    void test_select_all_with_joins();
+    void test_shorthand_crud();
     void test_error_reporting();
     void test_column_getter();
 
@@ -1324,7 +1326,8 @@ void sqlbuilder_unit_test::test_compile_typed_writes()
     static_assert(std::is_same_v<std::invoke_result_t<Assigns, ColumnRef, QVariant>, Updater>);
     static_assert(std::is_same_v<std::invoke_result_t<Assigns, ColumnRef, int>, Updater>);
     static_assert(std::is_same_v<std::invoke_result_t<Assigns, ColumnRef, SqlNull>, Rejected>);
-    static_assert(std::is_same_v<std::invoke_result_t<Assigns, QString, QVariant>, Rejected>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, QString, QVariant>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<Assigns, QString, SqlNull>, Rejected>);
     static_assert(!std::is_invocable_v<AssignsInPlace, Column<bool>, bool>);
 
     // sqlNull takes the column's type on either Qt: a null QVariant of exactly that type,
@@ -3322,6 +3325,142 @@ void sqlbuilder_unit_test::test_dynamic_insert()
         QCOMPARE(result.rows.at(1).value("name").toString(), QStringLiteral("Bob"));
         QVERIFY(result.rows.at(0).value("id").toInt() > 0);
     }
+}
+
+void sqlbuilder_unit_test::test_select_all_with_joins()
+{
+    using namespace QSqlBuilder;
+    SKIP_WITHOUT_SQLITE();
+    QVERIFY(exec(QStringLiteral("CREATE TABLE all_users (id INTEGER, name TEXT)")));
+    QVERIFY(exec(QStringLiteral("CREATE TABLE all_roles (id INTEGER, name TEXT, grade INTEGER)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO all_users VALUES (7, 'Alice'), (8, 'Bob')")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO all_roles VALUES (7, 'Admin', 42)")));
+
+    const Query query(fixtureDatabase());
+    const auto users = TableRef::qualified({"main", "all_users"});
+    const auto roles = TableRef::qualified({"main", "all_roles"});
+    const auto u = users.as("u with spaces");
+    const auto r = roles.as("r");
+    const auto joined = [&] {
+        return query.selectAll(u).join(r, u["id"] == r["id"]).where(u["name"] == "Alice");
+    };
+    compareStatement(joined().build(Dialect::PostgreSQL), QStringLiteral(
+        "SELECT \"u with spaces\".* FROM \"main\".\"all_users\" AS \"u with spaces\" "
+        "INNER JOIN \"main\".\"all_roles\" AS \"r\" ON \"u with spaces\".\"id\" = \"r\".\"id\" "
+        "WHERE \"u with spaces\".\"name\" = ?;"), {QStringLiteral("Alice")});
+    compareStatement(joined().build(Dialect::SqlServer), QStringLiteral(
+        "SELECT [u with spaces].* FROM [main].[all_users] AS [u with spaces] "
+        "INNER JOIN [main].[all_roles] AS [r] ON [u with spaces].[id] = [r].[id] "
+        "WHERE [u with spaces].[name] = ?;"), {QStringLiteral("Alice")});
+
+    const QVariantMap expected{{"id", 7}, {"name", QStringLiteral("Alice")}};
+    const auto checkRows = [&](const QVariantList& rows) {
+        QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap(), expected);
+    };
+    checkRows(joined().perform());
+    checkRows(query.selectAll(users).join(roles, users["id"] == roles["id"]).perform());
+
+    const QString table = QStringLiteral("all_users");
+    compareStatement(query.selectAll(table).build(), QStringLiteral("SELECT \"all_users\".* FROM \"all_users\";"), {});
+    compareStatement(query.selectAll("all_users").build(),
+                     QStringLiteral("SELECT \"all_users\".* FROM \"all_users\";"), {});
+    const Users declared;
+    compareStatement(query.selectAll(declared).build(), QStringLiteral("SELECT \"users\".* FROM \"users\";"), {});
+    QVERIFY(std::holds_alternative<CompileError>(query.selectAll(TableRef::qualified({})).build()));
+}
+
+void sqlbuilder_unit_test::test_shorthand_crud()
+{
+    using namespace QSqlBuilder;
+    using QSqlBuilderInternal::Rejected;
+    SKIP_WITHOUT_SQLITE();
+    QVERIFY(exec(QStringLiteral(
+        "CREATE TABLE \"sales.eu \"\"archive\"\"\" "
+        "(\"amount.total\" INTEGER, \"display name\" TEXT, \"quoted\"\"text\" TEXT, "
+        "\"(SELECT 1)\" TEXT, \"x] --\" TEXT, \"*\" TEXT)")));
+    const QString table = QStringLiteral("sales.eu \"archive\"");
+    const QString quotedName = QStringLiteral("quoted\"text");
+    const QStringList fields{"amount.total", "display name", quotedName, "(SELECT 1)", "x] --", "*"};
+    const QVariantList values{7, QStringLiteral("Alice"), QStringLiteral("quote"), QStringLiteral("expression"),
+                              QStringLiteral("bracket"), QStringLiteral("asterisk")};
+    const Query query(fixtureDatabase());
+    auto insert = query.insert(table, fields).values(values);
+    compareStatement(insert.build(Dialect::PostgreSQL), QStringLiteral(
+        "INSERT INTO \"sales.eu \"\"archive\"\"\" "
+        "(\"amount.total\", \"display name\", \"quoted\"\"text\", \"(SELECT 1)\", \"x] --\", \"*\") "
+        "VALUES (?, ?, ?, ?, ?, ?);"), values);
+    compareStatement(insert.build(Dialect::SqlServer), QStringLiteral(
+        "INSERT INTO [sales.eu \"archive\"] "
+        "([amount.total], [display name], [quoted\"text], [(SELECT 1)], [x]] --], [*]) VALUES (?, ?, ?, ?, ?, ?);"),
+        values);
+    const auto inserted = std::move(insert).execute();
+    QVERIFY2(inserted, qPrintable(inserted.error.text()));
+
+    auto select = query.select(table, fields);
+    compareStatement(select.build(Dialect::SQLite), QStringLiteral(
+        "SELECT \"sales.eu \"\"archive\"\"\".\"amount.total\", \"sales.eu \"\"archive\"\"\".\"display name\", "
+        "\"sales.eu \"\"archive\"\"\".\"quoted\"\"text\", \"sales.eu \"\"archive\"\"\".\"(SELECT 1)\", "
+        "\"sales.eu \"\"archive\"\"\".\"x] --\", \"sales.eu \"\"archive\"\"\".\"*\" "
+        "FROM \"sales.eu \"\"archive\"\"\";"), {});
+    const auto rows = std::move(select).perform();
+    QCOMPARE(rows.size(), 1);
+    const auto row = rows.first().toMap();
+    QCOMPARE(row.size(), fields.size());
+    for (int i = 0; i < fields.size(); ++i)
+        if (fields.at(i) != quotedName)
+            QCOMPARE(row.value(fields.at(i)), values.at(i));
+
+    const TableRef source(table);
+    // QSQLITE can remove double quotes from the result name, so read it through an alias.
+    const auto quoted = query.select(source, {source[quotedName].as("quoted")}).perform();
+    QCOMPARE(quoted.size(), 1);
+    QCOMPARE(quoted.first().toMap().value("quoted"), values.at(2));
+    auto update = query.update(table).set(quotedName, QStringLiteral("after")).set("display name", "Bob")
+                      .where(source["amount.total"] == 7);
+    compareStatement(update.build(Dialect::PostgreSQL), QStringLiteral(
+        "UPDATE \"sales.eu \"\"archive\"\"\" SET \"quoted\"\"text\" = ?, \"display name\" = ? "
+        "WHERE \"sales.eu \"\"archive\"\"\".\"amount.total\" = ?;"),
+        {QStringLiteral("after"), QStringLiteral("Bob"), 7});
+    const auto changed = std::move(update).execute();
+    QVERIFY2(changed, qPrintable(changed.error.text()));
+    QCOMPARE(changed.rowsAffected, 1);
+    const auto updated = query.select(source, {source[quotedName].as("quoted"), source["display name"]}).perform();
+    QCOMPARE(updated.size(), 1);
+    QCOMPARE(updated.first().toMap().value("quoted").toString(), QStringLiteral("after"));
+    QCOMPARE(updated.first().toMap().value("display name").toString(), QStringLiteral("Bob"));
+
+    auto remove = query.deleteFrom(table).where(source["amount.total"] == 7);
+    compareStatement(remove.build(Dialect::SqlServer), QStringLiteral(
+        "DELETE FROM [sales.eu \"archive\"] WHERE [sales.eu \"archive\"].[amount.total] = ?;"), {7});
+    const auto removed = std::move(remove).execute();
+    QVERIFY2(removed, qPrintable(removed.error.text()));
+    QCOMPARE(removed.rowsAffected, 1);
+    QVERIFY(query.selectAll(table).perform().isEmpty());
+    QVERIFY(!query.hasError());
+
+    const Users u;
+    static_assert(std::is_same_v<decltype(query.update("users").set("name", "Bob")), Updater>);
+    static_assert(std::is_same_v<decltype(query.update(u).set(u.name, sqlNull)), Updater>);
+    static_assert(std::is_same_v<decltype(query.update(u).set(u.roleId, "text")), Rejected>);
+    static_assert(std::is_same_v<decltype(query.update("users").set("name", sqlNull)), Rejected>);
+    static_assert(std::is_same_v<decltype(query.deleteFrom(u)), Deleter>);
+    compareStatement(query.update("users").set("name", "Bob").allRows().build(Dialect::PostgreSQL),
+                     QStringLiteral("UPDATE \"users\" SET \"name\" = ?;"), {QStringLiteral("Bob")});
+    compareStatement(query.deleteFrom("users").allRows().build(Dialect::PostgreSQL),
+                     QStringLiteral("DELETE FROM \"users\";"), {});
+    const Query legacy(fixtureDatabase(), QStringLiteral("users"));
+    compareStatement(legacy.update({{"name", "Bob"}}).allRows().build(Dialect::PostgreSQL),
+                     QStringLiteral("UPDATE users SET \"name\" = ?;"), {QStringLiteral("Bob")});
+    QVERIFY(std::holds_alternative<CompileError>(legacy.update({}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(query.select(table, {}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(query.select(source, {}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(query.select(table, {" "}).build()));
+    QVERIFY(std::holds_alternative<CompileError>(query.select("", fields).build()));
+    QVERIFY(std::holds_alternative<CompileError>(query.update(table).set(" ", 1).allRows().build()));
+    QVERIFY(std::holds_alternative<CompileError>(query.update(table).set("name", 1).build()));
+    QVERIFY(std::holds_alternative<CompileError>(query.deleteFrom(table).build()));
 }
 
 void sqlbuilder_unit_test::test_error_reporting()

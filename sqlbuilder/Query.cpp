@@ -446,9 +446,28 @@ Selector Query::select(const QStringList& fields) const
     return Selector(this, fields);
 }
 
+Selector Query::select(const QString& table, const QStringList& fields) const
+{
+    QList<QSqlBuilder::Projection> projection;
+    projection.reserve(fields.size());
+    for (const QString& name : fields)
+        projection.append(QSqlBuilder::ColumnRef(name));
+    return select(QSqlBuilder::TableRef(table), std::move(projection));
+}
+
 Selector Query::select(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields) const
 {
     return Selector(this, std::move(table), std::move(fields));
+}
+
+Selector Query::selectAll(const QString& table) const
+{
+    return selectAll(QSqlBuilder::TableRef(table));
+}
+
+Selector Query::selectAll(QSqlBuilder::TableRef table) const
+{
+    return Selector(this, std::move(table));
 }
 
 Inserter Query::insert(const QStringList& fields) const
@@ -469,6 +488,16 @@ Inserter Query::insert(QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef
 Deleter Query::delete_(OP::Clause&& whereClause) const
 {
     return Deleter(this, std::forward<OP::Clause>(whereClause));
+}
+
+Deleter Query::deleteFrom(const QString& table) const
+{
+    return deleteFrom(QSqlBuilder::TableRef(table));
+}
+
+Deleter Query::deleteFrom(QSqlBuilder::TableRef table) const
+{
+    return Deleter(this, std::move(table));
 }
 
 Updater Query::update(const QVariantMap& updateValues) const

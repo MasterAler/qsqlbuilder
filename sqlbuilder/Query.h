@@ -81,7 +81,10 @@ public:
      */
     Selector select(const QStringList& fields = QStringList()) const;
     // Compile an explicit source and projection without schema metadata.
+    Selector select(const QString& table, const QStringList& fields) const;
     Selector select(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields) const;
+    Selector selectAll(const QString& table) const;
+    Selector selectAll(QSqlBuilder::TableRef table) const;
 
     /*!
      * \brief insert    -- creates INSERT query generator
@@ -128,14 +131,16 @@ public:
      * \return              -- delete query generator
      */
     Deleter  delete_(OP::Clause&& whereClause) const;
+    Deleter deleteFrom(const QString& table) const;
+    Deleter deleteFrom(QSqlBuilder::TableRef table) const;
 
     // A structured DELETE from `table`: a quoted table reference, then where() or
     // allRows(). A declared table stands in for its TableRef.
     template <typename Table, typename = std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef>>>
     Deleter delete_(Table&& table) const
     {
-        const QSqlBuilder::TableRef target = std::forward<Table>(table);
-        return Deleter(this, target);
+        QSqlBuilder::TableRef target = std::forward<Table>(table);
+        return deleteFrom(std::move(target));
     }
 
     /*!
@@ -147,14 +152,18 @@ public:
 
     // A structured UPDATE of `table`: set(column, value) assignments in call order,
     // then where() or allRows(). A declared table stands in for its TableRef.
-    // A template, delete_(table) too: a braced list deduces nothing, so
-    // update({{"column", value}}) keeps finding the QVariantMap form alone, where a
-    // TableRef parameter beside it is ambiguous on MSVC.
-    template <typename Table, typename = std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef>>>
+    // Deduction keeps braced assignments on the legacy QVariantMap overload.
+    template <typename Table, std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef> ||
+                                              std::is_convertible_v<Table&&, QString>, int> = 0>
     Updater update(Table&& table) const
     {
-        const QSqlBuilder::TableRef target = std::forward<Table>(table);
-        return Updater(this, target);
+        if constexpr (std::is_convertible_v<Table&&, QSqlBuilder::TableRef>)
+        {
+            QSqlBuilder::TableRef target = std::forward<Table>(table);
+            return Updater(this, std::move(target));
+        }
+        else
+            return Updater(this, QSqlBuilder::TableRef(std::forward<Table>(table)));
     }
 
     /*!

@@ -72,6 +72,38 @@ Errors are recorded in that context and read through `lastError()` of a living `
 
 Enable SQL template logging with `Query::setQueryLoggingEnabled(true)`.
 
+### CRUD with an explicit table
+
+Pass the table to each operation on a `Query(db)`.
+
+```cpp
+using namespace QSqlBuilder;
+
+Query query(db);
+auto rows = query.select("users", {"id", "name"})
+    .where(OP::EQ("active", true))
+    .orderBy(ColumnRef("name"), Order::ASC)
+    .perform();
+auto changed = query.update("users").set("name", "Alice")
+    .where(OP::EQ("id", 42)).execute();
+auto removed = query.deleteFrom("users").where(OP::EQ("id", 42)).execute();
+```
+
+In these forms and in `insert(table, fields)`, each string naming a table or
+column is one identifier. For example, `"sales.users"` names a table whose
+name contains a dot. To specify a schema, pass
+`TableRef::qualified({"sales", "users"})` and use column references for SELECT
+or INSERT lists. Use `RawSql` for a trusted expression in a structured projection.
+
+`selectAll(table)` emits the table name or its alias followed by `.*`. It
+selects the base table's columns even after a JOIN.
+
+```cpp
+const auto u = TableRef::qualified({"sales", "users"}).as("u");
+const auto r = TableRef::qualified({"sales", "roles"}).as("r");
+auto users = query.selectAll(u).join(r, u["role_id"] == r["id"]).perform();
+```
+
 ### Compiling and binding
 
 `build()` returns a `QSqlBuilder::CompilationResult`, containing either a
@@ -487,6 +519,9 @@ res = Query(db, "my_table")
                 .perform();
 ``` 
 The result is a `QVariantList` of `QVariantMap` rows keyed by column name or projection alias.
+Keys come from the driver. QSQLITE can strip double quotes from a column name
+in the result metadata. Use an explicit alias such as
+`table["quoted\"name"].as("quoted_name")` for a stable key in that case.
 
 NOTE: the WHERE part is implemented cpp-style, it generates lots of braces, but that is how your natural cpp logic is being translated into SQL without surprising permutations. Order of the calls does not matter, except for joins. That WHERE clauses are used by all the generators internally.
 

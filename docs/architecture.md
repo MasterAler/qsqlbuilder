@@ -95,6 +95,15 @@ existing `values(QVariantList)`, and the SQL, dialects, limits and execution
 stay non-template. Fields and returned columns are references validated like
 the UPDATE's, and the string-list `insert()` is untouched.
 
+Explicit-table CRUD (#27, stage 2) uses the same references and dialect renderer
+for structured inputs and shorthand names. Each shorthand name is one identifier
+component. Dynamic INSERT accepts a column list and `QVariantList` rows, checks
+arity when built, and shares the SQL renderer and explicit returned columns
+with variadic typed INSERT. A braced list of declared columns becomes a list of
+`ColumnRef` and therefore uses the dynamic value path. `selectAll(table)` renders
+the base table's name or alias before `.*`, keeping schema qualification in FROM
+and projecting only that source even when other tables are joined.
+
 ## 3. Identifiers, values and trusted expressions
 
 Identifiers cannot be bound as SQL parameters. Model references structurally; qualify and quote each component using database-appropriate rules. Legacy plain names and qualified strings can be supported with a documented parser/validation strategy. Distinguish:
