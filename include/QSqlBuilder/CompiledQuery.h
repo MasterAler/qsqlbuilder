@@ -5,9 +5,9 @@
 
 #include <variant>
 
-namespace QSqlBuilderInternal { class SqlFragment; }
-
 namespace QSqlBuilder {
+
+namespace detail { class SqlFragment; }
 
 class CompiledQuery
 {
@@ -16,7 +16,7 @@ public:
     const QVariantList& bindings() const { return m_bindings; }
 
 private:
-    friend class QSqlBuilderInternal::SqlFragment;
+    friend class detail::SqlFragment;
     CompiledQuery(const QString& sql, const QVariantList& bindings)
         : m_sql(sql), m_bindings(bindings)
     { }

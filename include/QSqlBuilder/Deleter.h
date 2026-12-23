@@ -5,8 +5,10 @@
 
 #include "ExecutionResult.h"
 #include "Where.h"
-struct QueryContext;
-namespace QSqlBuilderInternal { struct DialectTraits; }
+
+namespace QSqlBuilder {
+
+namespace detail { struct QueryContext; struct DialectTraits; }
 
 /*!
  * \brief The Deleter class
@@ -59,9 +61,11 @@ public:
 
 private:
     friend class Query;
-    Deleter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
-    QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
+    Deleter(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table);
+    QSqlBuilder::CompilationResult build(const detail::DialectTraits& traits) const;
     struct DeleterPrivate;
-    std::shared_ptr<QueryContext> m_context;
+    std::shared_ptr<detail::QueryContext> m_context;
     std::unique_ptr<DeleterPrivate> impl;
 };
+
+}

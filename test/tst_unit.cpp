@@ -18,13 +18,15 @@
 #include <thread>
 #include <type_traits>
 
-#include "Column.h"
-#include "Query.h"
-#include "Selector.h"
-#include "Inserter.h"
-#include "TypedInserter.h"
-#include "Deleter.h"
-#include "Updater.h"
+#include <QSqlBuilder/Column.h>
+#include <QSqlBuilder/Query.h>
+#include <QSqlBuilder/Selector.h>
+#include <QSqlBuilder/Inserter.h>
+#include <QSqlBuilder/TypedInserter.h>
+#include <QSqlBuilder/Deleter.h>
+#include <QSqlBuilder/Updater.h>
+
+using namespace QSqlBuilder;
 
 /*
  * Unit tests for QSqlBuilder.
@@ -359,7 +361,7 @@ struct Orders
 };
 
 // The same for an assignment: the type set() returns, decided without instantiating
-// either body, is Updater for an accepted value and QSqlBuilderInternal::Rejected
+// either body, is Updater for an accepted value and QSqlBuilder::detail::Rejected
 // for a refused one.
 struct Assigns
 {
@@ -377,7 +379,7 @@ struct AssignsInPlace
 
 // The type a Type<T> tag stands for, in a decltype
 template <typename T>
-T typeOf(QSqlBuilderInternal::Type<T>);
+T typeOf(QSqlBuilder::detail::Type<T>);
 
 // A table for the typed writes, declared with the columns they use alone
 struct Members
@@ -797,7 +799,7 @@ void sqlbuilder_unit_test::test_compile_references()
 void sqlbuilder_unit_test::test_compile_typed_insert()
 {
     using namespace QSqlBuilder;
-    using QSqlBuilderInternal::Rejected;
+    using QSqlBuilder::detail::Rejected;
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 
     // The columns fix the type of the builder, and so of every later row: the arity and each
@@ -841,7 +843,7 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
 
     const Users u;
     const Roles r;
-    const auto nullRole = QSqlBuilderInternal::AssignmentBinding<Column<qlonglong>>::bind(SqlNull{});
+    const auto nullRole = QSqlBuilder::detail::AssignmentBinding<Column<qlonglong>>::bind(SqlNull{});
 
     // The README shape, compiled offline: fields in the order given, which is not alphabetical
     // here, rows in the order of the calls, the integers widened to the column's type and the
@@ -940,39 +942,39 @@ void sqlbuilder_unit_test::test_compile_declared_columns()
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 
     // The rule behind every comparison: an integer column takes the integers it can hold
-    static_assert(QSqlBuilderInternal::acceptsValue<qlonglong, int>);
-    static_assert(QSqlBuilderInternal::acceptsValue<qlonglong, uint>);
-    static_assert(QSqlBuilderInternal::acceptsValue<qlonglong, qlonglong>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, double>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, float>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, bool>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, char>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<int, qlonglong>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<uint, int>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, QString>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qlonglong, QVariant>);
+    static_assert(QSqlBuilder::detail::acceptsValue<qlonglong, int>);
+    static_assert(QSqlBuilder::detail::acceptsValue<qlonglong, uint>);
+    static_assert(QSqlBuilder::detail::acceptsValue<qlonglong, qlonglong>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qlonglong, double>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qlonglong, float>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qlonglong, bool>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qlonglong, char>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<int, qlonglong>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<uint, int>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qlonglong, QString>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qlonglong, QVariant>);
     // ...holds for the whole range of the value: nothing signed goes to an unsigned column
-    static_assert(QSqlBuilderInternal::acceptsValue<qulonglong, uint>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qulonglong, int>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<qulonglong, qlonglong>);
-    static_assert(QSqlBuilderInternal::acceptsValue<bool, bool>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<bool, int>);
-    static_assert(QSqlBuilderInternal::acceptsValue<double, double>);
-    static_assert(QSqlBuilderInternal::acceptsValue<double, int>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<double, qlonglong>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<double, bool>);
-    static_assert(QSqlBuilderInternal::acceptsValue<QString, const char*>);
-    static_assert(QSqlBuilderInternal::acceptsValue<QString, QString>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<QString, int>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<QString, std::nullptr_t>);
-    static_assert(QSqlBuilderInternal::acceptsValue<QDateTime, QDateTime>);
-    static_assert(!QSqlBuilderInternal::acceptsValue<QDateTime, QString>);
-    static_assert(QSqlBuilderInternal::comparableColumns<qlonglong, int>);
-    static_assert(QSqlBuilderInternal::comparableColumns<uint, qlonglong>);
-    static_assert(QSqlBuilderInternal::comparableColumns<QString, QString>);
-    static_assert(!QSqlBuilderInternal::comparableColumns<qlonglong, bool>);
-    static_assert(!QSqlBuilderInternal::comparableColumns<double, qlonglong>);
-    static_assert(!QSqlBuilderInternal::comparableColumns<QString, qlonglong>);
+    static_assert(QSqlBuilder::detail::acceptsValue<qulonglong, uint>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qulonglong, int>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<qulonglong, qlonglong>);
+    static_assert(QSqlBuilder::detail::acceptsValue<bool, bool>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<bool, int>);
+    static_assert(QSqlBuilder::detail::acceptsValue<double, double>);
+    static_assert(QSqlBuilder::detail::acceptsValue<double, int>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<double, qlonglong>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<double, bool>);
+    static_assert(QSqlBuilder::detail::acceptsValue<QString, const char*>);
+    static_assert(QSqlBuilder::detail::acceptsValue<QString, QString>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<QString, int>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<QString, std::nullptr_t>);
+    static_assert(QSqlBuilder::detail::acceptsValue<QDateTime, QDateTime>);
+    static_assert(!QSqlBuilder::detail::acceptsValue<QDateTime, QString>);
+    static_assert(QSqlBuilder::detail::comparableColumns<qlonglong, int>);
+    static_assert(QSqlBuilder::detail::comparableColumns<uint, qlonglong>);
+    static_assert(QSqlBuilder::detail::comparableColumns<QString, QString>);
+    static_assert(!QSqlBuilder::detail::comparableColumns<qlonglong, bool>);
+    static_assert(!QSqlBuilder::detail::comparableColumns<double, qlonglong>);
+    static_assert(!QSqlBuilder::detail::comparableColumns<QString, qlonglong>);
 
     // ...which makes the accepted comparisons clauses...
     static_assert(std::is_same_v<decltype(Users("u").id == 5), OP::Clause>);
@@ -1111,7 +1113,7 @@ void sqlbuilder_unit_test::test_compile_declared_columns()
 void sqlbuilder_unit_test::test_compile_everyday_predicates()
 {
     using namespace QSqlBuilder;
-    using QSqlBuilderInternal::Rejected;
+    using QSqlBuilder::detail::Rejected;
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 
     // The rule behind like(): a text column alone, and a string for the pattern. The type of
@@ -1546,8 +1548,8 @@ void sqlbuilder_unit_test::test_compile_aggregates()
 void sqlbuilder_unit_test::test_compile_typed_writes()
 {
     using namespace QSqlBuilder;
-    using QSqlBuilderInternal::Rejected;
-    using QSqlBuilderInternal::Type;
+    using QSqlBuilder::detail::Rejected;
+    using QSqlBuilder::detail::Type;
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 
     // The value rules of the comparisons, now on assignment: exact, widened, a literal
@@ -1579,7 +1581,7 @@ void sqlbuilder_unit_test::test_compile_typed_writes()
     // for every type a column may have, never an untyped invalid one
     const auto nullIsTyped = [](auto type) {
         using T = decltype(typeOf(type));
-        const QVariant null = QSqlBuilderInternal::AssignmentBinding<Column<T>>::bind(SqlNull{});
+        const QVariant null = QSqlBuilder::detail::AssignmentBinding<Column<T>>::bind(SqlNull{});
         return null.isValid() && null.isNull() && null.userType() == QVariant::fromValue(T{}).userType();
     };
     QVERIFY(nullIsTyped(Type<bool>{}));
@@ -1596,7 +1598,7 @@ void sqlbuilder_unit_test::test_compile_typed_writes()
 
     const Users u;
     const Users other("o");
-    const auto nullRole = QSqlBuilderInternal::AssignmentBinding<Column<qlonglong>>::bind(SqlNull{});
+    const auto nullRole = QSqlBuilder::detail::AssignmentBinding<Column<qlonglong>>::bind(SqlNull{});
 
     // SET in call order, which is not alphabetical here: name, active, role_id. The NULL
     // is the column's type and the integers are widened to it; SET binds before WHERE
@@ -3743,7 +3745,7 @@ void sqlbuilder_unit_test::test_typed_insert()
 void sqlbuilder_unit_test::test_dynamic_insert()
 {
     using namespace QSqlBuilder;
-    using QSqlBuilderInternal::Rejected;
+    using QSqlBuilder::detail::Rejected;
 
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, const char*, QStringList>, Inserter>);
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, QString, QList<QString>>, Inserter>);
@@ -3920,7 +3922,7 @@ void sqlbuilder_unit_test::test_select_all_ambiguous_qualifier()
 void sqlbuilder_unit_test::test_shorthand_crud()
 {
     using namespace QSqlBuilder;
-    using QSqlBuilderInternal::Rejected;
+    using QSqlBuilder::detail::Rejected;
     SKIP_WITHOUT_SQLITE();
     QVERIFY(exec(QStringLiteral(
         "CREATE TABLE \"sales.eu \"\"archive\"\"\" "

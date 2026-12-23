@@ -1,10 +1,10 @@
 #pragma once
 
-#include "CompiledQuery.h"
+#include <QSqlBuilder/CompiledQuery.h>
 #include "DialectTraits.h"
-#include "SqlReferences.h"
+#include <QSqlBuilder/SqlReferences.h>
 
-namespace QSqlBuilderInternal {
+namespace QSqlBuilder::detail {
 
 class SqlFragment
 {

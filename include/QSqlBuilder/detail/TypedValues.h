@@ -1,29 +1,18 @@
 #pragma once
 
-// The typed INSERT (issue #41). The declared columns of insert(table, columns...) fix the
-// types: every values() is checked against them here, at compile time, and bound by the
-// rules of the column's comparisons, sqlNull included. The statement itself stays in the
-// non-template Inserter: its SQL, dialects, limits and execution are not duplicated, and
-// neither state can be built before a row of values is in.
-
 #include <algorithm>
 #include <cstddef>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 
-#include "Column.h"
-#include "Inserter.h"
+#include "../Column.h"
 
-QT_FORWARD_DECLARE_CLASS(Query)
-struct QueryContext;
-namespace QSqlBuilder
-{
-template <typename... Types> class TypedInserter;
+namespace QSqlBuilder {
+
 template <typename... Types> class TypedRowInserter;
-}
 
-namespace QSqlBuilderInternal {
+namespace detail {
 
 // Whether a type is a Column<T>
 template <typename T, typename = void>
@@ -166,72 +155,5 @@ struct TypedValues
 };
 
 }
-
-namespace QSqlBuilder {
-
-// An INSERT with at least one row of values: more values(), then returning(), build() and
-// execute(). It wraps the non-template RowInserter, which keeps the rows, the
-// connection and the statement.
-template <typename... Types>
-class TypedRowInserter : public QSqlBuilderInternal::TypedValues<TypedRowInserter<Types...>, Types...>
-{
-public:
-    Q_DISABLE_COPY(TypedRowInserter)
-    TypedRowInserter(TypedRowInserter&&) noexcept = default;
-    TypedRowInserter& operator=(TypedRowInserter&&) noexcept = default;
-
-    // Checked at build like the fields
-    TypedRowInserter returning(std::initializer_list<ColumnRef> columns) &&
-    {
-        return TypedRowInserter(std::move(m_rows).returning(columns));
-    }
-
-    QSqlBuilder::CompilationResult build() const { return m_rows.build(); }
-    QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const { return m_rows.build(dialect); }
-    QSqlBuilder::InsertResult execute() && { return std::move(m_rows).execute(); }
-
-private:
-    friend class TypedInserter<Types...>;
-    friend struct QSqlBuilderInternal::TypedValues<TypedRowInserter<Types...>, Types...>;
-    explicit TypedRowInserter(RowInserter rows) : m_rows(std::move(rows)) {}
-    // Another row joins the statement's own list: nothing is rebuilt
-    TypedRowInserter acceptRow(QVariantList row) &&
-    {
-        m_rows = std::move(m_rows).values(row);
-        return std::move(*this);
-    }
-
-    RowInserter m_rows;
-};
-
-// An INSERT into the declared columns, before any values(): values() is all it takes, so
-// nothing can be built or executed until a row is in. It wraps the non-template Inserter.
-template <typename... Types>
-class TypedInserter : public QSqlBuilderInternal::TypedValues<TypedInserter<Types...>, Types...>
-{
-    static_assert(sizeof...(Types) > 0, "an INSERT names at least one column");
-
-public:
-    Q_DISABLE_COPY(TypedInserter)
-    // Offline: values(), then build(), PostgreSQL by default
-    TypedInserter(const TableRef& table, const Column<Types>&... columns)
-        : m_inserter(nullptr, table, QSqlBuilderInternal::references(columns...)) {}
-    TypedInserter(TypedInserter&&) noexcept = default;
-    TypedInserter& operator=(TypedInserter&&) noexcept = default;
-
-private:
-    // Qualified: an unqualified friend names a class of the enclosing namespace, here a
-    // QSqlBuilder::Query that would never be defined
-    friend class ::Query;
-    friend struct QSqlBuilderInternal::TypedValues<TypedInserter, Types...>;
-    TypedInserter(std::shared_ptr<QueryContext> context, TableRef table, QList<ColumnRef> fields)
-        : m_inserter(std::move(context), std::move(table), std::move(fields)) {}
-    TypedRowInserter<Types...> acceptRow(QVariantList row) &&
-    {
-        return TypedRowInserter<Types...>(std::move(m_inserter).values(row));
-    }
-
-    Inserter m_inserter;
-};
 
 }

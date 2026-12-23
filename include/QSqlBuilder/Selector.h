@@ -5,8 +5,10 @@
 
 #include "Where.h"
 #include "SelectResult.h"
-struct QueryContext;
-namespace QSqlBuilderInternal { struct DialectTraits; }
+
+namespace QSqlBuilder {
+
+namespace detail { struct QueryContext; struct DialectTraits; }
 
 //--------------------------- *** helpers go here *** ----------------------------------//
 
@@ -155,13 +157,15 @@ public:
 
 private:
     friend class Query;
-    Selector(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
-    Selector(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
-    QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
+    Selector(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table);
+    Selector(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
+    QSqlBuilder::CompilationResult build(const detail::DialectTraits& traits) const;
     QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,
-                                         const QSqlBuilderInternal::DialectTraits& traits) const;
+                                         const detail::DialectTraits& traits) const;
 
     struct SelectorPrivate;
-    std::shared_ptr<QueryContext> m_context;
+    std::shared_ptr<detail::QueryContext> m_context;
     std::unique_ptr<SelectorPrivate> impl;
 };
+
+}

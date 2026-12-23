@@ -7,8 +7,11 @@
 
 #include "ExecutionResult.h"
 #include "Where.h"
-struct QueryContext;
-namespace QSqlBuilderInternal { struct DialectTraits; }
+#include "detail/AssignmentBinding.h"
+
+namespace QSqlBuilder {
+
+namespace detail { struct QueryContext; struct DialectTraits; }
 
 /*!
  * \brief The Updater class
@@ -49,24 +52,24 @@ public:
      * and be distinct, or the build fails; they are rendered unqualified.
      */
     template <typename Column, typename Value,
-              std::enable_if_t<QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>(),
+              std::enable_if_t<detail::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>(),
                                int> = 0>
     Updater set(const Column& column, Value&& value) &&
     {
         assign(QSqlBuilder::ColumnRef(column),
-                QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::bind(std::forward<Value>(value)));
+                detail::AssignmentBinding<std::decay_t<Column>>::bind(std::forward<Value>(value)));
         return std::move(*this);
     }
 
     // A Column<T> with a value of another type. An overload of its own, so that the
     // plain ColumnRef never takes over and binds the value as an untyped QVariant.
     template <typename Column, typename Value,
-              std::enable_if_t<QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::typed
-                                   && !QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>(),
+              std::enable_if_t<detail::AssignmentBinding<std::decay_t<Column>>::typed
+                                   && !detail::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>(),
                                int> = 0>
-    QSqlBuilderInternal::Rejected set(const Column&, Value&&) &&
+    detail::Rejected set(const Column&, Value&&) &&
     {
-        static_assert(QSqlBuilderInternal::AlwaysFalse<Value>::value,
+        static_assert(detail::AlwaysFalse<Value>::value,
                       "a typed column takes values of its own type: an integer column the integers "
                       "it can hold, a bool column bool, a text column strings, and sqlNull for a NULL. "
                       "For an untyped QVariant pass the column as a plain ColumnRef: "
@@ -77,14 +80,14 @@ public:
     // Anything else: no column reference, or a plain ColumnRef with nothing it can bind.
     // sqlNull is one of those: a plain reference has no type to give it.
     template <typename Column, typename Value,
-              std::enable_if_t<!QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::typed
-                                   && !QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>()
+              std::enable_if_t<!detail::AssignmentBinding<std::decay_t<Column>>::typed
+                                   && !detail::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>()
                                    && !(std::is_convertible_v<const Column&, QString> &&
                                         std::is_convertible_v<Value&&, QVariant>),
                                int> = 0>
-    QSqlBuilderInternal::Rejected set(const Column&, Value&&) &&
+    detail::Rejected set(const Column&, Value&&) &&
     {
-        static_assert(QSqlBuilderInternal::AlwaysFalse<Value>::value,
+        static_assert(detail::AlwaysFalse<Value>::value,
                       "set() takes a column name or reference and a value it can bind: "
                       "a name or plain ColumnRef takes any QVariant, and sqlNull takes its type from "
                       "a Column<T> (Column.h). For a NULL through a plain ColumnRef bind a typed "
@@ -120,11 +123,13 @@ public:
 
 private:
     friend class Query;
-    Updater(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
+    Updater(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table);
     // Where set() ends up once the value is bound, away from the template
     void assign(QSqlBuilder::ColumnRef column, QVariant value);
-    QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
+    QSqlBuilder::CompilationResult build(const detail::DialectTraits& traits) const;
     struct UpdaterPrivate;
-    std::shared_ptr<QueryContext> m_context;
+    std::shared_ptr<detail::QueryContext> m_context;
     std::unique_ptr<UpdaterPrivate> impl;
 };
+
+}

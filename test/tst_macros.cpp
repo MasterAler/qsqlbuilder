@@ -12,8 +12,7 @@
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
 
-#include "Column.h"
-#include "Selector.h"
+#include <QSqlBuilder/QSqlBuilder.h>
 
 /*
  * A consumer with MIN(a, b) and MAX(a, b) macros active before the first include of the

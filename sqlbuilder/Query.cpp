@@ -1,10 +1,10 @@
-#include "Query.h"
+#include <QSqlBuilder/Query.h>
 
 #include "QueryContext.h"
-#include "Selector.h"
-#include "Inserter.h"
-#include "Deleter.h"
-#include "Updater.h"
+#include <QSqlBuilder/Selector.h>
+#include <QSqlBuilder/Inserter.h>
+#include <QSqlBuilder/Deleter.h>
+#include <QSqlBuilder/Updater.h>
 
 #include <QHash>
 #include <QLoggingCategory>
@@ -18,6 +18,9 @@
 #include <exception>
 #include <stdexcept>
 #include <utility>
+
+using namespace QSqlBuilder;
+using namespace QSqlBuilder::detail;
 
 // Why the driver must not be used from the calling thread, or a null QString.
 // Driver methods are virtual, so the thread is verified before anything is
@@ -124,17 +127,17 @@ void QueryContext::resolveDialect(std::optional<QSqlBuilder::Dialect> dialect)
 
     m_dialect = dialect ? *dialect : *detected;
     m_canProbeSQLite = !detected || detected == Dialect::SQLite;
-    QSqlBuilderInternal::DialectTraits::standalone(m_dialect);
+    QSqlBuilder::detail::DialectTraits::standalone(m_dialect);
 }
 
-QSqlBuilderInternal::DialectTraits QueryContext::dialectTraits() const
+QSqlBuilder::detail::DialectTraits QueryContext::dialectTraits() const
 {
-    return QSqlBuilderInternal::DialectTraits::standalone(m_dialect);
+    return QSqlBuilder::detail::DialectTraits::standalone(m_dialect);
 }
 
-QSqlBuilderInternal::DialectTraits QueryContext::versionedDialectTraits() const
+QSqlBuilder::detail::DialectTraits QueryContext::versionedDialectTraits() const
 {
-    using namespace QSqlBuilderInternal;
+    using namespace QSqlBuilder::detail;
     auto traits = dialectTraits();
     if (m_dialect == QSqlBuilder::Dialect::SQLite && !connectionError().isValid())
     {
@@ -282,11 +285,11 @@ QSqlQuery QueryContext::executeSql(const QString& sql, const QVariantList& bindi
     return sqlQuery;
 }
 
-QSqlBuilderInternal::PreparedResult QueryContext::executeCompiled(
+QSqlBuilder::detail::PreparedResult QueryContext::executeCompiled(
     const QSqlBuilder::CompilationResult& compilation, ResultColumns columns)
 {
     using namespace QSqlBuilder;
-    using namespace QSqlBuilderInternal;
+    using namespace QSqlBuilder::detail;
     using Status = PreparedResult::Status;
 
     if (const QSqlError refused = transactionFailure(); refused.isValid())

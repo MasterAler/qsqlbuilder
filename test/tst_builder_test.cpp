@@ -12,13 +12,15 @@
 #include <utility>
 #include <optional>
 
-#include "Query.h"
+#include <QSqlBuilder/Query.h>
 #include "QueryContext.h"
 #include "SqlFragment.h"
-#include "Selector.h"
-#include "Inserter.h"
-#include "Deleter.h"
-#include "Updater.h"
+#include <QSqlBuilder/Selector.h>
+#include <QSqlBuilder/Inserter.h>
+#include <QSqlBuilder/Deleter.h>
+#include <QSqlBuilder/Updater.h>
+
+using namespace QSqlBuilder;
 
 // The one column every inserted row returned
 QVariantList returned(const QSqlBuilder::InsertResult& inserted, const QString& column)
@@ -355,7 +357,7 @@ void builder_test::test_raw_sql()
 
 void builder_test::test_prepared_execution()
 {
-    using namespace QSqlBuilderInternal;
+    using namespace QSqlBuilder::detail;
 
     auto context = QueryContext::borrowed(m_db);
     const auto setup = context->executeSql(QStringLiteral(

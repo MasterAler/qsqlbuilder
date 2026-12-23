@@ -9,13 +9,12 @@
 #include "InsertResult.h"
 #include "SqlReferences.h"
 
+namespace QSqlBuilder {
+
+namespace detail { struct QueryContext; struct DialectTraits; }
+
 class RowInserter;
-struct QueryContext;
-namespace QSqlBuilderInternal { struct DialectTraits; }
-namespace QSqlBuilder
-{
 template <typename... Types> class TypedInserter;
-}
 
 /*!
  * \brief The Inserter class
@@ -55,11 +54,11 @@ public:
 private:
     friend class Query;
     template <typename... Types> friend class QSqlBuilder::TypedInserter;
-    Inserter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, const QStringList& fields);
-    Inserter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields);
+    Inserter(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table, const QStringList& fields);
+    Inserter(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields);
 
     struct InserterPrivate;
-    std::shared_ptr<QueryContext> m_context;
+    std::shared_ptr<detail::QueryContext> m_context;
     std::unique_ptr<InserterPrivate> impl;
 
     friend class RowInserter;
@@ -113,8 +112,10 @@ private:
     friend class Inserter;
     RowInserter(Inserter&& inserter) noexcept;
     RowInserter returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;
-    QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits) const;
+    QSqlBuilder::CompilationResult compile(const detail::DialectTraits& traits) const;
 
-    std::shared_ptr<QueryContext> m_context;
+    std::shared_ptr<detail::QueryContext> m_context;
     std::unique_ptr<Inserter::InserterPrivate> impl;
 };
+
+}

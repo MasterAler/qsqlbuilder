@@ -26,14 +26,16 @@
 #include <utility>
 #include <variant>
 
-#include "Column.h"
-#include "CompiledQuery.h"
-#include "Deleter.h"
-#include "Inserter.h"
-#include "Query.h"
-#include "Selector.h"
-#include "Updater.h"
-#include "Where.h"
+#include <QSqlBuilder/Column.h>
+#include <QSqlBuilder/CompiledQuery.h>
+#include <QSqlBuilder/Deleter.h>
+#include <QSqlBuilder/Inserter.h>
+#include <QSqlBuilder/Query.h>
+#include <QSqlBuilder/Selector.h>
+#include <QSqlBuilder/Updater.h>
+#include <QSqlBuilder/Where.h>
+
+using namespace QSqlBuilder;
 
 /*
  * Regression suite (issue #15): data-driven checks that the compiled
