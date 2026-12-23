@@ -173,10 +173,10 @@ builder throws `std::logic_error`.
   non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
   `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
   predicate and its bindings.
-- The string terms of ORDER BY and GROUP BY and a string HAVING accept trusted
-  SQL. Use `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
-  SQL to these entry points and to `RawSql`. For a statement of your own with
-  values, use `executeSql(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
+- `orderBy()`, `groupBy()` and `having()` take no SQL in a string: a string names
+  a column, an expression is `RawSql` and a predicate of your own is
+  `OP::Clause::trustedSql()`. Supply parameter-free SQL to those two. For a
+  statement of your own with values, use `executeSql(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
   for placeholders or syntax the driver interprets as bind markers, a caller-managed `QSqlQuery`.
 - Use `Clause::build()` to inspect a predicate and its bindings.
 - Nothing is looked up for a builder: the caller names every table and column,
@@ -250,19 +250,20 @@ Use `qualified({...})` to supply multiple components. The renderer puts double
 quotes around each component, doubles embedded quotes and rejects missing,
 blank or NUL-containing components at build time. An aliased table qualifies
 its columns with the alias. A single-source SELECT also qualifies bare
-projection columns with the table or its alias, and `select()` without fields
-qualifies every column it discovers with the table, joined or not. References
+projection columns, and the names given to `orderBy()` and `groupBy()`, with
+the table or its alias. References
 and predicates own their inputs and can be reused after the original table
 objects are destroyed.
 
-Legacy SELECT table, JOIN table and projection strings accept simple names
-separated by dots. Each component starts with a letter or underscore, followed
-by letters, numbers or underscores. `select({"*"})` still expands via SQL.
-These names are now quoted and preserve case, so use the stored spelling on
-databases that fold unquoted names. Legacy `OP` column strings also split on
-dots and quote each component, including embedded quotes. The `OP` helpers
-also accept structured columns, for example `OP::IS_NULL(ColumnRef("a.b"))`
-for a column whose name contains a literal dot.
+A string that names a table or a column is one identifier, in the shorthand
+(`select("users", {"id", "name"})`, `insert(table, fields)`, `orderBy("name")`,
+`groupBy("name")`) as in `ColumnRef(name)`: `users.id` is a column called that,
+and a qualification is `users["id"]` or `ColumnRef::qualified({"users", "id"})`.
+Every column is `selectAll(table)` or `RawSql("*")`. The names are quoted and
+preserve case, so use the stored spelling on databases that fold unquoted
+names. The `OP` helpers take a structured column, or a plain name or a dotted
+path of identifiers, `OP::EQ("u.id", 42)` being `"u"."id" = ?`; a column whose
+name contains a literal dot goes in as `OP::IS_NULL(ColumnRef("a.b"))`.
 
 Use `RawSql` for expressions such as `COUNT(*)` (see [Extras](#extras)), or the
 [aggregates](#aggregates) for the common functions. For an alias on
@@ -813,8 +814,8 @@ projection with names unique among the tables, like
 
 ### Grouping, ordering and DISTINCT
 
-`orderBy()` and `groupBy()` take a trusted string, as before, or a column reference, a
-declared column included; the reference is quoted and qualified like a projection:
+`orderBy()` and `groupBy()` take a column reference, a declared column included,
+quoted and qualified like a projection:
 
 ```cpp
 const Users u("u");
@@ -829,13 +830,30 @@ auto roles = Query(db).select(u, {u.roleId}).distinct().orderBy(u.roleId, Order:
 // SELECT DISTINCT "u"."role_id" FROM "users" AS "u" ORDER BY "u"."role_id" ASC;
 ```
 
-Repeated `orderBy()` and `groupBy()` calls accumulate: each appends its terms in call
-order, strings and references mixing, and each sort keeps its own direction. (Before #46
-the last call replaced the earlier ones.) A blank string term is refused at build time,
-and a bare reference is qualified with the table or its alias when nothing is joined, as
-a projection is. Neither adds a binding, and `where()` and `having()` keep replacing
-their predicate. `distinct()` is `SELECT DISTINCT`, and a second call changes nothing.
-On SQL Server a page still needs an `orderBy()` term first.
+A term of `orderBy()` or `groupBy()` is a column reference, a declared column
+included, a name or a trusted expression. A name is one identifier:
+`orderBy("name", Order::ASC)` quotes it and, when nothing is joined, qualifies it
+with the table, as a projection is; an expression goes in as `RawSql`. A blank
+term is refused at build time. Repeated `orderBy()` and `groupBy()` calls
+accumulate: each appends its terms in call order, and each sort keeps its own
+direction. Neither adds a binding, and `where()` and `having()` keep replacing
+their predicate. `distinct()` is `SELECT DISTINCT`, and a second call changes
+nothing. On SQL Server a page still needs an `orderBy()` term first.
+
+Sorting by SQL that used to go in as a string:
+
+```cpp
+// Once upon a time: .orderBy("LOWER(name)", Order::ASC).groupBy("DATE(created_at)")
+//                   .having("COUNT(*) > 1")
+Query(db).select("events", {"day", "kind"})
+    .groupBy(RawSql("DATE(created_at)"))     // an expression: trusted SQL, no bind marker
+    .orderBy(RawSql("LOWER(day)"), Order::ASC)
+    .having(COUNT() > 1);                    // a structured clause; one of your own is
+                                             // OP::Clause::trustedSql("COUNT(*) > 1")
+
+Query(db).select("users", {"id", "name"}).orderBy("name", Order::ASC);
+// SELECT "users"."id", "users"."name" FROM "users" ORDER BY "users"."name" ASC;
+```
 
 ### Aggregates
 
@@ -888,7 +906,7 @@ Query users(db);
 auto row = users.insert("users", {"name"}).values({"Alice"}).returning({"id"}).execute();
 // INSERT INTO [users] ([name]) OUTPUT INSERTED.[id] VALUES (?);
 auto page = users.select("users", {"id", "name"}).orderBy("id", Order::ASC).offset(20).limit(10).execute().rows;
-// SELECT [users].[id], [users].[name] FROM [users] ORDER BY id ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
+// SELECT [users].[id], [users].[name] FROM [users] ORDER BY [users].[id] ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
 ```
 
 Verified on SQL Server 2022 with Microsoft ODBC Driver 18 ([matrix](#tests)):

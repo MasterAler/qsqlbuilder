@@ -100,6 +100,7 @@ private slots:
     void test_right_join();
     void test_structured_having();
     void test_group_order_distinct();
+    void test_string_terms_are_identifiers();
     void test_aggregates();
     void test_declared_columns();
     void test_everyday_predicates();
@@ -495,6 +496,28 @@ struct TableColumnNamesOf
 {
     template <typename Owner>
     auto operator()(const Owner& owner, const QString& table) const -> decltype(owner.tableColumnNames(table));
+};
+
+// ...and on a builder used as an rvalue, as the fluent calls are
+struct RvalueSorts
+{
+    template <typename Owner, typename... Args>
+    auto operator()(Owner&& owner, Args&&... args) const
+        -> decltype(std::forward<Owner>(owner).orderBy(std::forward<Args>(args)...));
+};
+
+struct RvalueGroups
+{
+    template <typename Owner, typename... Args>
+    auto operator()(Owner&& owner, Args&&... args) const
+        -> decltype(std::forward<Owner>(owner).groupBy(std::forward<Args>(args)...));
+};
+
+struct RvalueHavings
+{
+    template <typename Owner, typename... Args>
+    auto operator()(Owner&& owner, Args&&... args) const
+        -> decltype(std::forward<Owner>(owner).having(std::forward<Args>(args)...));
 };
 
 // Whether a type can be iterated or indexed like a container
@@ -1141,18 +1164,20 @@ void sqlbuilder_unit_test::test_compile_order_group_distinct()
     compareStatement(Selector(u, {u.roleId}).distinct().build(Dialect::SqlServer),
                      QStringLiteral("SELECT DISTINCT [u].[role_id] FROM [users] AS [u];"), {});
 
-    // Mixed terms: a trusted string, a dynamic reference and a declared one, each sort keeping
-    // its own direction; a reference without an alias is qualified by the table name
+    // Mixed terms: a name, a trusted expression, a dynamic reference and a declared one, each
+    // sort keeping its own direction; a reference without an alias is qualified by the table
+    // name. A string is one identifier, so the dot of "u.role_id" belongs to that column's own
+    // name; the alias of a projection is an expression, and goes in as RawSql
     compareStatement(Selector(u, {u.id})
                          .groupBy(QStringLiteral("u.role_id"))
                          .groupBy(u.active)
                          .groupBy(u.table["id"])
-                         .orderBy(QStringLiteral("total"), Order::DESC)
+                         .orderBy(RawSql(QStringLiteral("total")), Order::DESC)
                          .orderBy(u.id, Order::ASC)
                          .orderBy(u.table["name"], Order::DESC)
                          .build(),
                      QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" "
-                                    "GROUP BY u.role_id, \"u\".\"active\", \"u\".\"id\" "
+                                    "GROUP BY \"u\".\"u.role_id\", \"u\".\"active\", \"u\".\"id\" "
                                     "ORDER BY total DESC, \"u\".\"id\" ASC, \"u\".\"name\" DESC;"),
                      {});
     compareStatement(Selector(plain, {plain.id}).groupBy(plain.roleId).orderBy(plain.name, Order::ASC).build(),
@@ -1238,11 +1263,17 @@ void sqlbuilder_unit_test::test_compile_order_group_distinct()
     for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
     {
         QVERIFY2(refusal(Selector(u, {u.id}).orderBy(u.id, Order::ASC).orderBy("   ", Order::DESC).build(dialect),
-                         QStringLiteral("sort expression")),
-                 "a blank sort term after a good one compiled");
+                         QStringLiteral("identifier")),
+                 "a blank sort name after a good one compiled");
+        QVERIFY2(refusal(Selector(u, {u.id}).orderBy(u.id, Order::ASC).orderBy(RawSql(" "), Order::DESC).build(dialect),
+                         QStringLiteral("RawSql")),
+                 "a blank sort expression after a good one compiled");
         QVERIFY2(refusal(Selector(u, {u.id}).groupBy(u.roleId).groupBy(QString()).build(dialect),
-                         QStringLiteral("groupBy() requires")),
-                 "a blank group term after a good one compiled");
+                         QStringLiteral("identifier")),
+                 "a blank group name after a good one compiled");
+        QVERIFY2(refusal(Selector(u, {u.id}).groupBy(u.roleId).groupBy(RawSql(" ")).build(dialect),
+                         QStringLiteral("RawSql")),
+                 "a blank group expression after a good one compiled");
         QVERIFY2(refusal(Selector(u, {u.id}).groupBy(ColumnRef("")).build(dialect), QStringLiteral("identifier")),
                  "a blank group reference compiled");
         QVERIFY2(refusal(Selector(u, {u.id}).orderBy(ColumnRef(" "), Order::ASC).build(dialect),
@@ -1330,7 +1361,7 @@ void sqlbuilder_unit_test::test_compile_aggregates()
                          .orderBy(QStringLiteral("x"), Order::ASC)
                          .build(),
                      QStringLiteral("SELECT \"u\".\"role_id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"role_id\" "
-                                    "ORDER BY AVG(\"u\".\"id\") DESC, \"u\".\"role_id\" ASC, x ASC;"),
+                                    "ORDER BY AVG(\"u\".\"id\") DESC, \"u\".\"role_id\" ASC, \"u\".\"x\" ASC;"),
                      {});
     compareStatement(Selector(u, {u.id, manager.name})
                          .join(manager, u.roleId == manager.id)
@@ -1594,7 +1625,8 @@ void sqlbuilder_unit_test::test_compile_joins()
     query = std::move(query).join(roles, (users["role_id"] == roles["id"]) && (roles["name"] == roleName))
         .join(teams, (roles["team_id"] == teams["id"]) && OP::GE(teams["size"], teamSize), Join::LEFT)
         .crossJoin(dates)
-        .groupBy(QStringLiteral("u.id, r.id"))
+        .groupBy(users["id"])
+        .groupBy(roles["id"])
         .having(roles["id"] == -1)
         .having(OP::GT(roles["id"], 4))
         .limit(10);
@@ -1603,7 +1635,8 @@ void sqlbuilder_unit_test::test_compile_joins()
         "SELECT \"u\".\"id\" AS \"user_id\", \"r\".\"id\" AS \"role_id\" FROM \"app\".\"users\" AS \"u\" "
         "INNER JOIN \"roles\" AS \"r\" ON (\"u\".\"role_id\" = \"r\".\"id\") AND (\"r\".\"name\" = ?) "
         "LEFT JOIN \"teams\" AS \"t\" ON (\"r\".\"team_id\" = \"t\".\"id\") AND (\"t\".\"size\" >= ?) "
-        "CROSS JOIN \"dates\" AS \"d\" WHERE \"u\".\"active\" = ? GROUP BY u.id, r.id HAVING \"r\".\"id\" > ? LIMIT ?;"),
+        "CROSS JOIN \"dates\" AS \"d\" WHERE \"u\".\"active\" = ? GROUP BY \"u\".\"id\", \"r\".\"id\" "
+        "HAVING \"r\".\"id\" > ? LIMIT ?;"),
         {roleName, teamSize, true, 4, 10});
 }
 
@@ -2519,7 +2552,7 @@ void sqlbuilder_unit_test::test_omitted_projection_with_join()
         "SELECT \"other_table\".* FROM \"other_table\" "
         "INNER JOIN \"some_object\" ON `other_table`.`some_fkey` = `some_object`.`_id` "
         "INNER JOIN \"third_table\" ON `other_table`.`date_fkey` = `third_table`.`_id` "
-        "WHERE `other_table`.`_id` IN (?, ?, ?) ORDER BY some_text ASC;"), {1, 2, 3});
+        "WHERE `other_table`.`_id` IN (?, ?, ?) ORDER BY \"some_text\" ASC;"), {1, 2, 3});
     const auto rows = std::move(select).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 3);
@@ -2665,13 +2698,56 @@ void sqlbuilder_unit_test::test_structured_having()
     const auto entries = TableRef(SECOND_TABLE).as("e");
     Query query(fixtureDatabase());
     const auto rows = query.select(entries, {entries["some_fkey"], RawSql("COUNT(*)").as("total")})
-        .groupBy(QStringLiteral("e.some_fkey"))
+        .groupBy(entries["some_fkey"])
         .having(OP::GE(entries["some_fkey"], 2))
         .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 1);
     QCOMPARE(rows.first().value("some_fkey").toInt(), 2);
     QCOMPARE(rows.first().value("total").toInt(), 1);
+}
+
+void sqlbuilder_unit_test::test_string_terms_are_identifiers()
+{
+    // Step 4 of #27: a string given to orderBy() or groupBy() is the name of a column, one
+    // identifier quoted whole; an expression goes in as RawSql, and having() takes a clause alone
+    using namespace QSqlBuilder;
+    using SortOrder = Order::OrderType;
+    static_assert(std::is_invocable_v<RvalueSorts, Selector, QString, SortOrder>);
+    static_assert(std::is_invocable_v<RvalueSorts, Selector, ColumnRef, SortOrder>);
+    static_assert(std::is_invocable_v<RvalueSorts, Selector, RawSql, SortOrder>);
+    static_assert(std::is_invocable_v<RvalueGroups, Selector, QString>);
+    static_assert(std::is_invocable_v<RvalueGroups, Selector, ColumnRef>);
+    static_assert(std::is_invocable_v<RvalueGroups, Selector, RawSql>);
+    static_assert(!std::is_invocable_v<RvalueGroups, Selector, Aggregate>);
+    static_assert(std::is_invocable_v<RvalueHavings, Selector, OP::Clause>);
+    static_assert(!std::is_invocable_v<RvalueHavings, Selector, QString>);
+
+    // Whatever a name reads like, a function call, a sort of its own, an aggregate, a name with
+    // a space or a dot in it or a piece of SQL to drop a table, it is the column's own name,
+    // quoted whole and qualified like a reference
+    const auto users = TableRef(QStringLiteral("users")).as("u");
+    compareStatement(Selector(users, {users["id"]})
+                         .orderBy(QStringLiteral("LOWER(name)"), Order::ASC)
+                         .orderBy(QStringLiteral("name; DROP TABLE users; --"), Order::DESC)
+                         .orderBy(QStringLiteral("some name"), Order::ASC)
+                         .groupBy(QStringLiteral("na.me"))
+                         .build(),
+                      QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" GROUP BY \"u\".\"na.me\" "
+                                     "ORDER BY \"u\".\"LOWER(name)\" ASC, \"u\".\"name; DROP TABLE users; --\" DESC, "
+                                     "\"u\".\"some name\" ASC;"),
+                      {});
+    compareStatement(Selector(users, {users["id"]})
+                         .groupBy(QStringLiteral("x]y"))
+                         .orderBy(QStringLiteral("COUNT(*)"), Order::ASC)
+                         .orderBy(RawSql(QStringLiteral("1 + 1")), Order::DESC)
+                         .build(Dialect::SqlServer),
+                      QStringLiteral("SELECT [u].[id] FROM [users] AS [u] GROUP BY [u].[x]]y] "
+                                     "ORDER BY [u].[COUNT(*)] ASC, 1 + 1 DESC;"),
+                      {});
+    // A quote in the name, on the dialect that doubles it
+    compareStatement(Selector(users, {users["id"]}).orderBy(QStringLiteral("na\"me"), Order::ASC).build(),
+                      QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" ORDER BY \"u\".\"na\"\"me\" ASC;"), {});
 }
 
 void sqlbuilder_unit_test::test_group_order_distinct()
@@ -2738,7 +2814,7 @@ void sqlbuilder_unit_test::test_group_order_distinct()
                   {QStringLiteral("1|Ann"), QStringLiteral("1|Dan"), QStringLiteral("1|Eve"),
                    QStringLiteral("2|Bob"), QStringLiteral("2|Cy"), QStringLiteral("2|Fay"), QStringLiteral("3|Gil")}),
              qPrintable(problem));
-    // ...a trusted string term mixing in, and a page out of the sorted rows
+    // ...a term by its name mixing in, and a page out of the sorted rows
     QVERIFY2(rows(query.select(s, {s.roleId, s.name})
                       .orderBy(s.roleId, Order::ASC)
                       .orderBy(QStringLiteral("name"), Order::DESC)
@@ -3938,8 +4014,8 @@ void sqlbuilder_unit_test::test_connection_closed_under_query()
 
         using Status = QSqlBuilder::ExecutionResult::Status;
 
-        // The implicit projection is read from the connection: without a usable one that
-        // is a connection error, not a failed compilation
+        // Nothing is compiled from the connection, and still a statement that cannot reach
+        // it is a connection error, not a failed compilation
         const auto unselected = query.selectAll(TARGET_TABLE).execute();
         QCOMPARE(unselected.status, Status::ConnectionError);
         QVERIFY(unselected.rows.isEmpty());

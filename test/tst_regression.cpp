@@ -1090,6 +1090,8 @@ private slots:
     void orderGroupCompilation();
     void order_group_distinct_roundtrip_data();
     void order_group_distinct_roundtrip();
+    void string_names_roundtrip_data();
+    void string_names_roundtrip();
 
     // The aggregates (issue #47): the exact SQL and binding order per dialect without a
     // database, the refusals outside having(), then the round-trip on every configured engine
@@ -2711,14 +2713,14 @@ void RegressionTest::orderGroupCompilation()
     const RegValues other(QStringLiteral("reg"), QStringLiteral("o"));
     QString why;
 
-    // Each call appending its term, by declared and dynamic references and by a trusted string,
+    // Each call appending its term, by declared and dynamic references and by a trusted expression,
     // with a WHERE and a HAVING whose bindings the terms leave in place
     auto select = Selector(aliased, {aliased.flag, RawSql("COUNT(*)").as("total")})
                       .where(aliased.label.like("O'B%") && aliased.amount.between(7, 7000000000))
                       .groupBy(aliased.flag)
                       .groupBy(aliased.table["k"])
                       .having(OP::GT(aliased.table["amount"], 1))
-                      .orderBy(QStringLiteral("total"), Order::DESC)
+                      .orderBy(RawSql(QStringLiteral("total")), Order::DESC)
                       .orderBy(aliased.flag, Order::ASC);
     const QVariantList bindings{QStringLiteral("O'B%"), QVariant::fromValue(qlonglong{7}),
                                 QVariant::fromValue(qlonglong{7000000000}), 1};
@@ -2772,7 +2774,7 @@ void RegressionTest::orderGroupCompilation()
                                   .offset(3)
                                   .limit(4)
                                   .build(Dialect::SqlServer),
-                              QStringLiteral("SELECT [reg].[k] FROM [reg] ORDER BY [reg].[amount] ASC, k DESC "
+                              QStringLiteral("SELECT [reg].[k] FROM [reg] ORDER BY [reg].[amount] ASC, [reg].[k] DESC "
                                              "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;"),
                               QVariantList{3, 4}, &why), qPrintable(why));
 
@@ -2784,13 +2786,116 @@ void RegressionTest::orderGroupCompilation()
     for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
     {
         QVERIFY2(refusal(Selector(t, {t.k}).orderBy(t.k, Order::ASC).orderBy("", Order::DESC).build(dialect),
-                         QStringLiteral("sort expression")),
-                 "a blank sort term after a good one compiled");
+                         QStringLiteral("identifier")),
+                 "a blank sort name after a good one compiled");
+        QVERIFY2(refusal(Selector(t, {t.k}).orderBy(t.k, Order::ASC).orderBy(RawSql(" "), Order::DESC).build(dialect),
+                         QStringLiteral("RawSql")),
+                 "a blank sort expression after a good one compiled");
         QVERIFY2(refusal(Selector(t, {t.k}).groupBy(t.flag).groupBy(" ").build(dialect),
-                         QStringLiteral("groupBy() requires")),
-                 "a blank group term after a good one compiled");
+                         QStringLiteral("identifier")),
+                 "a blank group name after a good one compiled");
+        QVERIFY2(refusal(Selector(t, {t.k}).groupBy(t.flag).groupBy(RawSql(" ")).build(dialect),
+                         QStringLiteral("RawSql")),
+                 "a blank group expression after a good one compiled");
     }
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void RegressionTest::string_names_roundtrip_data()
+{
+    addEngineRows();
+}
+
+// Step 4 of #27: a string given to orderBy() or groupBy() is the name of a column, whatever it
+// reads like, and every engine takes it for that name: sorted by the column, the rows come in
+// another order than the SQL the name spells would give them
+void RegressionTest::string_names_roundtrip()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    QSqlDatabase db = fixture.connection();
+    Query query(db);
+    const bool sqlServer = engine == QStringLiteral("sqlserver");
+    // Temporary on every engine, #temporary on SQL Server
+    const QString table = sqlServer ? QStringLiteral("#qsqlb_odd_names") : QStringLiteral("qsqlb_odd_names");
+    const auto quoted = [&](QString part) {
+        if (sqlServer)
+            return QLatin1Char('[') + part.replace(QLatin1Char(']'), QStringLiteral("]]")) + QLatin1Char(']');
+        return QLatin1Char('"') + part.replace(QLatin1Char('"'), QStringLiteral("\"\"")) + QLatin1Char('"');
+    };
+    // Columns named as SQL reads them: a function call, a sort of its own, an aggregate, a quote
+    const QStringList odd{QStringLiteral("LOWER(n)"), QStringLiteral("n DESC"), QStringLiteral("COUNT(*)"),
+                          QStringLiteral("na\"me")};
+    const QString textType = sqlServer ? QStringLiteral("nvarchar(64)") : QStringLiteral("TEXT");
+    QStringList definition{QStringLiteral("n INTEGER NOT NULL")};
+    for (const QString& name : odd)
+        definition.append(quoted(name) + QLatin1Char(' ') + textType + QStringLiteral(" NOT NULL"));
+    const QString ddl = (sqlServer ? QStringLiteral("CREATE TABLE ") : QStringLiteral("CREATE TEMP TABLE "))
+        + quoted(table) + QStringLiteral(" (") + definition.join(QStringLiteral(", ")) + QStringLiteral(")");
+    QVERIFY2(query.executeSql(ddl).isActive(), qPrintable(query.lastError().text()));
+
+    // The rows go in through the library, which quotes the same names on their way in
+    const QStringList names = QStringList{QStringLiteral("n")} + odd;
+    const auto written = query.insert(table, names)
+                             .values({1, QStringLiteral("w"), QStringLiteral("a"), QStringLiteral("k"), QStringLiteral("p")})
+                             .values({2, QStringLiteral("b"), QStringLiteral("z"), QStringLiteral("b"), QStringLiteral("q")})
+                             .values({3, QStringLiteral("k"), QStringLiteral("m"), QStringLiteral("k"), QStringLiteral("r")})
+                             .execute();
+    QVERIFY2(written.succeeded(), qPrintable(written.error.text()));
+
+    QString problem;
+    // The ids in the order they come back; a failed query or another order is reported with
+    // what the engine said
+    const auto ids = [&](Selector selector, const QString& expected) {
+        const QList<QVariantMap> stored = std::move(selector).execute().rows;
+        QStringList got;
+        for (const QVariantMap& fields : stored)
+            got.append(fields.value(QStringLiteral("n")).toString());
+        const QString shown = got.join(QLatin1Char(','));
+        if (query.hasError() || shown != expected)
+            problem = QStringLiteral("[%1] got %2, expected %3: %4").arg(engine, shown, expected, query.lastError().text());
+        return !query.hasError() && shown == expected;
+    };
+    // LOWER(n) over the integers is 1, 2, 3 on every engine, where the column reads w, b, k;
+    // n DESC as SQL is 3, 2, 1, where the column reads a, z, m
+    QVERIFY2(ids(query.select(table, {QStringLiteral("n")}).orderBy(QStringLiteral("LOWER(n)"), Order::ASC),
+                 QStringLiteral("2,3,1")),
+             qPrintable(problem));
+    QVERIFY2(ids(query.select(table, {QStringLiteral("n")}).orderBy(QStringLiteral("n DESC"), Order::ASC),
+                 QStringLiteral("1,3,2")),
+             qPrintable(problem));
+    // A name with a quote in it decides the ties of the first term, each way round
+    QVERIFY2(ids(query.select(table, {QStringLiteral("n")})
+                     .orderBy(QStringLiteral("COUNT(*)"), Order::ASC)
+                     .orderBy(QStringLiteral("na\"me"), Order::DESC),
+                 QStringLiteral("2,3,1")),
+             qPrintable(problem));
+    QVERIFY2(ids(query.select(table, {QStringLiteral("n")})
+                     .orderBy(QStringLiteral("COUNT(*)"), Order::ASC)
+                     .orderBy(QStringLiteral("na\"me"), Order::ASC),
+                 QStringLiteral("2,1,3")),
+             qPrintable(problem));
+
+    // Grouped by the column called COUNT(*): two groups, of one row and of two. Grouped by the
+    // count itself, the names would not come out that way
+    const TableRef oddTable(table);
+    const auto grouped = query.select(oddTable, {oddTable["COUNT(*)"].as(QStringLiteral("kind")),
+                                                  RawSql(QStringLiteral("COUNT(*)")).as(QStringLiteral("per_group"))})
+                             .groupBy(QStringLiteral("COUNT(*)"))
+                             .orderBy(QStringLiteral("COUNT(*)"), Order::ASC)
+                             .execute().rows;
+    QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+    QStringList counted;
+    for (const QVariantMap& fields : grouped)
+        counted.append(fields.value(QStringLiteral("kind")).toString() + QLatin1Char('=')
+                       + QString::number(fields.value(QStringLiteral("per_group")).toInt()));
+    QCOMPARE(counted.join(QLatin1Char(';')), QStringLiteral("b=1;k=2"));
 }
 
 void RegressionTest::order_group_distinct_roundtrip_data()
@@ -2854,7 +2959,7 @@ void RegressionTest::order_group_distinct_roundtrip()
     };
 
     // Sorting with tied primary keys: the label alone leaves its duplicates in any order; the
-    // second term decides it, a reference or a trusted string alike, and a page comes out of it
+    // second term decides it, a reference or a name alike, and a page comes out of it
     QVERIFY2(rows(query.select(t, {t.k, t.label, t.amount}).where(t.label.isNotNull())
                       .orderBy(t.label, Order::ASC)
                       .orderBy(t.amount, Order::DESC),
@@ -2928,7 +3033,7 @@ void RegressionTest::aggregateCompilation()
     QString why;
 
     // The example of the issue on the fixture table: COUNT(*) and the functions over declared
-    // columns, a composed having(), an aggregate as an ORDER BY term beside a trusted string; the
+    // columns, a composed having(), an aggregate as an ORDER BY term beside a trusted expression; the
     // bindings of WHERE, then of having(), and none from an aggregate
     auto select = Selector(aliased, {aliased.flag, COUNT().as("rows"), COUNT(aliased.amount).as("paid"),
                                      COUNT_DISTINCT(aliased.amount).as("levels"), SUM(aliased.amount).as("total"),
@@ -2938,7 +3043,7 @@ void RegressionTest::aggregateCompilation()
                       .groupBy(aliased.flag)
                       .having(COUNT() >= 2 && AVG(aliased.amount) > 150 || !(MIN(aliased.amount) == 7))
                       .orderBy(AVG(aliased.amount), Order::DESC)
-                      .orderBy(QStringLiteral("total"), Order::ASC);
+                      .orderBy(RawSql(QStringLiteral("total")), Order::ASC);
     const QVariantList bindings{QStringLiteral("O'B%"), QVariant::fromValue(qlonglong{1}),
                                 QVariant::fromValue(qlonglong{1000}), 2, 150, 7};
     const QString postgres = QStringLiteral(
@@ -3456,11 +3561,11 @@ void RegressionTest::sqlserver_syntax()
 
     // OFFSET/FETCH after ORDER BY; a limit alone pages from OFFSET 0
     QVERIFY2(matchesStatement(Selector("reg", {"id"}).orderBy("id", Order::ASC).offset(7).build(Dialect::SqlServer),
-                              QStringLiteral("SELECT [reg].[id] FROM [reg] ORDER BY id ASC OFFSET ? ROWS;"),
+                              QStringLiteral("SELECT [reg].[id] FROM [reg] ORDER BY [reg].[id] ASC OFFSET ? ROWS;"),
                               QVariantList{7}, &why),
              qPrintable(why));
     QVERIFY2(matchesStatement(Selector("reg", {"id"}).orderBy("id", Order::ASC).limit(9).build(Dialect::SqlServer),
-                              QStringLiteral("SELECT [reg].[id] FROM [reg] ORDER BY id ASC "
+                              QStringLiteral("SELECT [reg].[id] FROM [reg] ORDER BY [reg].[id] ASC "
                                              "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;"),
                               QVariantList{0, 9}, &why),
              qPrintable(why));
@@ -3470,12 +3575,12 @@ void RegressionTest::sqlserver_syntax()
                                   .limit(4)
                                   .offset(3)
                                   .build(Dialect::SqlServer),
-                              QStringLiteral("SELECT [reg].[id] FROM [reg] WHERE [k] IN (?, ?) ORDER BY id DESC "
+                              QStringLiteral("SELECT [reg].[id] FROM [reg] WHERE [k] IN (?, ?) ORDER BY [reg].[id] DESC "
                                              "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;"),
                               QVariantList{QStringLiteral("m1"), QStringLiteral("m2"), 3, 4}, &why),
              qPrintable(why));
     QVERIFY2(matchesStatement(Selector("reg", {"id"}).orderBy("id", Order::ASC).build(Dialect::SqlServer),
-                              QStringLiteral("SELECT [reg].[id] FROM [reg] ORDER BY id ASC;"), {}, &why),
+                              QStringLiteral("SELECT [reg].[id] FROM [reg] ORDER BY [reg].[id] ASC;"), {}, &why),
              qPrintable(why));
 
     // OUTPUT INSERTED before VALUES; the returned names are identifiers of the dialect
@@ -3526,18 +3631,19 @@ void RegressionTest::sqlserver_refusals()
     QVERIFY2(refusal(Selector("reg", {"id"}).limit(9).offset(7).build(Dialect::SqlServer), QStringLiteral("orderBy()")),
              "a page without ORDER BY compiled for SQL Server");
 
-    // A blank sort input would pass for a sort order in that guard, and it is
-    // no ORDER BY anywhere; a negative offset is no page position on SQL Server
+    // A blank sort input would pass for a sort order in that guard, and it is no
+    // ORDER BY anywhere, as a name or as an expression; a negative offset is no
+    // page position on SQL Server
     QVERIFY2(refusal(Selector("reg", {"id"}).orderBy("", Order::ASC).offset(7).build(Dialect::SqlServer),
-                     QStringLiteral("sort expression")),
+                     QStringLiteral("identifier")),
              "a blank ORDER BY paged on SQL Server");
-    QVERIFY2(refusal(Selector("reg", {"id"}).orderBy("   ", Order::DESC).limit(9).build(Dialect::SqlServer),
-                     QStringLiteral("sort expression")),
+    QVERIFY2(refusal(Selector("reg", {"id"}).orderBy(RawSql("   "), Order::DESC).limit(9).build(Dialect::SqlServer),
+                     QStringLiteral("RawSql")),
              "a whitespace ORDER BY paged on SQL Server");
-    QVERIFY2(refusal(Selector("reg", {"id"}).orderBy("", Order::ASC).build(), QStringLiteral("sort expression")),
+    QVERIFY2(refusal(Selector("reg", {"id"}).orderBy("", Order::ASC).build(), QStringLiteral("identifier")),
              "a blank ORDER BY compiled for PostgreSQL");
     QVERIFY2(refusal(Selector("reg", {"id"}).orderBy("", Order::ASC).build(Dialect::SQLite),
-                     QStringLiteral("sort expression")),
+                     QStringLiteral("identifier")),
              "a blank ORDER BY compiled for SQLite");
     QVERIFY2(refusal(Selector("reg", {"id"}).orderBy("id", Order::ASC).offset(-1).build(Dialect::SqlServer),
                      QStringLiteral("negative")),
@@ -3653,7 +3759,7 @@ void RegressionTest::sqlserverJoins()
     QVERIFY2(matchesStatement(activeRoleNamed(true, QStringLiteral("admin")).build(), QStringLiteral(
         "SELECT [m].[k], [r].[name] FROM [%1] AS [m] INNER JOIN [#qsqlb_roles] AS [r] "
         "ON ([m].[amount] = [r].[amount]) AND ([r].[active] = ?) "
-        "WHERE [r].[name] IN (?) ORDER BY k ASC;").arg(fixture.table()),
+        "WHERE [r].[name] IN (?) ORDER BY [k] ASC;").arg(fixture.table()),
         QVariantList{true, QStringLiteral("admin")}, &why),
         qPrintable(why));
     QCOMPARE(resultKeys(activeRoleNamed(true, QStringLiteral("admin")).execute().rows),
@@ -3714,7 +3820,7 @@ void RegressionTest::sqlserverPagination()
 
     QString why;
     QVERIFY2(matchesStatement(query.select(fixture.table(), {"k"}).orderBy("id", Order::ASC).offset(3).limit(4).build(),
-                              QStringLiteral("SELECT [%1].[k] FROM [%1] ORDER BY id ASC "
+                              QStringLiteral("SELECT [%1].[k] FROM [%1] ORDER BY [%1].[id] ASC "
                                              "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;")
                                   .arg(fixture.table()),
                               QVariantList{3, 4}, &why),

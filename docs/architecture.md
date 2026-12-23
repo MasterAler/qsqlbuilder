@@ -117,7 +117,7 @@ and projecting only that source even when other tables are joined.
 
 ## 3. Identifiers, values and trusted expressions
 
-Identifiers cannot be bound as SQL parameters. Model references structurally; qualify and quote each component using database-appropriate rules. Legacy plain names and qualified strings can be supported with a documented parser/validation strategy. Distinguish:
+Identifiers cannot be bound as SQL parameters. Model references structurally; qualify and quote each component using database-appropriate rules. Decided in #27: a plain string is one identifier, quoted whole and never taken for SQL, and a qualification is spelled with references. Distinguish:
 - identifier reference (a column/table/alias, not arbitrary SQL),
 - bound value,
 - `sqlNull`, a NULL typed by the declared column it is assigned to (#33),
@@ -152,12 +152,15 @@ ON in call order, then WHERE and HAVING, using the same predicate renderer.
 references in ON, WHERE and HAVING: a bare name shared by two sources is its
 error, never a guess. See the README for migration examples.
 
-#46 keeps each ORDER BY and GROUP BY term as a trusted string or a reference
-and renders one clause of each in call order, repeated calls accumulating
-where `where()` and `having()` replace; a reference renders as a projection
-does, qualified with the table or its alias when bare and single-source, and
-binds nothing. A blank string term is refused, SQL Server pagination still
-needs a sort term, and `distinct()` is idempotent.
+#46 keeps each ORDER BY and GROUP BY term and renders one clause of each
+in call order, repeated calls accumulating where `where()` and `having()`
+replace. Since #27 a term is a reference, a name or a trusted `RawSql`
+expression: a reference, or a name as the reference of it, renders as a
+projection does, qualified with the table or its alias when bare and
+single-source, and binds nothing. A string is no longer SQL, and `having()`
+takes a clause, `OP::Clause::trustedSql()` for a trusted one. A blank term is
+refused, SQL Server pagination still needs a sort term, and `distinct()` is
+idempotent.
 
 The basic aggregates (#47) are one non-templated `Aggregate` value, made
 by the factories `COUNT()`, `COUNT(column)`, `COUNT_DISTINCT`, `SUM`,
@@ -235,9 +238,8 @@ result preserves Qt's types in a map keyed by the requested column names.
 SQL Server (decided in #13) is SQL Server 2012 or later: pagination is
 `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`, refused without an
 explicit `orderBy()`; `TOP` is not generated, a blank sort input is no order
-on any dialect, and a negative offset is refused there. Returned columns and
-the legacy key are `OUTPUT INSERTED.<column>` before `VALUES`, so the legacy
-key is a column name there, not an expression. The compiler refuses what the
+on any dialect, and a negative offset is refused there. Returned columns are
+`OUTPUT INSERTED.<column>` before `VALUES`. The compiler refuses what the
 server would reject: more than 1000 rows in one VALUES list, and more than
 2093 bound values in one statement, a conservative budget for a prepared
 statement measured on the tested QODBC configurations against the server's

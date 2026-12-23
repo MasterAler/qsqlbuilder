@@ -111,27 +111,29 @@ public:
 
     /*!
      * \brief orderBy       -- "ORDER BY ..." part; each call appends its term, in call order,
-     *                         with its own direction, and both overloads mix
-     * \param field         -- trusted sort expression, without bind markers; a blank one fails compilation
+     *                         with its own direction, and all overloads mix
      * \param selectOrder   -- ASC/DESC order type
      * \return              -- this generator as rvalue to be reused
+     * A column reference, a declared column included, is quoted like a projection, qualified
+     * with the table or its alias when the name is bare and nothing is joined; a name is one
+     * identifier, the same as the reference of it; an expression is trusted SQL without bind
+     * markers, RawSql("LOWER(name)"), and a blank one fails compilation.
      */
-    Selector orderBy(const QString& field, Order::OrderType selectOrder) &&;
-    // A column reference, a declared column included: quoted and qualified like a projection,
-    // with the table or its alias when the name is bare and nothing is joined.
     Selector orderBy(const QSqlBuilder::ColumnRef& column, Order::OrderType selectOrder) &&;
+    Selector orderBy(const QString& name, Order::OrderType selectOrder) &&;
+    Selector orderBy(const QSqlBuilder::RawSql& expression, Order::OrderType selectOrder) &&;
     // An aggregate, for a grouped SELECT: its column rendered as the projection's.
     Selector orderBy(const QSqlBuilder::Aggregate& aggregate, Order::OrderType selectOrder) &&;
 
     /*!
      * \brief groupBy   -- "GROUP BY ..." part; each call appends its term, in call order,
-     *                     and both overloads mix
-     * \param field     -- trusted column name or expression; a blank one fails compilation
+     *                     and all overloads mix
      * \return          -- this generator as rvalue to be reused
+     * The terms are those of orderBy(): a reference, a name or a trusted expression.
      */
-    Selector groupBy(const QString& field) &&;
-    // A column reference, a declared column included: quoted and qualified like a projection.
     Selector groupBy(const QSqlBuilder::ColumnRef& column) &&;
+    Selector groupBy(const QString& name) &&;
+    Selector groupBy(const QSqlBuilder::RawSql& expression) &&;
 
     /*!
      * \brief distinct   -- "SELECT DISTINCT"; a second call changes nothing
@@ -141,12 +143,12 @@ public:
 
     /*!
      * \brief having        -- "HAVING ..." part
-     * \param havingClause  -- trusted SQL predicate, without bind markers
+     * \param clause        -- the same predicates as where(), and the aggregate ones beside
+     *                       them, COUNT() >= 5; a WHERE or an ON predicate refuses an aggregate
+     *                       at build time. For a predicate of your own, with no bind marker,
+     *                       OP::Clause::trustedSql()
      * \return              -- this generator as rvalue to be reused
      */
-    Selector having(const QString& havingClause) &&;
-    // The same predicates as where(), and the aggregate ones beside them, COUNT() >= 5; a
-    // WHERE or an ON predicate refuses an aggregate at build time.
     Selector having(OP::Clause clause) &&;
 
     /*!
