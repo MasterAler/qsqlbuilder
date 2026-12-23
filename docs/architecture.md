@@ -223,6 +223,14 @@ The `OP::LIKE`, `OP::BETWEEN`, `OP::NOT_IN` and `OP::IS_NOT_NULL` helpers take
 a name or a `ColumnRef` the same way. ILIKE, `NOT LIKE` and `NOT BETWEEN`
 helpers and string conveniences are left out: `!` covers the two negations.
 
+Predicate clauses (#27, stage 5) move for real and `noexcept`. A moved-from
+clause is empty: it builds nothing, and any clause combined with it is empty
+too, so a statement that lost its predicate, alone or under `NOT`, `AND` and
+`OR`, fails to compile where it is built and never runs without it. An empty
+clause is good again once assigned to. `where()`, `having()` and `join()` take
+a clause by value and copy a named one, and aggregate detection belongs to the
+builders alone.
+
 ## 6. Target SQL dialects
 
 Prioritize PostgreSQL and SQLite during core refactoring. Microsoft SQL Server through QODBC is a required target for the supported release; account for OUTPUT INSERTED vs RETURNING, TOP/OFFSET FETCH, driver-appropriate identifiers, type/binary bindings and parameter limits. MySQL is not a release requirement.

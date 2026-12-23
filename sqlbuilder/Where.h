@@ -20,6 +20,11 @@ class Clause
 public:
     Clause(const Clause&) = default;
     Clause& operator=(const Clause&) = default;
+    // A real move: the source is left empty, holding no predicate. An empty clause may be
+    // destroyed, assigned to and copied; a clause combined of it is empty too, and building
+    // it, alone or as the predicate of a statement, says so: nothing runs without its predicate.
+    Clause(Clause&&) noexcept = default;
+    Clause& operator=(Clause&&) noexcept = default;
 
     // Caller-supplied SQL predicate, without bind markers.
     static Clause trustedSql(const QString& sql);
@@ -27,9 +32,6 @@ public:
     Clause operator!() const;
     Clause operator&&(const Clause& other) const;
     Clause operator||(const Clause& other) const;
-    // Whether a structured aggregate predicate is anywhere in the clause, under its grouping;
-    // trusted SQL is not parsed.
-    bool hasAggregate() const;
     QSqlBuilder::CompilationResult build() const;
 
 private:
@@ -37,8 +39,12 @@ private:
     enum class Kind { Not, And, Or };
 
     explicit Clause(std::shared_ptr<const Node> node);
+    static Clause empty();
     Clause combine(Kind kind, const Clause& other) const;
     QSqlBuilderInternal::SqlFragment render(QSqlBuilderInternal::IdentifierQuotes quotes) const;
+    // Whether a structured aggregate predicate is anywhere in the clause, under its grouping;
+    // trusted SQL is not parsed. The builders ask, to keep aggregates in having() alone.
+    bool hasAggregate() const;
 
     friend struct PredicateBuilder;
     friend class ::Deleter;

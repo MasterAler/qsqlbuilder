@@ -39,7 +39,7 @@ void Updater::assign(ColumnRef column, QVariant value)
     impl->assignments.append(Assignment{std::move(column), std::move(value)});
 }
 
-Updater Updater::where(OP::Clause&& clause) &&
+Updater Updater::where(OP::Clause clause) &&
 {
     impl->where = std::move(clause);
     return std::move(*this);

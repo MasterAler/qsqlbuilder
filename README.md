@@ -173,7 +173,12 @@ builder throws `std::logic_error`.
   result selects no row. Use `OP::IS_NULL` or `!OP::IS_NULL` to match NULL or
   non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
   `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
-  predicate and its bindings.
+  predicate and their bindings.
+- A named predicate can be given to any number of builders: `where()`, `having()`
+  and `join()` take a clause by value and copy a named one. `std::move` hands the
+  clause over and leaves it empty. An empty clause is refused at build time
+  wherever it is used, alone or inside a compound condition, so no statement runs
+  without its predicate; it is usable again once assigned to.
 - `orderBy()`, `groupBy()` and `having()` take no SQL in a string: a string names
   a column, an expression is `RawSql` and a predicate of your own is
   `OP::Clause::trustedSql()`. Supply parameter-free SQL to those two. For a

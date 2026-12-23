@@ -28,7 +28,7 @@ Deleter::~Deleter() = default;
 Deleter::Deleter(Deleter&&) = default;
 Deleter& Deleter::operator=(Deleter&&) = default;
 
-Deleter Deleter::where(OP::Clause&& clause) &&
+Deleter Deleter::where(OP::Clause clause) &&
 {
     impl->where = std::move(clause);
     return std::move(*this);

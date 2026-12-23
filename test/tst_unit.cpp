@@ -141,6 +141,10 @@ private slots:
     void test_legacy_entry_points_removed();
     void test_table_bound_api_removed();
 
+    // #27, step 5: a predicate clause moves for real, and what it leaves never runs
+    void test_clause_moves();
+    void test_empty_clause_never_runs();
+
 private:
     bool exec(const QString& sql);
     QString databaseFile() const;
@@ -526,6 +530,30 @@ struct RvalueHavings
     auto operator()(Owner&& owner, Args&&... args) const
         -> decltype(std::forward<Owner>(owner).having(std::forward<Args>(args)...));
 };
+
+// Whether where() takes a clause as given, a named one without std::move included
+struct Wheres
+{
+    template <typename Owner, typename Clause>
+    auto operator()(Owner&& owner, Clause&& clause) const
+        -> decltype(std::forward<Owner>(owner).where(std::forward<Clause>(clause)));
+};
+
+// Whether a clause tells in public whether it holds an aggregate
+struct AsksAggregate
+{
+    template <typename Clause>
+    auto operator()(const Clause& clause) const -> decltype(clause.hasAggregate());
+};
+
+// An empty clause: a predicate after std::move handed it over, as a builder leaves it
+OP::Clause emptyClause()
+{
+    auto clause = OP::EQ("id", 1);
+    const auto taken = std::move(clause);
+    Q_UNUSED(taken)
+    return clause;
+}
 
 // Whether a type can be iterated or indexed like a container
 struct Begins
@@ -5126,6 +5154,238 @@ void sqlbuilder_unit_test::test_table_bound_api_removed()
     static_assert(std::is_constructible_v<Inserter, QString, QStringList>);
     static_assert(std::is_constructible_v<Updater, QSqlBuilder::TableRef>);
     static_assert(std::is_constructible_v<Deleter, QSqlBuilder::TableRef>);
+}
+
+void sqlbuilder_unit_test::test_clause_moves()
+{
+    // Step 5 of #27: a Clause moves for real, a moved-from one is empty by definition, and
+    // where() takes a clause by value everywhere, as having() and join() do
+    using namespace QSqlBuilder;
+
+    static_assert(std::is_nothrow_move_constructible_v<OP::Clause> && std::is_nothrow_move_assignable_v<OP::Clause>);
+    static_assert(std::is_copy_constructible_v<OP::Clause> && std::is_copy_assignable_v<OP::Clause>);
+
+    // The parameter is OP::Clause itself on every builder that takes a clause: a named one
+    // binds without std::move, and the builder stays rvalue-only
+    static_assert(std::is_same_v<decltype(&Selector::where), Selector (Selector::*)(OP::Clause) &&>);
+    static_assert(std::is_same_v<decltype(&Selector::having), Selector (Selector::*)(OP::Clause) &&>);
+    static_assert(std::is_same_v<decltype(&Selector::join),
+                                 Selector (Selector::*)(TableRef, OP::Clause, Join::JoinType) &&>);
+    static_assert(std::is_same_v<decltype(&Deleter::where), Deleter (Deleter::*)(OP::Clause) &&>);
+    static_assert(std::is_same_v<decltype(&Updater::where), Updater (Updater::*)(OP::Clause) &&>);
+    static_assert(std::is_invocable_v<Wheres, Selector, OP::Clause&>);
+    static_assert(std::is_invocable_v<Wheres, Deleter, OP::Clause&>);
+    static_assert(std::is_invocable_v<Wheres, Updater, OP::Clause&>);
+    static_assert(!std::is_invocable_v<Wheres, Deleter&, OP::Clause>);
+    static_assert(!std::is_invocable_v<Wheres, Updater&, OP::Clause>);
+
+    // Aggregate detection is the builders' business now
+    static_assert(!std::is_invocable_v<AsksAggregate, OP::Clause>);
+
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(QStringLiteral("moved from"));
+    };
+
+    // A move hands the predicate over; the source builds nothing from then on
+    auto clause = OP::EQ("id", 42);
+    const auto moved = std::move(clause);
+    compareStatement(moved.build(), QStringLiteral("\"id\" = ?"), {42});
+    QVERIFY2(refusal(clause.build()), "a moved-from clause still built its predicate");
+
+    // ...and nothing made of it does either: whichever side it takes, under NOT, AND or OR
+    const auto other = OP::NEQ("name", "x");
+    QVERIFY2(refusal((!clause).build()), "NOT of an empty clause compiled");
+    QVERIFY2(refusal((clause && other).build()), "an empty clause AND x compiled");
+    QVERIFY2(refusal((other && clause).build()), "x AND an empty clause compiled");
+    QVERIFY2(refusal((clause || other).build()), "an empty clause OR x compiled");
+    QVERIFY2(refusal((other || clause).build()), "x OR an empty clause compiled");
+    QVERIFY2(refusal((!(clause || other) && other).build()), "an empty clause two levels down compiled");
+    compareStatement(other.build(), QStringLiteral("\"name\" != ?"), {QStringLiteral("x")});
+
+    // Empty is good again once assigned to, by copy or by move; copied, it is an empty copy
+    const auto fresh = OP::GT("id", 7);
+    const auto copy = clause;
+    QVERIFY2(refusal(copy.build()), "a copy of an empty clause built something");
+    clause = fresh;
+    compareStatement(clause.build(), QStringLiteral("\"id\" > ?"), {7});
+    compareStatement(fresh.build(), QStringLiteral("\"id\" > ?"), {7});
+    clause = OP::LT("id", 9);
+    compareStatement(clause.build(), QStringLiteral("\"id\" < ?"), {9});
+
+    // Every place a clause goes refuses an empty one at build, and the refusal names the cause:
+    // the WHERE of a SELECT, an UPDATE and a DELETE, the ON of a JOIN, and HAVING
+    const auto users = TableRef("users");
+    const auto roles = TableRef("roles");
+    const auto lost = emptyClause();
+    QVERIFY2(refusal(Selector(users, {users["id"]}).where(lost).build()), "the WHERE of a SELECT took an empty clause");
+    QVERIFY2(refusal(Updater(users).set("name", "x").where(lost).build()), "the WHERE of an UPDATE took an empty clause");
+    QVERIFY2(refusal(Deleter(users).where(lost).build()), "the WHERE of a DELETE took an empty clause");
+    QVERIFY2(refusal(Selector(users, {users["id"]}).join(roles, lost).build()), "a JOIN ON predicate took an empty clause");
+    QVERIFY2(refusal(Selector(users, {users["id"]}).groupBy(users["id"]).having(lost).build()), "HAVING took an empty clause");
+
+    // A named clause given as it is, without std::move, is copied: it serves every consumer
+    // twice over and builds what it built at first
+    auto named = OP::EQ("id", 1);
+    for (int round = 0; round < 2; ++round)
+    {
+        compareStatement(Selector(users, {users["id"]}).where(named).build(),
+                         QStringLiteral("SELECT \"users\".\"id\" FROM \"users\" WHERE \"id\" = ?;"), {1});
+        compareStatement(Updater(users).set("name", "x").where(named).build(),
+                         QStringLiteral("UPDATE \"users\" SET \"name\" = ? WHERE \"id\" = ?;"), {QStringLiteral("x"), 1});
+        compareStatement(Deleter(users).where(named).build(),
+                         QStringLiteral("DELETE FROM \"users\" WHERE \"id\" = ?;"), {1});
+        compareStatement(Selector(users, {users["id"]}).join(roles, named).build(),
+                         QStringLiteral("SELECT \"users\".\"id\" FROM \"users\" INNER JOIN \"roles\" ON \"id\" = ?;"), {1});
+        compareStatement(Selector(users, {users["id"]}).groupBy(users["id"]).having(named).build(),
+                         QStringLiteral("SELECT \"users\".\"id\" FROM \"users\" GROUP BY \"users\".\"id\" HAVING \"id\" = ?;"), {1});
+    }
+    compareStatement(named.build(), QStringLiteral("\"id\" = ?"), {1});
+}
+
+void sqlbuilder_unit_test::test_empty_clause_never_runs()
+{
+    // Step 5 of #27: a predicate lost to a move never leaves a statement running without it,
+    // in any of the five places a clause goes, alone or inside a compound condition
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    using Status = ExecutionResult::Status;
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE clause_guard (id INTEGER PRIMARY KEY, tag TEXT NOT NULL)")));
+    QVERIFY(exec(QStringLiteral("CREATE TABLE clause_guard_ref (id INTEGER PRIMARY KEY, ref INTEGER NOT NULL)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO clause_guard VALUES (1, 'KEEP'), (2, 'KEEP'), (3, 'KEEP'), (4, 'KEEP')")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO clause_guard_ref VALUES (10, 3), (11, 3)")));
+
+    Query query(fixtureDatabase());
+    const TableRef table("clause_guard");
+    const TableRef ref("clause_guard_ref");
+    const QString keep = QStringLiteral("KEEP");
+    const QString moved = QStringLiteral("MOVED");
+
+    // The rows there are, and how many carry a tag; -1 when the SELECT itself failed
+    const auto rowCount = [&] {
+        const auto all = query.select(table, {table["id"]}).execute();
+        return all.succeeded() ? all.rows.count() : -1;
+    };
+    const auto tagged = [&](const QString& tag) {
+        const auto rows = query.select(table, {table["id"]}).where(OP::EQ("tag", tag)).execute();
+        return rows.succeeded() ? rows.rows.count() : -1;
+    };
+    // A statement refused for its empty clause: a compile error naming the cause
+    const auto refused = [&](const auto& result) {
+        return result.status == Status::CompileError
+            && result.error.databaseText().contains(QStringLiteral("moved from"));
+    };
+
+    // The WHERE of a SELECT
+    {
+        auto clause = OP::EQ("tag", keep);
+        const auto first = query.select(table, {table["id"]}).where(std::move(clause)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rows.count(), 4);
+        const auto second = query.select(table, {table["id"]}).where(std::move(clause)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QVERIFY(second.rows.isEmpty());
+    }
+
+    // The WHERE of an UPDATE: the second one writes nothing
+    {
+        auto clause = OP::EQ("id", 1);
+        const auto first = query.update(table).set("tag", moved).where(std::move(clause)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rowsAffected, 1);
+        const auto second = query.update(table).set("tag", moved).where(std::move(clause)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QCOMPARE(second.rowsAffected, -1);
+        QCOMPARE(tagged(moved), 1);
+    }
+
+    // The WHERE of a DELETE: the second one removes nothing
+    {
+        auto clause = OP::EQ("id", 2);
+        const auto first = query.deleteFrom(table).where(std::move(clause)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rowsAffected, 1);
+        const auto second = query.deleteFrom(table).where(std::move(clause)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QCOMPARE(second.rowsAffected, -1);
+        QCOMPARE(rowCount(), 3);
+    }
+
+    // The ON predicate of a JOIN: the second one selects nothing, and no Cartesian product
+    {
+        auto on = ref["ref"] == table["id"];
+        const auto first = query.select(table, {table["id"]}).join(ref, std::move(on)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rows.count(), 2);
+        const auto second = query.select(table, {table["id"]}).join(ref, std::move(on)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QVERIFY(second.rows.isEmpty());
+    }
+
+    // HAVING, over groups as the engines take it: SQLite before 3.39 wants a GROUP BY first.
+    // The groups are one retagged row and two kept ones, so the count above one selects one
+    {
+        auto having = COUNT() > 1;
+        const auto grouped = [&] {
+            return query.select(table, {table["tag"], RawSql("COUNT(*)").as("total")}).groupBy(table["tag"]);
+        };
+        const auto first = grouped().having(std::move(having)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rows.count(), 1);
+        QCOMPARE(first.rows.first().value("tag").toString(), keep);
+        const auto second = grouped().having(std::move(having)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QVERIFY(second.rows.isEmpty());
+    }
+
+    // A later where() replaces the predicate. Given an empty one it replaces it with the
+    // refusal: not with the predicate that was there, and not with none
+    {
+        auto empty = emptyClause();
+        const auto updated = query.update(table).set("tag", moved).where(OP::EQ("id", 3)).where(std::move(empty)).execute();
+        QVERIFY2(refused(updated), qPrintable(updated.error.text()));
+        QCOMPARE(updated.rowsAffected, -1);
+        QCOMPARE(tagged(moved), 1);
+        const auto deleted = query.deleteFrom(table).where(OP::EQ("id", 3)).where(std::move(empty)).execute();
+        QVERIFY2(refused(deleted), qPrintable(deleted.error.text()));
+        QCOMPARE(deleted.rowsAffected, -1);
+        QCOMPARE(rowCount(), 3);
+        const auto selected = query.select(table, {table["id"]}).where(OP::EQ("id", 3)).where(std::move(empty)).execute();
+        QVERIFY2(refused(selected), qPrintable(selected.error.text()));
+        QVERIFY(selected.rows.isEmpty());
+    }
+
+    // Inside a compound condition, under OR, AND and NOT, nothing runs either: neither the
+    // half that survived nor the whole table
+    {
+        auto clause = emptyClause();
+        const auto widened = query.deleteFrom(table).where(std::move(clause) || OP::EQ("id", 3)).execute();
+        QVERIFY2(refused(widened), qPrintable(widened.error.text()));
+        QCOMPARE(widened.rowsAffected, -1);
+        const auto narrowed = query.update(table).set("tag", moved).where(OP::EQ("id", 3) && std::move(clause)).execute();
+        QVERIFY2(refused(narrowed), qPrintable(narrowed.error.text()));
+        QCOMPARE(narrowed.rowsAffected, -1);
+        const auto inverted = query.deleteFrom(table).where(!std::move(clause)).execute();
+        QVERIFY2(refused(inverted), qPrintable(inverted.error.text()));
+        QCOMPARE(inverted.rowsAffected, -1);
+        QCOMPARE(rowCount(), 3);
+        QCOMPARE(tagged(moved), 1);
+    }
+
+    // Assigned to, the same clause is good again, and runs
+    {
+        auto clause = emptyClause();
+        clause = OP::EQ("id", 3);
+        const auto deleted = query.deleteFrom(table).where(std::move(clause)).execute();
+        QVERIFY2(deleted.succeeded(), qPrintable(deleted.error.text()));
+        QCOMPARE(deleted.rowsAffected, 1);
+    }
+
+    // What is left is what the statements that ran wrote: row 1 retagged, row 4 as it was
+    QCOMPARE(rowCount(), 2);
+    QCOMPARE(tagged(moved), 1);
+    QCOMPARE(tagged(keep), 1);
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)
