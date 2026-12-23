@@ -138,6 +138,8 @@ The fifth step of the API work changed these:
 | Before | Now |
 | --- | --- |
 | `Join` and `Order`, classes holding a `Q_ENUM`: `Join::JoinType`, `Order::OrderType`; `QVariant(Join::LEFT).toString()` was `"LEFT"` | `enum class Join`, `enum class Order`; the enumerators are spelled as before, `Join::LEFT` and `Order::DESC`. No metatype spells them any more: `QVariant(Join::LEFT).toString()` is not the keyword, and on Qt 5 it does not compile without `Q_DECLARE_METATYPE`. The library maps each enumerator to its SQL keyword itself |
+| `InserterPerformer`, `QSqlBuilder::TypedInserterPerformer` | `RowInserter`, `QSqlBuilder::TypedRowInserter`: the INSERT with at least one row, the state the first `values()` returns |
+| `query.update(t).set(...).where(std::move(clause))` and `deleteFrom(t).where(std::move(clause))`, which took a clause by rvalue reference alone | `where(clause)` takes a named clause on every builder, as `having()` and `join()` always did; `std::move` hands it over and leaves it empty |
 
 ### Compiling and binding
 
@@ -454,6 +456,10 @@ For dynamic INSERT, pass a table and a list of column names or references.
 Each `values()` takes a `QVariantList`, so repeated calls insert multiple rows
 in one statement. Use `returning()` to request result columns.
 
+`insert()` returns an `Inserter`, which takes `values()` alone; the first row
+turns it into a `RowInserter`, where `values()`, `returning()`, `build()` and
+`execute()` are. Nothing can be built or run before that first row.
+
 ```cpp
 using namespace QSqlBuilder;
 
@@ -513,13 +519,13 @@ auto result = query.insert(u, u.name, u.active, u.roleId)
   query.insert(u, u.name).build();                                                 // nothing to build before values()
   ```
 
-- Two states, as with `Inserter` and `InserterPerformer`: before the first
-  `values()` there is nothing to build or run; after it, `values()`,
-  `returning()`, `build()` and `execute()`, and no `perform()`. The
-  statement is the non-template `Inserter`'s, composed rather than copied: the
-  dialects, `RETURNING` and `OUTPUT INSERTED`, the limits and the execution are
-  the ones described under [Insert](#insert), with the target and the fields
-  quoted and the fields named without qualifiers.
+- Two states, `Inserter` and `RowInserter`: before the first `values()` there
+  is nothing to build or run; after it, `values()`, `returning()`, `build()` and
+  `execute()`, and no `perform()`. The statement is the non-template
+  `Inserter`'s, composed rather than copied: the dialects, `RETURNING` and
+  `OUTPUT INSERTED`, the limits and the execution are the ones described under
+  [Insert](#insert), with the target and the fields quoted and the fields named
+  without qualifiers.
 - The build refuses, on every dialect, an aliased target, a field of another
   table reference (an alias spelled like the target included), a field named
   twice, by ASCII case on SQLite, and a returned column that is not the

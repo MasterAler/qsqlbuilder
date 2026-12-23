@@ -46,43 +46,43 @@ Inserter::~Inserter() = default;
 Inserter::Inserter(Inserter&&) = default;
 Inserter& Inserter::operator=(Inserter&&) = default;
 
-InserterPerformer Inserter::values(const QVariantList& data) &&
+RowInserter Inserter::values(const QVariantList& data) &&
 {
-    return InserterPerformer(std::move(*this)).values(data);
+    return RowInserter(std::move(*this)).values(data);
 }
 
-InserterPerformer::InserterPerformer(Inserter&& inserter)
+RowInserter::RowInserter(Inserter&& inserter)
     : m_context(std::move(inserter.m_context))
     , impl(std::move(inserter.impl))
 { }
 
-InserterPerformer::~InserterPerformer() = default;
-InserterPerformer::InserterPerformer(InserterPerformer&&) = default;
-InserterPerformer& InserterPerformer::operator=(InserterPerformer&&) = default;
+RowInserter::~RowInserter() = default;
+RowInserter::RowInserter(RowInserter&&) = default;
+RowInserter& RowInserter::operator=(RowInserter&&) = default;
 
-InserterPerformer InserterPerformer::values(const QVariantList& data) &&
+RowInserter RowInserter::values(const QVariantList& data) &&
 {
     impl->rows.append(data);
     return std::move(*this);
 }
 
-InserterPerformer InserterPerformer::returning(QStringList columns) &&
+RowInserter RowInserter::returning(QStringList columns) &&
 {
     return std::move(*this).returningColumns(bareReferences(columns));
 }
 
-InserterPerformer InserterPerformer::returningColumns(QList<ColumnRef> columns) &&
+RowInserter RowInserter::returningColumns(QList<ColumnRef> columns) &&
 {
     impl->returning = std::move(columns);
     return std::move(*this);
 }
 
-InserterPerformer InserterPerformer::returning(std::initializer_list<ColumnRef> columns) &&
+RowInserter RowInserter::returning(std::initializer_list<ColumnRef> columns) &&
 {
     return std::move(*this).returningColumns(QList<ColumnRef>(columns));
 }
 
-CompilationResult InserterPerformer::build() const
+CompilationResult RowInserter::build() const
 {
     if (!m_context)
         return build(Dialect::PostgreSQL);
@@ -90,12 +90,12 @@ CompilationResult InserterPerformer::build() const
     return compile(traits);
 }
 
-CompilationResult InserterPerformer::build(Dialect dialect) const
+CompilationResult RowInserter::build(Dialect dialect) const
 {
     return compile(DialectTraits::standalone(dialect));
 }
 
-CompilationResult InserterPerformer::compile(const DialectTraits& traits) const
+CompilationResult RowInserter::compile(const DialectTraits& traits) const
 {
     if (impl->fields.isEmpty() || impl->rows.isEmpty())
         return QSqlBuilder::CompileError{QStringLiteral("INSERT requires fields and at least one row of values")};
@@ -187,10 +187,10 @@ CompilationResult InserterPerformer::compile(const DialectTraits& traits) const
     return sql.append(SqlFragment::trustedSyntax(QStringLiteral(";"))).compile(traits);
 }
 
-InsertResult InserterPerformer::execute() &&
+InsertResult RowInserter::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    const auto executed = context.performCompiled(build());
+    const auto executed = context.executeCompiled(build());
     InsertResult result{{executed.status, executed.error, executed.rowsAffected}, {}};
     if (impl->returning)
     {

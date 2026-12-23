@@ -9,7 +9,7 @@
 #include "InsertResult.h"
 #include "SqlReferences.h"
 
-QT_FORWARD_DECLARE_CLASS(InserterPerformer)
+class RowInserter;
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
 namespace QSqlBuilder
@@ -25,6 +25,8 @@ template <typename... Types> class TypedInserter;
  * The target is a table reference and the fields column references, both
  * rendered as identifiers. The shorthand gives names, one identifier each;
  * insert(table, references) and the typed insert give the table's own references.
+ * This is the state before the first row: it takes values() alone; build()
+ * and execute() are on the RowInserter that returns.
  */
 class Inserter
 {
@@ -45,9 +47,10 @@ public:
     /*!
      * \brief values    -- adds list of values to be inserted to the generator
      * \param data      -- list of inserted values, shoul match by count the number of fields
-     * \return          -- returns similar generator, but with the ability to execute the query
+     * \return          -- the generator with its first row, the state that build() and
+     *                     execute() are on
      */
-    InserterPerformer values(const QVariantList& data) &&;
+    RowInserter values(const QVariantList& data) &&;
 
 private:
     friend class Query;
@@ -59,45 +62,45 @@ private:
     std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<InserterPrivate> impl;
 
-    friend class InserterPerformer;
+    friend class RowInserter;
 };
 
 /*******************************************************************************************/
 
 /*!
- * \brief The InserterPerformer class
- * is another internal class, similar to Inserter, but
- * alredy propagated with some values, so it can execute the query.
- * Supports adding more values, like in VALUES(...),(...),(...)
+ * \brief The RowInserter class
+ * is an INSERT with at least one row of values in it, the state Inserter::values()
+ * returns. It takes more rows, returning(), build() and execute(); none of them
+ * exists before a row is in.
  */
-class InserterPerformer
+class RowInserter
 {
-    Q_DISABLE_COPY(InserterPerformer)
+    Q_DISABLE_COPY(RowInserter)
 public:
-    ~InserterPerformer();
+    ~RowInserter();
 
     /*!
-     * \brief InserterPerformer -- move-construncts the class from Inserter
+     * \brief RowInserter -- move-constructs the class from Inserter
      * \param inserter          -- Inserter class to be constructed from
      */
-    InserterPerformer(Inserter&& inserter);
+    RowInserter(Inserter&& inserter);
 
-    InserterPerformer(InserterPerformer&&);
-    InserterPerformer& operator=(InserterPerformer&&);
+    RowInserter(RowInserter&&);
+    RowInserter& operator=(RowInserter&&);
 
     /*!
      * \brief values    -- adds list of values to be inserted to the generator
      * \param data      -- list of inserted values, shoul match by count the number of fields
      * \return          -- returns this generator, so that more values can be added
      */
-    InserterPerformer values(const QVariantList& data) &&;
+    RowInserter values(const QVariantList& data) &&;
 
-    InserterPerformer returning(QStringList columns) &&;
-    InserterPerformer returning(std::initializer_list<QSqlBuilder::ColumnRef> columns) &&;
+    RowInserter returning(QStringList columns) &&;
+    RowInserter returning(std::initializer_list<QSqlBuilder::ColumnRef> columns) &&;
 
     // Deduction keeps a braced list of QString arguments out of QList<ColumnRef>.
     template <typename Column, std::enable_if_t<std::is_same_v<Column, QSqlBuilder::ColumnRef>, int> = 0>
-    InserterPerformer returning(QList<Column> columns) &&
+    RowInserter returning(QList<Column> columns) &&
     {
         return std::move(*this).returningColumns(std::move(columns));
     }
@@ -114,7 +117,7 @@ public:
     QSqlBuilder::InsertResult execute() &&;
 
 private:
-    InserterPerformer returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;
+    RowInserter returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;
     QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits) const;
 
     std::shared_ptr<QueryContext> m_context;

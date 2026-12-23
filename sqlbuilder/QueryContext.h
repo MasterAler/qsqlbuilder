@@ -99,7 +99,7 @@ struct QueryContext
 
     enum class ResultColumns { Ordered, UniqueNames };
 
-    QSqlBuilderInternal::PreparedResult performCompiled(
+    QSqlBuilderInternal::PreparedResult executeCompiled(
         const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered);
 
     /*!

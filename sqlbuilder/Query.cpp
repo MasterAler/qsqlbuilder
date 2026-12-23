@@ -277,7 +277,7 @@ QSqlQuery QueryContext::executeSql(const QString& sql, const QVariantList& bindi
     return sqlQuery;
 }
 
-QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
+QSqlBuilderInternal::PreparedResult QueryContext::executeCompiled(
     const QSqlBuilder::CompilationResult& compilation, ResultColumns columns)
 {
     using namespace QSqlBuilder;

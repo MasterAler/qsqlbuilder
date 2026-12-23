@@ -379,11 +379,11 @@ void builder_test::test_prepared_execution()
           .append(SqlFragment::value(note))
           .append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     const auto compiledInsert = insert.compile();
-    const auto inserted = context->performCompiled(compiledInsert);
+    const auto inserted = context->executeCompiled(compiledInsert);
     QVERIFY2(inserted.status == PreparedResult::Status::Success, qPrintable(inserted.error.text()));
     QCOMPARE(inserted.rowsAffected, 1);
 
-    const auto duplicate = context->performCompiled(compiledInsert);
+    const auto duplicate = context->executeCompiled(compiledInsert);
     QCOMPARE(duplicate.status, PreparedResult::Status::ExecError);
     QCOMPARE(duplicate.error.nativeErrorCode(), QStringLiteral("23505"));
 
@@ -391,7 +391,7 @@ void builder_test::test_prepared_execution()
         "SELECT id, label, payload, note, current_setting('server_version') "
         "FROM qsqlb_prepared_sample WHERE id = "));
     select.append(SqlFragment::value(QVariant::fromValue(id)));
-    const auto result = context->performCompiled(select.compile());
+    const auto result = context->executeCompiled(select.compile());
     QVERIFY2(result.status == PreparedResult::Status::Success, qPrintable(result.error.text()));
     QCOMPARE(result.rows.size(), 1);
     const auto& row = result.rows.constFirst();

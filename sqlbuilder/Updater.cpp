@@ -113,6 +113,6 @@ QSqlBuilder::CompilationResult Updater::build(const DialectTraits& traits) const
 QSqlBuilder::ExecutionResult Updater::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    const auto executed = context.performCompiled(build());
+    const auto executed = context.executeCompiled(build());
     return {executed.status, executed.error, executed.rowsAffected};
 }

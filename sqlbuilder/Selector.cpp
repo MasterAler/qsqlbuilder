@@ -360,7 +360,7 @@ QSqlBuilder::SelectResult Selector::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
 
-    const auto executed = context.performCompiled(build(), QueryContext::ResultColumns::UniqueNames);
+    const auto executed = context.executeCompiled(build(), QueryContext::ResultColumns::UniqueNames);
 
     QSqlBuilder::SelectResult result{executed.status, executed.error, {}};
     result.rows.reserve(executed.rows.size());

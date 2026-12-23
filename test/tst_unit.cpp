@@ -728,7 +728,7 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
     // The columns fix the type of the builder, and so of every later row: the arity and each
     // value are checked before anything is bound, and a refused call is named, never untyped
     using Full = TypedInserter<QString, bool, qlonglong>;
-    using Rows = TypedInserterPerformer<QString, bool, qlonglong>;
+    using Rows = TypedRowInserter<QString, bool, qlonglong>;
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users, Column<QString>, Column<bool>, Column<qlonglong>>, Full>);
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, TableRef, Column<QString>>, TypedInserter<QString>>);
     // The shorthand keeps its callers on either Qt: a QList<QString> is a QStringList on Qt 6
@@ -1743,7 +1743,7 @@ void sqlbuilder_unit_test::test_compile_validation()
     using QSqlBuilder::CompileError;
     QVERIFY(std::holds_alternative<CompileError>(Selector("sample", {}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {}).values({}).build()));
-    QVERIFY(std::holds_alternative<CompileError>(InserterPerformer(Inserter("sample", {"id"})).build()));
+    QVERIFY(std::holds_alternative<CompileError>(RowInserter(Inserter("sample", {"id"})).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).values({2, 3}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).returning({}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Updater(QSqlBuilder::TableRef("sample")).build()));
@@ -3716,8 +3716,8 @@ void sqlbuilder_unit_test::test_dynamic_insert()
                      QStringLiteral("INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?) RETURNING \"id\";"),
                      first);
     auto one = query.insert("dynamic_users", {"name", "age"}).values(first).returning({"id"});
-    static_assert(std::is_same_v<decltype(std::declval<InserterPerformer>().returning({returnedName})),
-                                 InserterPerformer>);
+    static_assert(std::is_same_v<decltype(std::declval<RowInserter>().returning({returnedName})),
+                                 RowInserter>);
     compareStatement(one.build(Dialect::PostgreSQL),
                      QStringLiteral("INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?) RETURNING \"id\";"),
                      first);
@@ -5165,8 +5165,8 @@ void sqlbuilder_unit_test::test_legacy_entry_points_removed()
     static_assert(!std::is_invocable_v<Performs, Selector>);
     static_assert(!std::is_invocable_v<Performs, Updater>);
     static_assert(!std::is_invocable_v<Performs, Deleter>);
-    static_assert(!std::is_invocable_v<Performs, InserterPerformer>);
-    static_assert(!std::is_invocable_v<Performs, QSqlBuilder::TypedInserterPerformer<int>>);
+    static_assert(!std::is_invocable_v<Performs, RowInserter>);
+    static_assert(!std::is_invocable_v<Performs, QSqlBuilder::TypedRowInserter<int>>);
     static_assert(!std::is_invocable_v<RawSqlOf, Query, QString>);
     static_assert(!std::is_invocable_v<TransactionOf, Query, std::function<void()>>);
     static_assert(!std::is_invocable_v<GeneratedIdOf, QSqlBuilder::InsertResult>);
@@ -5175,7 +5175,7 @@ void sqlbuilder_unit_test::test_legacy_entry_points_removed()
     static_assert(std::is_same_v<std::invoke_result_t<Executes, Selector>, QSqlBuilder::SelectResult>);
     static_assert(std::is_same_v<std::invoke_result_t<Executes, Updater>, QSqlBuilder::ExecutionResult>);
     static_assert(std::is_same_v<std::invoke_result_t<Executes, Deleter>, QSqlBuilder::ExecutionResult>);
-    static_assert(std::is_same_v<std::invoke_result_t<Executes, InserterPerformer>, QSqlBuilder::InsertResult>);
+    static_assert(std::is_same_v<std::invoke_result_t<Executes, RowInserter>, QSqlBuilder::InsertResult>);
 }
 
 void sqlbuilder_unit_test::test_table_bound_api_removed()

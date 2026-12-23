@@ -118,7 +118,7 @@ void PreparedTest::roundTripAfterCompilation()
         "CREATE TABLE sample (label TEXT, payload BLOB, note TEXT, stamp TEXT, enabled INTEGER, amount INTEGER)"
     )).isActive());
 
-    const auto inserted = context->performCompiled(compilation);
+    const auto inserted = context->executeCompiled(compilation);
     QCOMPARE(inserted.status, PreparedResult::Status::Success);
     QCOMPARE(inserted.rowsAffected, 1);
     QVERIFY(!inserted.error.isValid());
@@ -126,7 +126,7 @@ void PreparedTest::roundTripAfterCompilation()
     auto select = SqlFragment::trustedSyntax(QStringLiteral(
         "SELECT label, payload, note, stamp, enabled, amount FROM sample WHERE label = "));
     select.append(SqlFragment::value(label));
-    const auto result = context->performCompiled(select.compile());
+    const auto result = context->executeCompiled(select.compile());
     context.reset();
     QVERIFY(db.isOpen());
     db = QSqlDatabase();
@@ -165,7 +165,7 @@ void PreparedTest::operationOutcomes()
         query.prepare(badSql);
         return query.lastError();
     }();
-    const auto prepareFailure = context->performCompiled(SqlFragment::trustedSyntax(badSql).compile());
+    const auto prepareFailure = context->executeCompiled(SqlFragment::trustedSyntax(badSql).compile());
     QCOMPARE(prepareFailure.status, PreparedResult::Status::PrepareError);
     QVERIFY(referenceError.isValid());
     QCOMPARE(prepareFailure.error.nativeErrorCode(), referenceError.nativeErrorCode());
@@ -175,15 +175,15 @@ void PreparedTest::operationOutcomes()
     auto insert = SqlFragment::trustedSyntax(QStringLiteral("INSERT INTO sample VALUES ("));
     insert.append(SqlFragment::value(1)).append(SqlFragment::trustedSyntax(QStringLiteral(")")));
     const auto compiledInsert = insert.compile();
-    QCOMPARE(context->performCompiled(compiledInsert).status, PreparedResult::Status::Success);
-    const auto execFailure = context->performCompiled(compiledInsert);
+    QCOMPARE(context->executeCompiled(compiledInsert).status, PreparedResult::Status::Success);
+    const auto execFailure = context->executeCompiled(compiledInsert);
     QCOMPARE(execFailure.status, PreparedResult::Status::ExecError);
     QVERIFY(execFailure.error.isValid());
     QCOMPARE(context->m_lastError.text(), execFailure.error.text());
 
     const auto selectNone = SqlFragment::trustedSyntax(QStringLiteral("SELECT id FROM sample WHERE id = 2"))
                                 .compile();
-    const auto zeroRows = context->performCompiled(selectNone);
+    const auto zeroRows = context->executeCompiled(selectNone);
     QCOMPARE(zeroRows.status, PreparedResult::Status::Success);
     QCOMPARE(zeroRows.columns, QStringList{QStringLiteral("id")});
     QVERIFY(zeroRows.rows.isEmpty());
@@ -191,13 +191,13 @@ void PreparedTest::operationOutcomes()
     QVERIFY(!context->m_lastError.isValid());
 
     db.close();
-    const auto connectionFailure = context->performCompiled(selectNone);
+    const auto connectionFailure = context->executeCompiled(selectNone);
     QCOMPARE(connectionFailure.status, PreparedResult::Status::ConnectionError);
     QCOMPARE(connectionFailure.error.type(), QSqlError::ConnectionError);
 
     const auto invalid = SqlFragment::trustedSyntax(QStringLiteral(" \n ")).compile();
     QVERIFY(std::holds_alternative<CompileError>(invalid));
-    const auto compileFailure = context->performCompiled(invalid);
+    const auto compileFailure = context->executeCompiled(invalid);
     QCOMPARE(compileFailure.status, PreparedResult::Status::CompileError);
     QCOMPARE(compileFailure.error.databaseText(), std::get<CompileError>(invalid).message);
 
