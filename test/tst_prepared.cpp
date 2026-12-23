@@ -201,12 +201,6 @@ void PreparedTest::operationOutcomes()
     QCOMPARE(compileFailure.status, PreparedResult::Status::CompileError);
     QCOMPARE(compileFailure.error.databaseText(), std::get<CompileError>(invalid).message);
 
-    // A statement read off the connection before it can be compiled, as a SELECT with an
-    // implicit projection is, has no compilation to blame without a usable connection
-    const auto fromClosedConnection = context->performCompiled(invalid, QueryContext::ResultColumns::Ordered, true);
-    QCOMPARE(fromClosedConnection.status, PreparedResult::Status::ConnectionError);
-    QCOMPARE(fromClosedConnection.error.type(), QSqlError::ConnectionError);
-
     context.reset();
     QVERIFY(prepareFailure.error.isValid());
     QVERIFY(execFailure.error.isValid());

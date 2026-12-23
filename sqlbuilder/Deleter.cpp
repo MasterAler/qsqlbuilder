@@ -1,5 +1,4 @@
 #include "Deleter.h"
-#include "Query.h"
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -16,10 +15,6 @@ struct Deleter::DeleterPrivate
     bool allRows = false;
 };
 
-Deleter::Deleter(const Query* q, OP::Clause&& whereClause)
-    : Deleter(Query::contextOf(q), QSqlBuilder::TableRef(q->m_tableName), std::move(whereClause))
-{ }
-
 Deleter::Deleter(TableRef table)
     : impl(new DeleterPrivate{std::move(table)})
 { }
@@ -28,12 +23,6 @@ Deleter::Deleter(std::shared_ptr<QueryContext> context, TableRef table)
     : m_context(std::move(context))
     , impl(new DeleterPrivate{std::move(table)})
 { }
-
-Deleter::Deleter(std::shared_ptr<QueryContext> context, TableRef table, OP::Clause&& whereClause)
-    : Deleter(std::move(context), std::move(table))
-{
-    impl->where = std::move(whereClause);
-}
 
 Deleter::~Deleter() = default;
 Deleter::Deleter(Deleter&&) = default;

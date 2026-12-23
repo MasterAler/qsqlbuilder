@@ -25,8 +25,6 @@ private:
     QString m_error;
 };
 
-QStringList parseSimpleName(const QString& name);
-
 // Renders references exactly as supplied: the database resolves bare names.
 struct ReferenceRenderer
 {

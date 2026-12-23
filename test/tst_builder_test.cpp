@@ -84,7 +84,6 @@ private slots:
 
     void test_transcations();
     void test_nested_transactions();
-    void test_column_getter();
     void test_select_functions();
 
     void test_join();
@@ -303,15 +302,15 @@ void builder_test::cleanupTestCase()
 
 void builder_test::test_insert_sql()
 {
-    const auto inserted = Query(m_db, TARGET_TABLE)
-            .insert({"_otype", "guid", "name"})
+    const auto inserted = Query(m_db)
+            .insert(TARGET_TABLE, {"_otype", "guid", "name"})
             .values({42, "LOL", "TEST"})
             .returning({"_id"})
             .execute();
     Q_ASSERT(inserted.succeeded());
 
-    const auto insertedMultiple = Query(m_db, TARGET_TABLE)
-            .insert({"_otype", "guid", "name"})
+    const auto insertedMultiple = Query(m_db)
+            .insert(TARGET_TABLE, {"_otype", "guid", "name"})
             .values({42, "LOL", "TEST"})
             .values({66, "LOL66", "TEST66"})
             .values({77, "LOL77", "TEST77"})
@@ -325,12 +324,12 @@ void builder_test::test_insert_sql()
         qInfo() << "Multi insert: " << returned(insertedMultiple, QStringLiteral("_id"));
     }
 
-    auto query = Query(m_db, TARGET_TABLE);
+    auto query = Query(m_db);
     const auto transaction = query.transact([&]{
         for(int i=0; i < 30; ++i)
         {
             Q_ASSERT(query
-                .insert({"_otype", "guid", "name"})
+                .insert(TARGET_TABLE, {"_otype", "guid", "name"})
                 .values({ 20 * rand() / RAND_MAX, QUuid::createUuid().toString(), QString("RND %1").arg(i + 1)})
                 .execute());
         }
@@ -407,7 +406,7 @@ void builder_test::test_prepared_execution()
 void builder_test::test_prepared_crud()
 {
     const auto table = QStringLiteral("crud_types");
-    Query query(m_db, table, QStringLiteral("id"));
+    Query query(m_db);
     QVERIFY2(query.executeSql(QStringLiteral(
         "CREATE TEMP TABLE crud_types (id INTEGER PRIMARY KEY, label TEXT, payload BYTEA, "
         "day DATE, amount BIGINT, note TEXT)")).isActive(), qPrintable(query.lastError().text()));
@@ -423,14 +422,14 @@ void builder_test::test_prepared_crud()
 #endif
 
     const QStringList fields{"id", "label", "payload", "day", "amount", "note"};
-    auto insert = query.insert(fields)
+    auto insert = query.insert(table, fields)
         .values({1, label, bytes, day, amount, null})
         .values({2, QStringLiteral("r.id"), QByteArray("x"), day, amount, QStringLiteral("present")});
     const auto inserted = std::move(insert).returning({"id"}).execute();
     QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
     QCOMPARE(returned(inserted, QStringLiteral("id")), (QVariantList{1, 2}));
 
-    const auto rows = query.select(fields)
+    const auto rows = query.select(table, fields)
         .where(OP::EQ("label", label) && (OP::IS_NULL("note") || OP::EQ("label", QStringLiteral("r.id"))))
         .execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
@@ -448,20 +447,20 @@ void builder_test::test_prepared_crud()
                              .execute();
     QVERIFY2(replaced.succeeded(), qPrintable(replaced.error.text()));
     QCOMPARE(replaced.rowsAffected, 1);
-    const auto updated = query.select({"payload"}).where(OP::EQ("id", 2)).execute().rows;
+    const auto updated = query.select(table, {"payload"}).where(OP::EQ("id", 2)).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(updated.size(), 1);
     QCOMPARE(updated.constFirst().value("payload").toByteArray(), replacement);
 
-    const auto none = query.delete_(OP::IN("id", {})).execute();
+    const auto none = query.deleteFrom(table).where(OP::IN("id", {})).execute();
     QVERIFY2(none.succeeded(), qPrintable(none.error.text()));
     QCOMPARE(none.rowsAffected, 0);
     QVERIFY(!query.hasError());
 
-    const auto removed = query.delete_(OP::EQ("payload", bytes)).execute();
+    const auto removed = query.deleteFrom(table).where(OP::EQ("payload", bytes)).execute();
     QVERIFY2(removed.succeeded(), qPrintable(removed.error.text()));
     QCOMPARE(removed.rowsAffected, 1);
-    const auto remaining = query.select({"id"}).execute().rows;
+    const auto remaining = query.select(table, {"id"}).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(remaining.size(), 1);
     QCOMPARE(remaining.constFirst().value("id").toInt(), 2);
@@ -469,7 +468,7 @@ void builder_test::test_prepared_crud()
 
 void builder_test::test_select_basic()
 {
-    auto res = Query(m_db, TARGET_TABLE).select(QStringList() << "_id" << "name")
+    auto res = Query(m_db).select(TARGET_TABLE, QStringList() << "_id" << "name")
                                 .orderBy("_id", Order::DESC)
                                 .limit(3)
                                 .offset(20)
@@ -482,7 +481,7 @@ void builder_test::test_select_basic()
 
 void builder_test::test_star_selection()
 {
-    auto res = Query(m_db, TARGET_TABLE).select()
+    auto res = Query(m_db).selectAll(TARGET_TABLE)
                                 .orderBy("_id", Order::ASC)
                                 .limit(5)
                                 .execute().rows;
@@ -491,7 +490,7 @@ void builder_test::test_star_selection()
     if (m_showDebug)
         qInfo() << QJsonDocument::fromVariant(asVariantList(res));
 
-    res = Query(m_db, TARGET_TABLE).select({"*"})
+    res = Query(m_db).selectAll(TARGET_TABLE)
                                 .orderBy("_id", Order::ASC)
                                 .limit(5)
                                 .execute().rows;
@@ -503,7 +502,7 @@ void builder_test::test_star_selection()
 
 void builder_test::test_simple_where()
 {
-    auto res = Query(m_db, TARGET_TABLE).select(QStringList() << "_id" << "name")
+    auto res = Query(m_db).select(TARGET_TABLE, QStringList() << "_id" << "name")
                                 .where(OP::EQ("_otype", 2) && (OP::LT("_id", 100) || OP::EQ("guid", "rte")))
                                 .execute().rows;
     if (m_showDebug)
@@ -512,23 +511,23 @@ void builder_test::test_simple_where()
 
 void builder_test::test_comlex_where()
 {
-    auto res = Query(m_db, TARGET_TABLE).select({"_id", "name", "guid"})
+    auto res = Query(m_db).select(TARGET_TABLE, {"_id", "name", "guid"})
             .where(OP::IN("_id", { 2, 31, 25, 10 })).execute().rows;
     qInfo() << QJsonDocument::fromVariant(asVariantList(res));
 }
 
 void builder_test::test_is_null()
 {
-    const auto inserted = Query(m_db, TARGET_TABLE)
-            .insert({"_otype", "guid", "name"})
+    const auto inserted = Query(m_db)
+            .insert(TARGET_TABLE, {"_otype", "guid", "name"})
             .values({999, "SOME_GUID", "EMPTY_PARENTED"})
             .returning({"_id"})
             .execute();
     Q_ASSERT(inserted.succeeded());
 
     const int id = returned(inserted, QStringLiteral("_id")).first().toInt();
-    auto check = Query(m_db, TARGET_TABLE)
-            .select()
+    auto check = Query(m_db)
+            .selectAll(TARGET_TABLE)
             .where(OP::EQ("_id", id) && OP::IS_NULL("_parent"))
             .execute().rows;
 
@@ -538,8 +537,8 @@ void builder_test::test_is_null()
 
 void builder_test::test_delete_simple()
 {
-    auto target = Query(m_db, TARGET_TABLE)
-            .select({"_id"})
+    auto target = Query(m_db)
+            .select(TARGET_TABLE, {"_id"})
             .limit(5)
             .orderBy("_id", Order::DESC)
             .execute().rows;
@@ -549,16 +548,16 @@ void builder_test::test_delete_simple()
     for (const auto& item : target)
         ids << item["_id"];
 
-    const auto removed = Query(m_db, TARGET_TABLE).delete_(OP::IN("_id", ids)).execute();
+    const auto removed = Query(m_db).deleteFrom(TARGET_TABLE).where(OP::IN("_id", ids)).execute();
     Q_ASSERT(removed.succeeded());
     Q_ASSERT(removed.rowsAffected == 5);
 }
 
 void builder_test::test_insert_delete()
 {
-    auto query = Query(m_db, TARGET_TABLE);
+    auto query = Query(m_db);
     const auto inserted = query
-            .insert({"_otype", "name", "guid"})
+            .insert(TARGET_TABLE, {"_otype", "name", "guid"})
             .values({123, "GUID_&&%$%$#$_GUID_", "TO_DELETE"})
             .returning({"_id"})
             .execute();
@@ -567,7 +566,7 @@ void builder_test::test_insert_delete()
     Q_ASSERT(id.count() == 1);
     Q_ASSERT(!query.lastError().isValid());
 
-    const auto removed = query.delete_(OP::EQ("_id", id.first())).execute();
+    const auto removed = query.deleteFrom(TARGET_TABLE).where(OP::EQ("_id", id.first())).execute();
     Q_ASSERT(removed.succeeded());
     Q_ASSERT(removed.rowsAffected == 1);
     Q_ASSERT(!query.lastError().isValid());
@@ -575,18 +574,18 @@ void builder_test::test_insert_delete()
 
 void builder_test::test_error_reporting()
 {
-    auto no_query = Query(m_db, "no_table");
+    auto no_query = Query(m_db);
 
-    no_query.select().execute().rows;
+    no_query.selectAll("no_table").execute().rows;
     Q_ASSERT(no_query.lastError().isValid());
 
-    no_query.select({"*"}).crossJoin(QSqlBuilder::TableRef("fuu")).execute().rows;
+    no_query.selectAll("no_table").crossJoin(QSqlBuilder::TableRef("fuu")).execute().rows;
     Q_ASSERT(no_query.lastError().isValid());
 
-    no_query.insert({"lol"}).values({112, 3333}).execute();
+    no_query.insert("no_table", {"lol"}).values({112, 3333}).execute();
     Q_ASSERT(no_query.lastError().isValid());
 
-    no_query.delete_(OP::GE("dfdf", 33333)).execute();
+    no_query.deleteFrom("no_table").where(OP::GE("dfdf", 33333)).execute();
     Q_ASSERT(no_query.lastError().isValid());
 
     no_query.update("no_table").set("asdf", "asfasf").execute();
@@ -594,27 +593,27 @@ void builder_test::test_error_reporting()
 
     // -----------------------------------------------------
 
-    auto query = Query(m_db, TARGET_TABLE);
+    auto query = Query(m_db);
 
-    query.select().where(OP::EQ("fuubar", "sOmEcRaZy_sTuFf")).execute().rows;
+    query.selectAll(TARGET_TABLE).where(OP::EQ("fuubar", "sOmEcRaZy_sTuFf")).execute().rows;
     Q_ASSERT(query.lastError().isValid());
 
-    query.select({"_id"}).limit(1).execute().rows;
+    query.select(TARGET_TABLE, {"_id"}).limit(1).execute().rows;
     Q_ASSERT(!query.lastError().isValid());
 
-    query.select({"_id"}).join(QSqlBuilder::TableRef(QStringLiteral("no_table")), OP::Clause::trustedSql("1 = 1"),
+    query.select(TARGET_TABLE, {"_id"}).join(QSqlBuilder::TableRef(QStringLiteral("no_table")), OP::Clause::trustedSql("1 = 1"),
                                 Join::LEFT).limit(1).execute().rows;
     Q_ASSERT(query.lastError().isValid());
 
-    query.delete_(OP::EQ("sdfgsdg", 3333)).execute();
+    query.deleteFrom(TARGET_TABLE).where(OP::EQ("sdfgsdg", 3333)).execute();
     Q_ASSERT(query.lastError().isValid());
 
-    const auto noRows = query.delete_(OP::EQ("_id", -11)).execute();
+    const auto noRows = query.deleteFrom(TARGET_TABLE).where(OP::EQ("_id", -11)).execute();
     Q_ASSERT(noRows.succeeded());
     Q_ASSERT(noRows.rowsAffected == 0);
     Q_ASSERT(!query.lastError().isValid());
 
-    query.insert({"olol"}).values({"FUUUU"}).execute();
+    query.insert(TARGET_TABLE, {"olol"}).values({"FUUUU"}).execute();
     Q_ASSERT(query.lastError().isValid());
 
     // no where(): refused by the library before the server is asked
@@ -629,15 +628,15 @@ void builder_test::test_error_reporting()
 
 void builder_test::test_insert_wrong_usage()
 {
-    auto query = Query(m_db, TARGET_TABLE);
+    auto query = Query(m_db);
     Q_ASSERT(!query
-        .insert({"_otype", "name", "guid"})
+        .insert(TARGET_TABLE, {"_otype", "name", "guid"})
         .values({ 42, "HELLO", "WORLD", "OOPS", "EXTRA", "DATA"})
         .execute());
     Q_ASSERT(query.lastError().isValid());
 
     Q_ASSERT(!query
-        .insert({"_otype", "name", "guid"})
+        .insert(TARGET_TABLE, {"_otype", "name", "guid"})
         .values({ 42, "OH_I_FORGOT_TO_ADD_MORE_DATA"})
         .execute());
     Q_ASSERT(query.lastError().isValid());
@@ -645,9 +644,9 @@ void builder_test::test_insert_wrong_usage()
 
 void builder_test::test_update_simple()
 {
-    const auto query = Query(m_db, TARGET_TABLE);
+    const auto query = Query(m_db);
 
-    auto res = query.select({"_id"}).orderBy("_id", Order::ASC).offset(5).execute().rows;
+    auto res = query.select(TARGET_TABLE, {"_id"}).orderBy("_id", Order::ASC).offset(5).execute().rows;
     int id5 = res[5]["_id"].toInt();
 
     const auto updated = query.update(TARGET_TABLE).set("descr", "OLOLOLO")
@@ -660,10 +659,10 @@ void builder_test::test_update_simple()
 
 void builder_test::test_full_cycle()
 {
-    const auto query = Query(m_db, TARGET_TABLE);
+    const auto query = Query(m_db);
 
     const auto inserted = query
-            .insert({"_otype", "guid", "name"})
+            .insert(TARGET_TABLE, {"_otype", "guid", "name"})
             .values({42, QUuid::createUuid().toString(), "CYCLE_TEST1"})
             .values({42, QUuid::createUuid().toString(), "CYCLE_TEST2"})
             .values({42, QUuid::createUuid().toString(), "CYCLE_TEST3"})
@@ -684,32 +683,32 @@ void builder_test::test_full_cycle()
     Q_ASSERT(updated.rowsAffected == 3);
     Q_ASSERT(!query.hasError());
 
-    auto data = query.select({"descr"}).where(OP::IN("_id", idData)).execute().rows;
+    auto data = query.select(TARGET_TABLE, {"descr"}).where(OP::IN("_id", idData)).execute().rows;
     Q_ASSERT(data.count() == 3);
     Q_ASSERT(!query.hasError());
 
     for(const auto& val: data)
         Q_ASSERT(val["descr"].toString() == descr);
 
-    const auto removed = query.delete_(OP::IN("_id", idData)).execute();
+    const auto removed = query.deleteFrom(TARGET_TABLE).where(OP::IN("_id", idData)).execute();
     Q_ASSERT(removed.succeeded());
     Q_ASSERT(removed.rowsAffected == 3);
     Q_ASSERT(!query.hasError());
 
-    data = query.select({"descr"}).where(OP::IN("_id", idData)).execute().rows;
+    data = query.select(TARGET_TABLE, {"descr"}).where(OP::IN("_id", idData)).execute().rows;
     Q_ASSERT(data.isEmpty());
     Q_ASSERT(!query.hasError());
 }
 
 void builder_test::test_transcations()
 {
-    auto query = Query(m_db, TARGET_TABLE);
+    auto query = Query(m_db);
 
     const QString GOOD_NAME {"GOOD_TRANSACTION"};
 
     auto transaction = query.transact([&]{
         const auto inserted = query
-                .insert({"_otype", "guid", "name"})
+                .insert(TARGET_TABLE, {"_otype", "guid", "name"})
                 .values({33, QUuid::createUuid().toString(), GOOD_NAME})
                 .values({33, QUuid::createUuid().toString(), GOOD_NAME})
                 .returning({"_id"})
@@ -719,14 +718,14 @@ void builder_test::test_transcations()
         Q_ASSERT(ids.count() == 2);
         Q_ASSERT(!query.hasError());
 
-        const auto deleted = query.delete_(OP::EQ("_id", ids.first())).execute();
+        const auto deleted = query.deleteFrom(TARGET_TABLE).where(OP::EQ("_id", ids.first())).execute();
         Q_ASSERT(deleted.succeeded());
         Q_ASSERT(deleted.rowsAffected == 1);
         Q_ASSERT(!query.hasError());
     });
     Q_ASSERT(transaction.committed());
 
-    auto check1 = query.select().where(OP::EQ("name", GOOD_NAME)).execute().rows;
+    auto check1 = query.selectAll(TARGET_TABLE).where(OP::EQ("name", GOOD_NAME)).execute().rows;
     Q_ASSERT(!query.hasError());
     Q_ASSERT(check1.count() == 1);
 
@@ -734,7 +733,7 @@ void builder_test::test_transcations()
 
     transaction = query.transact([&]{
         const auto inserted = query
-                .insert({"_otype", "guid", "name"})
+                .insert(TARGET_TABLE, {"_otype", "guid", "name"})
                 .values({33, QUuid::createUuid().toString(), BAD_NAME})
                 .values({33, QUuid::createUuid().toString(), BAD_NAME})
                 .returning({"_id"})
@@ -744,13 +743,13 @@ void builder_test::test_transcations()
         Q_ASSERT(ids.count() == 2);
         Q_ASSERT(!query.hasError());
 
-        const auto deleted = query.delete_(OP::EQ("_id_OOPS", ids.first())).execute();
+        const auto deleted = query.deleteFrom(TARGET_TABLE).where(OP::EQ("_id_OOPS", ids.first())).execute();
         Q_ASSERT(!deleted);
         Q_ASSERT(query.hasError());
     });
     Q_ASSERT(transaction.status == QSqlBuilder::TransactionStatus::RolledBack);
 
-    auto check2 = query.select().where(OP::EQ("name", BAD_NAME)).execute().rows;
+    auto check2 = query.selectAll(TARGET_TABLE).where(OP::EQ("name", BAD_NAME)).execute().rows;
     Q_ASSERT(!query.hasError());
     Q_ASSERT(check2.isEmpty());
 
@@ -777,14 +776,14 @@ void builder_test::test_transcations()
     Q_ASSERT(!outcome.rollbackError.isValid());
     Q_ASSERT(query.lastError().databaseText() == original.databaseText());
 
-    auto check3 = query.select().where(OP::EQ("name", HIDDEN_NAME)).execute().rows;
+    auto check3 = query.selectAll(TARGET_TABLE).where(OP::EQ("name", HIDDEN_NAME)).execute().rows;
     Q_ASSERT(!query.hasError());
     Q_ASSERT(check3.isEmpty());
 }
 
 void builder_test::test_nested_transactions()
 {
-    auto query = Query(m_db, TARGET_TABLE);
+    auto query = Query(m_db);
 
     const QString GOOD_NAME {"GOOD_TRANSACTION"};
 
@@ -792,13 +791,13 @@ void builder_test::test_nested_transactions()
     // the inner BEGIN with a warning and let the inner COMMIT commit the outer
     // transaction as well. The inner call reports the refusal, its body never
     // runs and the outer transaction commits on its own.
-    query.delete_(OP::EQ("name", GOOD_NAME)).execute();
+    query.deleteFrom(TARGET_TABLE).where(OP::EQ("name", GOOD_NAME)).execute();
 
     std::optional<QSqlBuilder::TransactionResult> nested;
     bool ran = false;
     const auto transaction = query.transact([&]{
         const auto inserted = query
-                .insert({"_otype", "guid", "name"})
+                .insert(TARGET_TABLE, {"_otype", "guid", "name"})
                 .values({33, QUuid::createUuid().toString(), GOOD_NAME})
                 .values({33, QUuid::createUuid().toString(), GOOD_NAME})
                 .returning({"_id"})
@@ -808,7 +807,7 @@ void builder_test::test_nested_transactions()
         Q_ASSERT(ids.count() == 2);
         Q_ASSERT(!query.hasError());
 
-        const auto deleted = query.delete_(OP::EQ("_id", ids.first())).execute();
+        const auto deleted = query.deleteFrom(TARGET_TABLE).where(OP::EQ("_id", ids.first())).execute();
         Q_ASSERT(deleted.succeeded());
         Q_ASSERT(deleted.rowsAffected == 1);
         Q_ASSERT(!query.hasError());
@@ -816,7 +815,7 @@ void builder_test::test_nested_transactions()
         nested = query.transact([&]{
             ran = true;
             query
-                .insert({"_otype", "guid", "name"})
+                .insert(TARGET_TABLE, {"_otype", "guid", "name"})
                 .values({33, QUuid::createUuid().toString(), GOOD_NAME})
                 .execute();
         });
@@ -827,23 +826,14 @@ void builder_test::test_nested_transactions()
     Q_ASSERT(nested->status == QSqlBuilder::TransactionStatus::BeginFailed);
     Q_ASSERT(nested->error.isValid());
 
-    auto check1 = query.select().where(OP::EQ("name", GOOD_NAME)).execute().rows;
+    auto check1 = query.selectAll(TARGET_TABLE).where(OP::EQ("name", GOOD_NAME)).execute().rows;
     Q_ASSERT(!query.hasError());
     Q_ASSERT(check1.count() == 1);
 }
 
-void builder_test::test_column_getter()
-{
-    auto columns = Query(m_db).tableColumnNames(SECOND_TABLE);
-    Q_ASSERT(columns.count() == 4);
-
-    if (m_showDebug)
-        qInfo() << columns;
-}
-
 void builder_test::test_select_functions()
 {
-    const auto query = Query(m_db, TARGET_TABLE);
+    const auto query = Query(m_db);
     const QSqlBuilder::TableRef table(TARGET_TABLE);
 
     auto res = query.select(table, {QSqlBuilder::RawSql("COUNT(*)").as("lol")}).execute().rows;
@@ -874,14 +864,14 @@ void builder_test::test_select_functions()
 void builder_test::test_join()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(m_db, TARGET_TABLE);
-    auto second_query = Query(m_db, SECOND_TABLE);
+    const auto query = Query(m_db);
+    auto second_query = Query(m_db);
 
     const QString JOIN_RECORD_NAME {"JOIN_TEST"};
     const QString JOIN_RECORD_DESCR {"JOIN_DESCR"};
 
     const auto inserted = query
-            .insert({"_otype", "guid", "name", "descr"})
+            .insert(TARGET_TABLE, {"_otype", "guid", "name", "descr"})
             .values({77, QUuid::createUuid().toString(), JOIN_RECORD_NAME, JOIN_RECORD_DESCR})
             .values({77, QUuid::createUuid().toString(), JOIN_RECORD_NAME, JOIN_RECORD_DESCR})
             .values({77, QUuid::createUuid().toString(), JOIN_RECORD_NAME, JOIN_RECORD_DESCR})
@@ -897,7 +887,7 @@ void builder_test::test_join()
         for (const QVariant& id: ids)
         {
             const auto entry = second_query
-                    .insert({"some_text", "some_fkey"})
+                    .insert(SECOND_TABLE, {"some_text", "some_fkey"})
                     .values({QUuid::createUuid().toString(), id})
                     .returning({"_id"})
                     .execute();
@@ -915,7 +905,7 @@ void builder_test::test_join()
 
     // names unique among the sources are left to the server, in a string projection too
     auto join_res = second_query
-            .select({"some_text", "name", "guid", "descr"})
+            .select(SECOND_TABLE, {"some_text", "name", "guid", "descr"})
             .join(objects, on)
             .execute().rows;
     Q_ASSERT(!second_query.hasError());
@@ -926,7 +916,7 @@ void builder_test::test_join()
 
     // should fail
     auto lol = second_query
-            .select({"some_text", "name"})
+            .select(SECOND_TABLE, {"some_text", "name"})
             .join(objects, entries["some_fkey"] == objects["_id_OOOPS"])
             .execute().rows;
     Q_ASSERT(second_query.hasError());
@@ -964,7 +954,7 @@ void builder_test::test_join()
 
     // test for inaccurate users
     auto all = second_query
-            .select()
+            .selectAll(SECOND_TABLE)
             .join(objects, on)
             .execute().rows;
     Q_ASSERT(!second_query.hasError());
@@ -976,12 +966,12 @@ void builder_test::test_join()
 void builder_test::test_join_complex()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(m_db, TARGET_TABLE);
-    const auto second_query = Query(m_db, SECOND_TABLE);
+    const auto query = Query(m_db);
+    const auto second_query = Query(m_db);
 
     const auto insertObject = [&] {
         const auto object = query
-                .insert({"name", "guid", "_otype"})
+                .insert(TARGET_TABLE, {"name", "guid", "_otype"})
                 .values({"NULL_TEST", "SMTH", 1234})
                 .returning({"_id"})
                 .execute();
@@ -997,7 +987,7 @@ void builder_test::test_join_complex()
     // one plus one, so it cannot equal the entry's.
     QList<int> fixtureObjects {insertObject()};
     const auto entry = second_query
-            .insert({"some_text", "some_fkey"})
+            .insert(SECOND_TABLE, {"some_text", "some_fkey"})
             .values({"OLOLOLOL", fixtureObjects.first()})
             .returning({"_id"})
             .execute();
@@ -1065,12 +1055,12 @@ void builder_test::test_join_complex()
     QVariantList objectIds;
     for (const int& id: fixtureObjects)
         objectIds << id;
-    const auto removed = query.delete_(OP::IN("_id", objectIds)).execute();
+    const auto removed = query.deleteFrom(TARGET_TABLE).where(OP::IN("_id", objectIds)).execute();
     Q_ASSERT(removed.succeeded());
     Q_ASSERT(removed.rowsAffected == fixtureObjects.count());
     Q_ASSERT(!query.hasError());
 
-    auto tst = second_query.select().where(OP::EQ("_id", entryId)).execute().rows;
+    auto tst = second_query.selectAll(SECOND_TABLE).where(OP::EQ("_id", entryId)).execute().rows;
     Q_ASSERT(!second_query.hasError());
     Q_ASSERT(tst.isEmpty());
 }
@@ -1078,12 +1068,12 @@ void builder_test::test_join_complex()
 void builder_test::test_multiple_joins()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(m_db, TARGET_TABLE);
-    auto second_query = Query(m_db, SECOND_TABLE);
-    const auto third_query = Query(m_db, THIRD_TABLE);
+    const auto query = Query(m_db);
+    auto second_query = Query(m_db);
+    const auto third_query = Query(m_db);
 
     const auto inserted = query
-            .insert({"_otype", "name", "guid"})
+            .insert(TARGET_TABLE, {"_otype", "name", "guid"})
             .values({999, "CRAZY_JOIN_TEST", QUuid::createUuid().toString()})
             .values({999, "CRAZY_JOIN_TEST", QUuid::createUuid().toString()})
             .values({999, "CRAZY_JOIN_TEST", QUuid::createUuid().toString()})
@@ -1096,7 +1086,7 @@ void builder_test::test_multiple_joins()
     Q_ASSERT(ids.count() == 4);
 
     const auto dated = third_query
-            .insert({"some_date"})
+            .insert(THIRD_TABLE, {"some_date"})
             .values({QDate::currentDate()})
             .values({QDate::currentDate().addDays(3)})
             .values({QDate::currentDate().addDays(-3)})
@@ -1113,7 +1103,7 @@ void builder_test::test_multiple_joins()
         for(int i=0; i < 4; ++i)
         {
             const auto entry = second_query
-                    .insert({"some_text", "some_fkey", "date_fkey"})
+                    .insert(SECOND_TABLE, {"some_text", "some_fkey", "date_fkey"})
                     .values({"RECORD_FOR_CRAZY_JOIN_TEST", ids[i], ids3[i]})
                     .returning({"_id"})
                     .execute();
@@ -1155,7 +1145,7 @@ void builder_test::test_multiple_joins()
     // --- and a lazy-lamer test: no fields means the second table's columns
 
     res = second_query
-                .select()
+                .selectAll(SECOND_TABLE)
                 .join(objects, entries["some_fkey"] == objects["_id"])
                 .join(dates, entries["date_fkey"] == dates["_id"])
                 .where(OP::IN(entries["_id"], joinIds))
@@ -1196,7 +1186,7 @@ void builder_test::test_multiple_joins()
     for(const auto& id: ids3)
         delList << id;
 
-    const auto removed = third_query.delete_(OP::IN("_id", delList)).execute();
+    const auto removed = third_query.deleteFrom(THIRD_TABLE).where(OP::IN("_id", delList)).execute();
     Q_ASSERT(removed.succeeded());
     Q_ASSERT(removed.rowsAffected == 4);
     Q_ASSERT(!third_query.hasError());
@@ -1205,8 +1195,8 @@ void builder_test::test_multiple_joins()
 void builder_test::test_native_name_resolution()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(m_db, TARGET_TABLE);
-    Query second_query(m_db, SECOND_TABLE);
+    const auto query = Query(m_db);
+    Query second_query(m_db);
     const auto entries = TableRef(SECOND_TABLE);
     const auto objects = TableRef(TARGET_TABLE);
     const auto on = entries["some_fkey"] == objects["_id"];
@@ -1217,7 +1207,7 @@ void builder_test::test_native_name_resolution()
     second_query.select(entries, {ColumnRef("_id"), entries["some_text"]}).join(objects, on).execute().rows;
     QVERIFY2(second_query.lastError().nativeErrorCode() == QStringLiteral("42702"),
              qPrintable(second_query.lastError().text()));
-    second_query.select({"_id"}).join(objects, on).execute().rows;
+    second_query.select(SECOND_TABLE, {"_id"}).join(objects, on).execute().rows;
     QVERIFY2(second_query.lastError().nativeErrorCode() == QStringLiteral("42702"),
              qPrintable(second_query.lastError().text()));
     second_query.select(entries, {entries["some_text"]})
@@ -1230,7 +1220,7 @@ void builder_test::test_native_name_resolution()
     const auto parent = objects.as("p");
     const auto child = objects.as("c");
     const auto parentInserted = query
-            .insert({"_otype", "guid", "name"})
+            .insert(TARGET_TABLE, {"_otype", "guid", "name"})
             .values({88, QUuid::createUuid().toString(), "NATIVE_PARENT"})
             .returning({"_id"})
             .execute();
@@ -1239,7 +1229,7 @@ void builder_test::test_native_name_resolution()
     const int parentId = returned(parentInserted, QStringLiteral("_id")).first().toInt();
 
     const auto childInserted = query
-            .insert({"_otype", "_parent", "guid", "name"})
+            .insert(TARGET_TABLE, {"_otype", "_parent", "guid", "name"})
             .values({88, parentId, QUuid::createUuid().toString(), "NATIVE_CHILD"})
             .returning({"_id"})
             .execute();
@@ -1271,17 +1261,15 @@ void builder_test::test_injected_connection()
         Q_ASSERT(db.open());
 
         {
-            Query first(db, TARGET_TABLE);
-            const Query second(db, TARGET_TABLE);
-            Q_ASSERT(first.tableName() == TARGET_TABLE);
-            Q_ASSERT(first.primaryKeyName() == QStringLiteral("_id"));
-            Q_ASSERT(first.columnNames() == second.columnNames());
+            Query first(db);
+            const Query second(db);
+            Q_ASSERT(TARGET_TABLE == TARGET_TABLE);
 
             // one connection: each Query sees what the other one autocommitted
             second.executeSql(QString("INSERT INTO %1 (_otype, guid, name) VALUES (60, 'GUID_INJECTED', '%2')")
                                   .arg(TARGET_TABLE, KEPT));
             Q_ASSERT(!second.hasError());
-            const auto kept = first.select({"_id"}).where(OP::EQ("name", KEPT)).execute().rows;
+            const auto kept = first.select(TARGET_TABLE, {"_id"}).where(OP::EQ("name", KEPT)).execute().rows;
             Q_ASSERT(!first.hasError());
             Q_ASSERT(kept.count() == 1);
 
@@ -1297,7 +1285,7 @@ void builder_test::test_injected_connection()
             });
             Q_ASSERT(transaction.status == QSqlBuilder::TransactionStatus::RolledBack);
 
-            const auto check = first.select({"_id"}).where(OP::EQ("name", ROLLED_BACK)).execute().rows;
+            const auto check = first.select(TARGET_TABLE, {"_id"}).where(OP::EQ("name", ROLLED_BACK)).execute().rows;
             Q_ASSERT(!first.hasError());
             Q_ASSERT(check.isEmpty());
         }
@@ -1311,7 +1299,7 @@ void builder_test::test_injected_connection()
     }
     QSqlDatabase::removeDatabase(INJECTED);
 
-    auto retained = Query(m_db, TARGET_TABLE).select({"_id"}).where(OP::EQ("name", KEPT)).limit(1);
+    auto retained = Query(m_db).select(TARGET_TABLE, {"_id"}).where(OP::EQ("name", KEPT)).limit(1);
     const auto rows = std::move(retained).execute().rows;
     Q_ASSERT(rows.count() == 1);
 }

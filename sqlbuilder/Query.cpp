@@ -12,7 +12,6 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QSqlDriver>
-#include <QSqlIndex>
 #include <QThread>
 
 #include <QDebug>
@@ -279,7 +278,7 @@ QSqlQuery QueryContext::executeSql(const QString& sql, const QVariantList& bindi
 }
 
 QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
-    const QSqlBuilder::CompilationResult& compilation, ResultColumns columns, bool fromConnection)
+    const QSqlBuilder::CompilationResult& compilation, ResultColumns columns)
 {
     using namespace QSqlBuilder;
     using namespace QSqlBuilderInternal;
@@ -287,11 +286,6 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
 
     if (const QSqlError refused = transactionFailure(); refused.isValid())
         return {Status::TransactionFailed, m_lastError = refused};
-
-    // Read off the connection before it could be compiled: with no usable connection
-    // there is no compilation to blame
-    if (fromConnection && !checkConnection())
-        return {Status::ConnectionError, recordFailure(m_lastError)};
 
     if (const auto* error = std::get_if<CompileError>(&compilation))
         return {Status::CompileError, recordFailure(
@@ -353,35 +347,14 @@ QSqlBuilderInternal::PreparedResult QueryContext::performCompiled(
     return result;
 }
 
-QStringList QueryContext::tableColumnNames(const QString& tableName) const
-{
-    QStringList result;
-
-    if (!connectionProblem().isNull() || transactionFailure().isValid())
-        return result;
-
-    const QSqlRecord columns = m_DB.record(tableName);
-    for(int i = 0; i < columns.count(); ++i)
-        result << columns.fieldName(i);
-
-    return result;
-}
-
-QString QueryContext::primaryKeyName(const QString& tableName) const
-{
-    if (!connectionProblem().isNull() || transactionFailure().isValid())
-        return {};
-    return m_DB.primaryIndex(tableName).fieldName(0);
-}
-
 /**********************************************************************************/
 
-Query::Query(const QSqlDatabase& db, const QString& tableName, const QString& pkey)
-    : impl(QueryContext::borrowed(db)), m_tableName(tableName), m_primaryKey(pkey)
+Query::Query(const QSqlDatabase& db)
+    : impl(QueryContext::borrowed(db))
 { }
 
-Query::Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect, const QString& tableName, const QString& pkey)
-    : impl(QueryContext::borrowed(db, dialect)), m_tableName(tableName), m_primaryKey(pkey)
+Query::Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect)
+    : impl(QueryContext::borrowed(db, dialect))
 { }
 
 Query::~Query() = default;
@@ -424,33 +397,6 @@ bool Query::hasError() const
     return contextOf(this)->m_lastError.isValid();
 }
 
-QString Query::tableName() const
-{
-    contextOf(this);
-    return m_tableName;
-}
-
-QString Query::primaryKeyName() const
-{
-    const auto context = contextOf(this);
-    return m_primaryKey.isEmpty() ? context->primaryKeyName(m_tableName) : m_primaryKey;
-}
-
-QStringList Query::columnNames() const
-{
-    return tableColumnNames(m_tableName);
-}
-
-QStringList Query::tableColumnNames(const QString& tableName) const
-{
-    return contextOf(this)->tableColumnNames(tableName);
-}
-
-Selector Query::select(const QStringList& fields) const
-{
-    return Selector(this, fields);
-}
-
 Selector Query::select(const QString& table, const QStringList& fields) const
 {
     QList<QSqlBuilder::Projection> projection;
@@ -462,7 +408,7 @@ Selector Query::select(const QString& table, const QStringList& fields) const
 
 Selector Query::select(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields) const
 {
-    return Selector(this, std::move(table), std::move(fields));
+    return Selector(contextOf(this), std::move(table), std::move(fields));
 }
 
 Selector Query::selectAll(const QString& table) const
@@ -472,12 +418,7 @@ Selector Query::selectAll(const QString& table) const
 
 Selector Query::selectAll(QSqlBuilder::TableRef table) const
 {
-    return Selector(this, std::move(table));
-}
-
-Inserter Query::insert(const QStringList& fields) const
-{
-    return Inserter(this, fields);
+    return Selector(contextOf(this), std::move(table));
 }
 
 Inserter Query::insert(const QString& table, const QStringList& fields) const
@@ -488,11 +429,6 @@ Inserter Query::insert(const QString& table, const QStringList& fields) const
 Inserter Query::insert(QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields) const
 {
     return Inserter(contextOf(this), std::move(table), std::move(fields));
-}
-
-Deleter Query::delete_(OP::Clause&& whereClause) const
-{
-    return Deleter(this, std::forward<OP::Clause>(whereClause));
 }
 
 Deleter Query::deleteFrom(const QString& table) const

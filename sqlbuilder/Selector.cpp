@@ -1,5 +1,4 @@
 #include "Selector.h"
-#include "Query.h"
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -33,7 +32,6 @@ struct Selector::SelectorPrivate
 
     TableRef table;
     QList<Projection> fields;
-    QString legacyName;
     std::optional<OP::Clause> where;
     QList<SortTerm> sorts;    // in call order; none until orderBy() is called
     QList<Term> groups;
@@ -44,25 +42,6 @@ struct Selector::SelectorPrivate
     QList<JoinPart> joins;
     bool selectAll = false;
 
-    // The table-bound form of a connected Query: a trusted SQL target string, and names
-    // that are a plain or a dotted identifier path, or * for every column
-    static std::unique_ptr<SelectorPrivate> fromLegacy(const QString& table, const QStringList& fields)
-    {
-        QList<Projection> projection;
-        for (const QString& field : fields)
-        {
-            if (field == QLatin1String("*"))
-                projection.append(RawSql(field));
-            else
-                projection.append(ColumnRef::qualified(parseSimpleName(field)));
-        }
-
-        auto parts = parseSimpleName(table);
-        const QString legacyName = parts.isEmpty() ? QString() : table;
-        return std::unique_ptr<SelectorPrivate>(
-            new SelectorPrivate{TableRef::qualified(std::move(parts)), std::move(projection), legacyName});
-    }
-
     // Names as the shorthand takes them: each one identifier
     static std::unique_ptr<SelectorPrivate> fromNames(const QString& table, const QStringList& fields)
     {
@@ -71,17 +50,7 @@ struct Selector::SelectorPrivate
             projection.append(ColumnRef(field));
         return std::unique_ptr<SelectorPrivate>(new SelectorPrivate{TableRef(table), std::move(projection)});
     }
-
-    // An omitted projection is the only thing a table's metadata supplies.
-    bool needsMetadata() const
-    {
-        return !legacyName.isEmpty() && fields.isEmpty();
-    }
 };
-
-Selector::Selector(const Query* q, const QStringList& fields)
-    : m_context(Query::contextOf(q)), impl(SelectorPrivate::fromLegacy(q->m_tableName, fields))
-{ }
 
 Selector::Selector(const QString& table, const QStringList& fields)
     : impl(SelectorPrivate::fromNames(table, fields))
@@ -91,14 +60,13 @@ Selector::Selector(TableRef table, QList<Projection> fields)
     : impl(new SelectorPrivate{std::move(table), std::move(fields)})
 { }
 
-Selector::Selector(const Query* q, TableRef table, QList<Projection> fields)
-    : Selector(std::move(table), std::move(fields))
-{
-    m_context = Query::contextOf(q);
-}
+Selector::Selector(std::shared_ptr<QueryContext> context, TableRef table, QList<Projection> fields)
+    : m_context(std::move(context))
+    , impl(new SelectorPrivate{std::move(table), std::move(fields)})
+{ }
 
-Selector::Selector(const Query* q, TableRef table)
-    : Selector(q, std::move(table), {})
+Selector::Selector(std::shared_ptr<QueryContext> context, TableRef table)
+    : Selector(std::move(context), std::move(table), {})
 {
     impl->selectAll = true;
 }
@@ -201,27 +169,11 @@ QSqlBuilder::CompilationResult Selector::build(Dialect dialect) const
 
 QSqlBuilder::CompilationResult Selector::build(const DialectTraits& traits) const
 {
-    auto fields = impl->fields;
-    if (m_context && impl->needsMetadata())
-    {
-        const auto error = m_context->connectionError();
-        if (error.isValid())
-            return QSqlBuilder::CompileError{error.databaseText()};
+    if (impl->fields.isEmpty() && !impl->selectAll)
+        return QSqlBuilder::CompileError{QStringLiteral(
+            "SELECT requires a projection: name the columns, or every column with selectAll()")};
 
-        // Discovered in the base table, so qualified with it whatever is joined
-        const auto baseQualifier = ReferenceRenderer::qualifier(impl->table);
-        for (const QString& name : m_context->tableColumnNames(impl->legacyName))
-        {
-            QStringList parts = baseQualifier;
-            parts.append(name);
-            fields.append(ColumnRef::qualified(std::move(parts)));
-        }
-    }
-
-    if (fields.isEmpty() && !impl->selectAll)
-        return QSqlBuilder::CompileError{QStringLiteral("SELECT requires an explicit or discoverable projection")};
-
-    return compile(fields, traits);
+    return compile(impl->fields, traits);
 }
 
 QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields, const DialectTraits& traits) const
@@ -378,10 +330,7 @@ QSqlBuilder::SelectResult Selector::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
 
-    // The implicit projection is read from the connection, so an unusable one is
-    // reported as what it is, before the compilation that could not happen
-    const auto executed = context.performCompiled(build(), QueryContext::ResultColumns::UniqueNames,
-                                                  impl->needsMetadata());
+    const auto executed = context.performCompiled(build(), QueryContext::ResultColumns::UniqueNames);
 
     QSqlBuilder::SelectResult result{executed.status, executed.error, {}};
     result.rows.reserve(executed.rows.size());

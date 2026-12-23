@@ -9,7 +9,6 @@
 #include "InsertResult.h"
 #include "SqlReferences.h"
 
-QT_FORWARD_DECLARE_CLASS(Query)
 QT_FORWARD_DECLARE_CLASS(InserterPerformer)
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
@@ -31,15 +30,6 @@ class Inserter
 {
     Q_DISABLE_COPY(Inserter)
 public:
-    /*!
-     * \brief Inserter  -- constructor, obviously
-     * \param q         -- the Query class, that created it. It is only read here: the generator
-     *                     keeps a shared execution context, not the Query pointer, and stays
-     *                     valid after the Query is destroyed or moved from
-     * \param fields    -- list of column names in INSERT INTO tbl (...)
-     */
-    Inserter(const Query* q, const QStringList& fields);
-
     /*!
      * \brief Inserter  -- the offline form, compiled with build(); build() takes a dialect,
      *                     PostgreSQL by default

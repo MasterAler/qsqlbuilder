@@ -110,19 +110,6 @@ namespace QSqlBuilderInternal {
 
 using namespace QSqlBuilder;
 
-QStringList parseSimpleName(const QString& name)
-{
-    const auto parts = name.split(QLatin1Char('.'));
-    for (const QString& part : parts)
-    {
-        if (part.isEmpty() || (!part.front().isLetter() && part.front() != QLatin1Char('_')))
-            return {};
-        for (const QChar ch : part)
-            if (!ch.isLetterOrNumber() && ch != QLatin1Char('_'))
-                return {};
-    }
-    return parts;
-}
 
 SqlFragment ReferenceRenderer::identifier(const QStringList& parts, IdentifierQuotes quotes)
 {

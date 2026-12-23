@@ -1,5 +1,4 @@
 #include "Inserter.h"
-#include "Query.h"
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -29,10 +28,6 @@ QList<ColumnRef> bareReferences(const QStringList& names)
     return fields;
 }
 }
-
-Inserter::Inserter(const Query* q, const QStringList& fields)
-    : Inserter(Query::contextOf(q), QSqlBuilder::TableRef(q->m_tableName), fields)
-{ }
 
 Inserter::Inserter(const QString& table, const QStringList& fields)
     : Inserter(nullptr, QSqlBuilder::TableRef(table), fields)

@@ -5,7 +5,6 @@
 
 #include "ExecutionResult.h"
 #include "Where.h"
-QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
 
@@ -21,15 +20,6 @@ class Deleter
 {
     Q_DISABLE_COPY(Deleter)
 public:
-    /*!
-     * \brief Deleter       -- constructs the generator over the Query's table
-     * \param q             -- the Query class, that created it. It is only read here: the generator
-     *                         keeps a shared execution context, not the Query pointer, and stays
-     *                         valid after the Query is destroyed or moved from
-     * \param whereClause   -- "WHERE ..." clause (see OP namespace for details)
-     */
-    Deleter(const Query* q, OP::Clause&& whereClause);
-
     /*!
      * \brief Deleter   -- the structured form for where() and allRows(), compiled offline;
      *                     a Query hands over the connection with delete_(table)
@@ -69,7 +59,6 @@ public:
 private:
     friend class Query;
     Deleter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
-    Deleter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, OP::Clause&& whereClause);
     QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
     struct DeleterPrivate;
     std::shared_ptr<QueryContext> m_context;

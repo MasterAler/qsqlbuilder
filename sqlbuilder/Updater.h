@@ -7,7 +7,6 @@
 
 #include "ExecutionResult.h"
 #include "Where.h"
-QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
 

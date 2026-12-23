@@ -5,7 +5,6 @@
 
 #include "Where.h"
 #include "SelectResult.h"
-QT_FORWARD_DECLARE_CLASS(Query)
 struct QueryContext;
 namespace QSqlBuilderInternal { struct DialectTraits; }
 
@@ -70,15 +69,6 @@ class Selector
 {
     Q_DISABLE_COPY(Selector)
 public:
-    /*!
-     * \brief Selector  -- constructor of the generator, don't use it manually
-     * \param q         -- the Query class, that created it. It is only read here: the generator
-     *                     keeps a shared execution context, not the Query pointer, and stays
-     *                     valid after the Query is destroyed or moved from
-     * \param fields    --list of column names in SELECT ... FROM
-     */
-    explicit Selector(const Query* q, const QStringList& fields);
-
     /*!
      * \brief Selector  -- the offline shorthand: compiled with build(), PostgreSQL by default,
      *                     or with build(dialect)
@@ -181,8 +171,8 @@ public:
 
 private:
     friend class Query;
-    Selector(const Query* q, QSqlBuilder::TableRef table);
-    Selector(const Query* q, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
+    Selector(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
+    Selector(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
     QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,
                                          const QSqlBuilderInternal::DialectTraits& traits) const;

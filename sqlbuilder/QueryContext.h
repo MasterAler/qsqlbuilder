@@ -99,23 +99,8 @@ struct QueryContext
 
     enum class ResultColumns { Ordered, UniqueNames };
 
-    /*!
-     * \brief performCompiled -- executes a compiled statement with typed bindings.
-     * \param fromConnection  -- the statement is read off the connection before it
-     *                         can be compiled, as a SELECT with an implicit projection
-     *                         is: an unusable connection then fails it as such, before
-     *                         the compilation that could not take place is looked at
-     */
     QSqlBuilderInternal::PreparedResult performCompiled(
-        const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered,
-        bool fromConnection = false);
-
-    /*!
-     * \brief tableColumnNames -- list of columns of an arbitrary table, empty
-     * if the table does not exist or the connection cannot be used
-     */
-    QStringList tableColumnNames(const QString& tableName) const;
-    QString primaryKeyName(const QString& tableName) const;
+        const QSqlBuilder::CompilationResult& compilation, ResultColumns columns = ResultColumns::Ordered);
 
     /*!
      * \brief connectionError -- invalid QSqlError if the connection can be used

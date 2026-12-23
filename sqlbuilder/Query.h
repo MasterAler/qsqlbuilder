@@ -29,8 +29,9 @@ QT_FORWARD_DECLARE_CLASS(Inserter)
 /*!
  * \brief The Query class
  * is the prime class, that manages everything and creates query classes.
- * It binds a database connection to a target table, performs SQL and provides
- * access to all the other rvalue-only generators. They are rvalue-only,
+ * It represents the caller's open connection, executes raw SQL and provides
+ * access to all the other rvalue-only generators. Each operation names its
+ * own table. They are rvalue-only,
  * because reusing them is undefined in terms of common sense, but you can reuse this Query class.
  *
  * Generators keep the execution context alive, not the Query object: a builder stored
@@ -44,18 +45,15 @@ class Query
     Q_DISABLE_COPY(Query)
 public:
     /*!
-     * \brief Query     -- binds the caller's connection to tableName
+     * \brief Query     -- represents the caller's connection
      * \param db        -- a valid, open connection; it is borrowed and must stay open
      *                     while the Query and the generators created from it are used
-     * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- the key primaryKeyName() reports without asking the database
      * \throws std::invalid_argument if db is invalid, closed or its dialect cannot be resolved
      * \throws std::runtime_error if the driver of db belongs to another thread
      *                     or its thread is already gone
      */
-    Query(const QSqlDatabase& db, const QString& tableName = QString(), const QString& pkey = QString());
-    Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect,
-          const QString& tableName = QString(), const QString& pkey = QString());
+    Query(const QSqlDatabase& db);
+    Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect);
 
     ~Query();
 
@@ -74,11 +72,10 @@ public:
 
     /*!
      * \brief select    -- creates SELECT query generator
-     * \param fields    -- column names in SELECT ... FROM
+     * \param table     -- the table to read; the string is one identifier
+     * \param fields    -- column names in SELECT ... FROM, one identifier each
      * \return          -- select generator
      */
-    Selector select(const QStringList& fields = QStringList()) const;
-    // Compile an explicit source and projection without schema metadata.
     Selector select(const QString& table, const QStringList& fields) const;
     Selector select(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields) const;
     Selector selectAll(const QString& table) const;
@@ -86,17 +83,17 @@ public:
 
     /*!
      * \brief insert    -- creates INSERT query generator
-     * \param fields    -- column names in INSERT INTO tbl (...)
+     * \param table     -- the table to write; the string is one identifier
+     * \param fields    -- column names in INSERT INTO tbl (...), one identifier each
      * \return          -- insert query generator
      */
-    Inserter insert(const QStringList& fields) const;
     Inserter insert(const QString& table, const QStringList& fields) const;
     Inserter insert(QSqlBuilder::TableRef table, QList<QSqlBuilder::ColumnRef> fields) const;
 
     // A typed INSERT into `table` of the declared columns, in the order given: values() then
     // takes one value per column, by the rules of the column's comparisons, and sqlNull.
     // A declared table stands in for its TableRef. A template: a braced list deduces nothing,
-    // so insert({"name"}) keeps finding the QStringList form alone.
+    // so insert("table", {"name"}) keeps finding the QStringList form alone.
     template <typename Table, typename... Columns,
               std::enable_if_t<QSqlBuilderInternal::typedInsert<Table, Columns...>, int> = 0>
     QSqlBuilder::TypedInserter<typename Columns::value_type...> insert(Table&& table, const Columns&... columns) const;
@@ -124,11 +121,9 @@ public:
     }
 
     /*!
-     * \brief delete_       -- creates DELETE query generator over the Query's table
-     * \param whereClause   -- "WHERE ..." clause (see OP namespace for details)
-     * \return              -- delete query generator
+     * \brief deleteFrom  -- creates DELETE query generator for `table`; the string is one identifier
+     * \return            -- delete generator: it takes where() or allRows()
      */
-    Deleter  delete_(OP::Clause&& whereClause) const;
     Deleter deleteFrom(const QString& table) const;
     Deleter deleteFrom(QSqlBuilder::TableRef table) const;
 
@@ -231,31 +226,6 @@ public:
      */
     bool hasError() const;
 
-    /*!
-     * \brief tableName -- name of the table, chosen as primary queries' target
-     * \return          -- name of the table, of course
-     */
-    QString tableName() const;
-
-    /*!
-     * \brief primaryKeyName -- name of the primary key column, set for the chosen table
-     * \return               -- primary key column name
-     */
-    QString primaryKeyName() const;
-
-    /*!
-     * \brief columnNames   -- list of columns' names of the the chosen table
-     * \return              -- returns as described above
-     */
-    QStringList columnNames() const;
-
-    /*!
-     * \brief tableColumnNames  -- helper method, can get a list of column's names for arbitrary existing table
-     * \param tableName         -- name of the table to be examined
-     * \return                  -- returns as supposed, empty if the connection cannot be used
-     */
-    QStringList tableColumnNames(const QString& tableName) const;
-
 private:
     friend class Selector;
     friend class Inserter;
@@ -267,8 +237,6 @@ private:
 
     // Null only in a moved-from Query.
     std::shared_ptr<QueryContext> impl;
-    QString m_tableName;
-    QString m_primaryKey;
 };
 
 template <typename Table, typename... Columns,

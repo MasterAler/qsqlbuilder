@@ -31,9 +31,9 @@ Raw SQL with values (decided in #37, named `executeSql()` since #27): `Query::ex
 
 #6 exposes `QSqlBuilder::CompilationResult` from `build()`: a
 `CompiledQuery` with SQL and bindings or a `CompileError`. Standalone
-builders take the table and explicit statement inputs. Connected builders
-resolve the legacy implicit projection on demand, then call the same
-renderer.
+builders take the table and explicit statement inputs. A connected builder names
+its table like a standalone one and calls the same renderer; nothing is
+looked up for it.
 
 Connection lifetime (#4, updated in #27): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `executeSql()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
 
@@ -175,11 +175,11 @@ types stay with the database.
 The [ADR on #10](https://github.com/MasterAler/qsqlbuilder/issues/10#issuecomment-7893747251)
 records the decision: native resolution is the only mode. The builder
 qualifies a reference only when there is nothing to guess:
-`table["column"]`, a bare projection in a single-source SELECT, and a
-projection discovered from the base table when `select()` omits it. The
-column-pair `join()` overload and its `QSqlDatabase::record()` lookups are
-gone; there is no PreferBaseTable, Strict, schema cache or automatic
-disambiguation. The database reports ambiguous or unknown references.
+`table["column"]`, a bare projection in a single-source SELECT, and a bare
+name given to `orderBy()` or `groupBy()`. The column-pair `join()` overload,
+its `QSqlDatabase::record()` lookups and the projections discovered from the
+base table are gone; there is no PreferBaseTable, Strict, schema cache or
+automatic disambiguation. The database reports ambiguous or unknown references.
 SQLite can treat an unresolved double-quoted name as a string literal.
 Single-source projections avoid that fallback through qualification.
 Generated predicates and explicit INSERT result columns use SQLite's

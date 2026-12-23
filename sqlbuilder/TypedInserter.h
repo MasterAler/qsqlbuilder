@@ -55,8 +55,7 @@ inline constexpr bool typedInsertWithoutColumns = sizeof...(Columns) == 0
 template <typename Table, typename... Columns>
 inline constexpr bool notTypedInsert = !typedInsert<Table, Columns...>
     && !typedInsertWithoutColumns<Table, Columns...>
-    && !dynamicInsert<Table, Columns...>
-    && !(sizeof...(Columns) == 0 && std::is_convertible_v<Table&&, QStringList>);
+    && !dynamicInsert<Table, Columns...>;
 
 // The diagnostics. Each is instantiated only where its refusal is written, so that the
 // compiler names Counts<columns, values>, or ValueMismatch<position, column type, value
