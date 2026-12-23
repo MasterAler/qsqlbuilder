@@ -395,26 +395,74 @@ QVector<ValueCase> valueCases()
     };
 }
 
+// What the engine says about a stored value. The null flag is read with CASE WHEN, because
+// SQL Server takes no "column IS NULL" in a select list. On SQLite, which keeps a BLOB of
+// zero length apart from NULL, the storage class and the length are read as well.
+struct StoredValue
+{
+    bool known = false;
+    bool isNull = false;
+    QString storageClass;    // SQLite's typeof()
+    qlonglong length = -1;   // SQLite's length()
+};
+
+// The flag as a CASE WHEN column of a select list read it
+StoredValue storedFlag(const QSqlQuery& query, int column)
+{
+    StoredValue value;
+    value.known = true;
+    value.isNull = query.value(column).toInt() == 1;
+    return value;
+}
+
+// The one case where the driver's null flag is wrong: Qt 5 on QSQLITE with a stored BLOB of
+// zero length. QSQLITE hands that back as a null QByteArray, and Qt 5's QVariant::isNull()
+// follows the array; Qt 6 no longer does. Every fact is required: an empty non-null
+// QByteArray expected, a BLOB of length 0 that is not NULL stored, a QByteArray returned.
+bool emptyBlobReadAsNull(const QVariant& expected, const QVariant& actual, const StoredValue& stored)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    Q_UNUSED(expected)
+    Q_UNUSED(actual)
+    Q_UNUSED(stored)
+    return false;
+#else
+    return expected.userType() == int(QMetaType::QByteArray) && !expected.isNull()
+        && expected.toByteArray().isEmpty()
+        && stored.known && !stored.isNull && stored.storageClass == QLatin1String("blob") && stored.length == 0
+        && actual.userType() == int(QMetaType::QByteArray) && actual.toByteArray().isEmpty();
+#endif
+}
+
 // Compare what the driver returned against what was bound, by the meaning
 // of the column: engines hand back strings and integers for the same
 // stored value, so the compile-level type checks are not repeated here.
+// The null flag is the engine's first, then the driver's.
 // wholeSecondTimes: the engine stores QTime values with whole seconds only.
 // utcWallClock: the engine stores a QDateTime as a UTC instant, so a column
 // without a zone comes back with the input's UTC wall clock (PostgreSQL).
 bool roundTripValueEquals(const QString& column, const QVariant& expected, const QVariant& actual,
-                          bool wholeSecondTimes, bool utcWallClock, QString* why)
+                          const StoredValue& stored, bool wholeSecondTimes, bool utcWallClock, QString* why)
 {
     const auto fail = [why](const QString& message) {
         if (why) *why = message;
         return false;
     };
 
-    if (expected.isNull() != actual.isNull())
+    if (!stored.known)
+        return fail(QStringLiteral("the engine did not say what it stored"));
+    if (expected.isNull() != stored.isNull)
         return fail(QStringLiteral("null flag mismatch: stored %1, expected %2")
-                        .arg(actual.isNull() ? QStringLiteral("NULL") : displayOf(actual),
+                        .arg(stored.isNull ? QStringLiteral("NULL") : displayOf(actual),
                              expected.isNull() ? QStringLiteral("NULL") : displayOf(expected)));
     if (expected.isNull())
-        return true; // a stored SQL NULL is all the engine can give back
+        // a stored SQL NULL is all the engine can give back, and the driver has to say so
+        return actual.isNull()
+            || fail(QStringLiteral("null flag mismatch: the driver reports %1 for a stored NULL")
+                        .arg(displayOf(actual)));
+    if (actual.isNull() && !emptyBlobReadAsNull(expected, actual, stored))
+        return fail(QStringLiteral("null flag mismatch: the driver reports NULL for a stored value: %1")
+                        .arg(displayOf(actual)));
 
     if (column == QStringLiteral("label"))
         return actual.toString() == expected.toString()
@@ -700,8 +748,8 @@ public:
     QSqlDatabase connection() const { return m_db; }
     // The PostgreSQL session time zone the fixture pinned, empty elsewhere
     const QString& sessionTimeZone() const { return m_sessionTimeZone; }
+    // Whether the engine returns columns from an INSERT, which the tests that ask for them need
     bool supportsInsertResults() const { return m_returning; }
-    const QString& insertSkipReason() const { return m_returningReason; }
     // QODBC cannot tell how many rows an INSERT ... OUTPUT wrote
     bool reportsAffectedRowsWithOutput() const { return m_engine != QStringLiteral("sqlserver"); }
     // false for an ODBC driver without the engine's date and time types, the
@@ -715,7 +763,6 @@ private:
     QString m_engine;
     QString m_table;
     QString m_reason;
-    QString m_returningReason;
     QString m_sessionTimeZone;
     QString m_connName;
     Status m_status = Unavailable;
@@ -755,19 +802,10 @@ EngineFixture::EngineFixture(const QString& engine, const QString& sqliteDir)
             "payload BLOB, day TEXT, moment TEXT, stamp TEXT, stamp_instant TEXT, flag INTEGER, amount INTEGER)"));
 
         {
+            // INSERT ... RETURNING needs SQLite 3.35; the Qt 5.15.2 package bundles 3.33
             QSqlQuery version(m_db);
             if (version.exec(QStringLiteral("SELECT sqlite_version()")) && version.next())
-            {
-                const QString sqliteVersion = version.value(0).toString();
-                m_returning = QVersionNumber::fromString(sqliteVersion) >= QVersionNumber(3, 35);
-                m_returningReason = QStringLiteral(
-                    "SQLite %1 bundled with this Qt has no INSERT ... RETURNING support, needs >= 3.35 "
-                    "(known baseline on Qt 5.15.2, SQLite 3.33)").arg(sqliteVersion);
-            }
-            else
-            {
-                m_returningReason = QStringLiteral("the SQLite version could not be queried");
-            }
+                m_returning = QVersionNumber::fromString(version.value(0).toString()) >= QVersionNumber(3, 35);
         }
         return;
     }
@@ -1541,8 +1579,6 @@ void RegressionTest::roundtrip()
     if (fixture.status() == EngineFixture::Unavailable)
         QSKIP(qPrintable(fixture.reason()));
     QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
-    if (!fixture.supportsInsertResults())
-        QSKIP(qPrintable(fixture.insertSkipReason()));
 
     const QString column = QString::fromLatin1(testCase.column);
     if (!fixture.bindsDateParameters()
@@ -1558,7 +1594,30 @@ void RegressionTest::roundtrip()
     const QString tag = QStringLiteral("[%1/%2] ").arg(engine, name);
     const bool wholeSecondTimes = engine == QStringLiteral("sqlserver");
     const bool utcWallClock = engine == QStringLiteral("postgresql");
+    const bool sqlite = engine == QStringLiteral("sqlite");
     QString why;
+
+    // What the engine says it stored in the row, in SQL every engine here takes
+    const auto storedValue = [&]() {
+        StoredValue value;
+        QSqlQuery ask(db);
+        ask.prepare(QStringLiteral("SELECT CASE WHEN %1 IS NULL THEN 1 ELSE 0 END%2 FROM %3 WHERE k = ?")
+                        .arg(column,
+                             sqlite ? QStringLiteral(", typeof(%1), length(%1)").arg(column) : QString(),
+                             fixture.table()));
+        ask.addBindValue(name);
+        value.known = ask.exec() && ask.next();
+        if (value.known)
+        {
+            value.isNull = ask.value(0).toInt() == 1;
+            if (sqlite)
+            {
+                value.storageClass = ask.value(1).toString();
+                value.length = ask.value(2).isNull() ? -1 : ask.value(2).toLongLong();
+            }
+        }
+        return value;
+    };
 
     // INSERT
     const auto inserted = query.insert({"k", column}).values({name, testCase.value}).execute();
@@ -1571,8 +1630,8 @@ void RegressionTest::roundtrip()
         query.select({column}).where(OP::EQ("k", name)).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(stored.size(), 1);
-    QVERIFY2(roundTripValueEquals(column, testCase.value,
-                                  stored.first().value(column), wholeSecondTimes, utcWallClock, &why),
+    QVERIFY2(roundTripValueEquals(column, testCase.value, stored.first().value(column), storedValue(),
+                                  wholeSecondTimes, utcWallClock, &why),
              qPrintable(tag + why));
 
     // WHERE with the case value itself selects the row back: typed
@@ -1607,8 +1666,8 @@ void RegressionTest::roundtrip()
         query.select({column}).where(OP::EQ("k", name)).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(tag + query.lastError().text()));
     QCOMPARE(after.size(), 1);
-    QVERIFY2(roundTripValueEquals(column, testCase.second,
-                                  after.first().value(column), wholeSecondTimes, utcWallClock, &why),
+    QVERIFY2(roundTripValueEquals(column, testCase.second, after.first().value(column), storedValue(),
+                                  wholeSecondTimes, utcWallClock, &why),
              qPrintable(tag + why));
 
     const auto bySecond = query.select({"k"})
@@ -1752,8 +1811,6 @@ void RegressionTest::multi_row_insert_roundtrip()
     if (fixture.status() == EngineFixture::Unavailable)
         QSKIP(qPrintable(fixture.reason()));
     QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
-    if (!fixture.supportsInsertResults())
-        QSKIP(qPrintable(fixture.insertSkipReason()));
 
     QSqlDatabase db = fixture.connection();
     Query query(db, fixture.table(), QStringLiteral("id"));
@@ -3179,17 +3236,23 @@ void RegressionTest::raw_bindings()
     QVERIFY2(!swapped.next(), qPrintable(tag + "the swapped inputs gave a row: a placeholder took the value of another"));
 
     // what was bound is what is stored, value for value
-    QSqlQuery stored = query.executeSql(QStringLiteral("SELECT k, label, payload, amount FROM %1 ORDER BY id").arg(table), {});
+    QSqlQuery stored = query.executeSql(QStringLiteral(
+        "SELECT k, label, payload, amount, CASE WHEN label IS NULL THEN 1 ELSE 0 END, "
+        "CASE WHEN payload IS NULL THEN 1 ELSE 0 END, CASE WHEN amount IS NULL THEN 1 ELSE 0 END "
+        "FROM %1 ORDER BY id").arg(table), {});
     QVERIFY2(stored.isActive(), qPrintable(tag + query.lastError().text()));
     for (const QVariantList& row : rows)
     {
         QVERIFY2(stored.next(), qPrintable(tag + QStringLiteral("the row %1 is missing").arg(row.first().toString())));
         QCOMPARE(stored.value(0).toString(), row.at(0).toString());
-        QVERIFY2(roundTripValueEquals(QStringLiteral("label"), row.at(1), stored.value(1), wholeSecondTimes, utcWallClock, &why),
+        QVERIFY2(roundTripValueEquals(QStringLiteral("label"), row.at(1), stored.value(1),
+                                      storedFlag(stored, 4), wholeSecondTimes, utcWallClock, &why),
                  qPrintable(tag + why));
-        QVERIFY2(roundTripValueEquals(QStringLiteral("payload"), row.at(2), stored.value(2), wholeSecondTimes, utcWallClock, &why),
+        QVERIFY2(roundTripValueEquals(QStringLiteral("payload"), row.at(2), stored.value(2),
+                                      storedFlag(stored, 5), wholeSecondTimes, utcWallClock, &why),
                  qPrintable(tag + why));
-        QVERIFY2(roundTripValueEquals(QStringLiteral("amount"), row.at(3), stored.value(3), wholeSecondTimes, utcWallClock, &why),
+        QVERIFY2(roundTripValueEquals(QStringLiteral("amount"), row.at(3), stored.value(3),
+                                      storedFlag(stored, 6), wholeSecondTimes, utcWallClock, &why),
                  qPrintable(tag + why));
     }
     QVERIFY(!stored.next());

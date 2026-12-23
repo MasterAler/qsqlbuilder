@@ -198,6 +198,18 @@ the library's conservative budget for a prepared statement, measured on the
 tested QODBC configurations against the server's own limit of 2100 parameters,
 part of which the driver's call uses.
 
+A limit of QSQLITE, on Qt 5 and Qt 6 alike, reported rather than worked
+around: SQLite keeps a BLOB of zero length apart from SQL NULL, but the
+driver hands it back as a null `QByteArray` and binds a null `QByteArray` as
+SQL NULL. An empty BLOB that is read and bound again unchanged is therefore
+stored as NULL. Make the array non-null before binding it again,
+`QByteArray("", 0)`, once you know it is a BLOB: select
+`CASE WHEN payload IS NULL THEN 1 ELSE 0 END` with the data, or go by the
+returned type, `QByteArray` for a BLOB and a null `QString` for SQL NULL. On
+Qt 5, `QVariant::isNull()` also reports the empty BLOB as null, because it
+follows the array; Qt 6 no longer does, and there the variant is not null
+while the array in it is.
+
 ### Structured SELECT references
 
 ```cpp
