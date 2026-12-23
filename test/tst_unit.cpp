@@ -93,6 +93,7 @@ private slots:
     void test_join_ambiguous_name();
     void test_multiple_joins();
     void test_omitted_projection_with_join();
+    void test_join_bare_names();
     void test_join_without_metadata();
     void test_structured_join_chain();
     void test_structured_self_join();
@@ -1819,7 +1820,7 @@ void sqlbuilder_unit_test::test_crud_bindings()
     QVERIFY(exec(QStringLiteral("CREATE TABLE r (id INTEGER PRIMARY KEY)")));
     QVERIFY(exec(QStringLiteral("INSERT INTO r (id) VALUES (1), (2)")));
     // string projections go with a structured join: the name shared by both
-    // sources is qualified by hand, the unique one is left to the database
+    // sources is qualified by hand, the unique one is left to the database, strictly quoted
     const auto sample = QSqlBuilder::TableRef(table);
     const auto r = QSqlBuilder::TableRef(QStringLiteral("r"));
     auto joined = query.select(QSqlBuilder::TableRef(table),
@@ -1829,7 +1830,7 @@ void sqlbuilder_unit_test::test_crud_bindings()
         .where(OP::EQ(QStringLiteral("label"), secondLabel)
                && !(OP::EQ(table + QStringLiteral(".id"), 1) || OP::IS_NULL(QStringLiteral("label"))));
     compareStatement(joined.build(), QStringLiteral(
-        "SELECT \"crud_sample\".\"id\", \"label\" FROM \"crud_sample\" INNER JOIN \"r\" ON `crud_sample`.`id` = `r`.`id` "
+        "SELECT \"crud_sample\".\"id\", `label` FROM \"crud_sample\" INNER JOIN \"r\" ON `crud_sample`.`id` = `r`.`id` "
         "WHERE (`label` = ?) AND (NOT ((`crud_sample`.`id` = ?) OR (`label` IS NULL)));"),
         {secondLabel, 1});
     const auto joinedRows = std::move(joined).execute().rows;
@@ -2552,13 +2553,118 @@ void sqlbuilder_unit_test::test_omitted_projection_with_join()
         "SELECT \"other_table\".* FROM \"other_table\" "
         "INNER JOIN \"some_object\" ON `other_table`.`some_fkey` = `some_object`.`_id` "
         "INNER JOIN \"third_table\" ON `other_table`.`date_fkey` = `third_table`.`_id` "
-        "WHERE `other_table`.`_id` IN (?, ?, ?) ORDER BY \"some_text\" ASC;"), {1, 2, 3});
+        "WHERE `other_table`.`_id` IN (?, ?, ?) ORDER BY `some_text` ASC;"), {1, 2, 3});
     const auto rows = std::move(select).execute().rows;
     QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
     QCOMPARE(rows.size(), 3);
     QCOMPARE(rows.first().size(), 4);
     QCOMPARE(rows.first().value(QStringLiteral("_id")).toInt(), 1);
     QCOMPARE(rows.first().value(QStringLiteral("some_text")).toString(), QStringLiteral("OT_1"));
+}
+
+void sqlbuilder_unit_test::test_join_bare_names()
+{
+    using namespace QSqlBuilder;
+
+    // Review of #27: next to a JOIN nothing qualifies a bare reference. On the dialect with a
+    // stricter quote it takes that one, in a projection, in an aggregate argument and in a
+    // GROUP BY or ORDER BY term; a qualified reference, an alias and a table are as they were
+    const auto entries = TableRef(SECOND_TABLE);
+    const auto objects = TableRef(TARGET_TABLE);
+    const auto on = entries["_id"] == objects["_id"];
+    const QString from = QStringLiteral(
+        "FROM \"other_table\" INNER JOIN \"some_object\" ON `other_table`.`_id` = `some_object`.`_id` ");
+    compareStatement(Selector(SECOND_TABLE, {"some_text"}).join(objects, on)
+                         .groupBy(QStringLiteral("some_fkey"))
+                         .orderBy(QStringLiteral("some_text"), Order::DESC)
+                         .build(Dialect::SQLite),
+                      QStringLiteral("SELECT `some_text` ") + from + "GROUP BY `some_fkey` ORDER BY `some_text` DESC;",
+                      {});
+    compareStatement(Selector(entries, {COUNT(ColumnRef("some_fkey")).as("per_key"), entries["some_fkey"]})
+                         .join(objects, on)
+                         .groupBy(entries["some_fkey"])
+                         .build(Dialect::SQLite),
+                      QStringLiteral("SELECT COUNT(`some_fkey`) AS \"per_key\", \"other_table\".\"some_fkey\" ") + from
+                          + "GROUP BY \"other_table\".\"some_fkey\";",
+                      {});
+    // ...and on the other dialects the strict quote is the ordinary one
+    compareStatement(Selector(SECOND_TABLE, {"some_text"}).join(objects, on)
+                         .groupBy(QStringLiteral("some_fkey"))
+                         .orderBy(QStringLiteral("some_text"), Order::DESC)
+                         .build(Dialect::SqlServer),
+                      QStringLiteral("SELECT [some_text] FROM [other_table] "
+                                     "INNER JOIN [some_object] ON [other_table].[_id] = [some_object].[_id] "
+                                     "GROUP BY [some_fkey] ORDER BY [some_text] DESC;"),
+                      {});
+
+    // SQLite can read a double-quoted name that resolves to nothing as a string literal: a
+    // misspelled GROUP BY or ORDER BY term would group or sort by a constant of that text, a
+    // misspelled projection return it and a misspelled aggregate argument count it. Strictly
+    // quoted, the database has to resolve the name, and a name that is a column resolves as
+    // it did
+    SKIP_WITHOUT_SQLITE();
+
+    // Whether this SQLite reads an unknown double-quoted name as a string at all: where it
+    // does, only the quoting stands between a typo and a constant
+    {
+        Query probe(fixtureDatabase());
+        QSqlQuery literal = probe.executeSql(QStringLiteral("SELECT \"no_such_name\" FROM some_object LIMIT 1"));
+        const bool folds = literal.next() && literal.value(0).toString() == QStringLiteral("no_such_name");
+        qInfo().noquote() << "SQLite" << m_sqliteVersion << (folds ? "reads" : "rejects")
+                          << "an unknown double-quoted name as a string";
+    }
+
+    Query query(fixtureDatabase());
+    using Status = SelectResult::Status;
+    QString problem;
+    // A statement the database refuses says so: its status is not Success, it carries the
+    // error, and it brings back no row
+    const auto refuses = [&](Selector selector, const char* what) {
+        const auto result = std::move(selector).execute();
+        const bool refused = result.status != Status::Success && result.error.isValid() && result.rows.isEmpty()
+                             && query.hasError();
+        if (!refused)
+            problem = QStringLiteral("%1: status %2, %3 row(s), %4")
+                          .arg(QString::fromLatin1(what)).arg(static_cast<int>(result.status)).arg(result.rows.size())
+                          .arg(query.lastError().text());
+        return refused;
+    };
+    QVERIFY2(refuses(query.select(entries, {COUNT().as("total")}).join(objects, on).groupBy(QStringLiteral("idd")),
+                     "a missing GROUP BY name"),
+             qPrintable(problem));
+    QVERIFY2(refuses(query.select(entries, {entries["some_text"]}).join(objects, on)
+                         .orderBy(QStringLiteral("idd"), Order::ASC),
+                     "a missing ORDER BY name"),
+             qPrintable(problem));
+    QVERIFY2(refuses(query.select(SECOND_TABLE, {"idd"}).join(objects, on), "a missing projection name"),
+             qPrintable(problem));
+    QVERIFY2(refuses(query.select(entries, {COUNT(ColumnRef("idd")).as("total")}).join(objects, on),
+                     "a missing aggregate argument"),
+             qPrintable(problem));
+
+    // The same statements by a name that is a column: three rows, sorted and grouped by it
+    const auto sorted = query.select(SECOND_TABLE, {"some_text"}).join(objects, on)
+                            .orderBy(QStringLiteral("some_text"), Order::DESC)
+                            .execute();
+    QVERIFY2(sorted.succeeded(), qPrintable(sorted.error.text()));
+    QCOMPARE(returnedColumn(sorted.rows, QStringLiteral("some_text")),
+             (QVariantList{QStringLiteral("OT_3"), QStringLiteral("OT_2"), QStringLiteral("OT_1")}));
+
+    const auto grouped = query.select(entries, {entries["some_fkey"], COUNT().as("per_key")}).join(objects, on)
+                             .groupBy(QStringLiteral("some_fkey"))
+                             .orderBy(QStringLiteral("some_fkey"), Order::ASC)
+                             .execute();
+    QVERIFY2(grouped.succeeded(), qPrintable(grouped.error.text()));
+    QCOMPARE(grouped.rows.size(), 2);
+    QCOMPARE(grouped.rows.at(0).value(QStringLiteral("some_fkey")).toInt(), 1);
+    QCOMPARE(grouped.rows.at(0).value(QStringLiteral("per_key")).toInt(), 2);
+    QCOMPARE(grouped.rows.at(1).value(QStringLiteral("some_fkey")).toInt(), 2);
+    QCOMPARE(grouped.rows.at(1).value(QStringLiteral("per_key")).toInt(), 1);
+
+    const auto counted = query.select(entries, {COUNT(ColumnRef("some_text")).as("total")}).join(objects, on).execute();
+    QVERIFY2(counted.succeeded(), qPrintable(counted.error.text()));
+    QCOMPARE(counted.rows.size(), 1);
+    QCOMPARE(counted.rows.first().value(QStringLiteral("total")).toInt(), 3);
 }
 
 void sqlbuilder_unit_test::test_join_without_metadata()
@@ -2582,9 +2688,9 @@ void sqlbuilder_unit_test::test_join_without_metadata()
         db.close();
         compareStatement(query.select(entries, {entries["some_text"]}).join(objects, on).build(),
                          QStringLiteral("SELECT \"other_table\".\"some_text\" ") + from, {});
-        // a string projection stays bare next to a JOIN: the database resolves the unique name
+        // a string projection stays bare next to a JOIN, strictly quoted: the database resolves the unique name
         compareStatement(query.select(SECOND_TABLE, {"some_text"}).join(objects, on).build(),
-                         QStringLiteral("SELECT \"some_text\" ") + from, {});
+                         QStringLiteral("SELECT `some_text` ") + from, {});
         compareStatement(query.selectAll(SECOND_TABLE).join(objects, on).build(),
                          QStringLiteral("SELECT \"other_table\".* ") + from, {});
         const auto executed = query.select(SECOND_TABLE, {"some_text"}).join(objects, on).execute();

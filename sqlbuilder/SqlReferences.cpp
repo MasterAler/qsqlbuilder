@@ -160,20 +160,25 @@ SqlFragment ReferenceRenderer::expression(const QVariant& value)
     return SqlFragment::value(value);
 }
 
-// A column as SELECT uses it outside a projection, in GROUP BY and ORDER BY: a bare name
-// qualified with the table or its alias when nothing is joined, as a projection is.
+// A column as SELECT uses it, in a projection, in GROUP BY and ORDER BY: a bare name
+// qualified with the table or its alias when nothing is joined. Next to a JOIN nothing
+// qualifies it, and it is quoted the strict way, where the dialect has a stricter quote
+// than quotes: SQLite reads a double-quoted name that resolves to nothing as a string
+// literal, and a misspelled column would group, sort or count by a constant.
 SqlFragment ReferenceRenderer::column(const ColumnRef& column, const QStringList& sourceQualifier,
-                                      IdentifierQuotes quotes)
+                                      IdentifierQuotes quotes, IdentifierQuotes strictQuotes)
 {
-    if (column.m_parts.size() == 1 && !sourceQualifier.isEmpty())
+    if (column.m_parts.size() != 1)
+        return expression(column, quotes);
+    if (!sourceQualifier.isEmpty())
         return identifier(sourceQualifier + column.m_parts, quotes);
-    return expression(column, quotes);
+    return identifier(column.m_parts, strictQuotes);
 }
 
 // The function and its column, or COUNT(*): the column renders as a reference does where the
 // aggregate stands, qualified in a projection or an ORDER BY term, as it is in a predicate.
 SqlFragment ReferenceRenderer::aggregate(const Aggregate& aggregate, const QStringList& sourceQualifier,
-                                         IdentifierQuotes quotes)
+                                         IdentifierQuotes quotes, IdentifierQuotes strictQuotes)
 {
     using Function = Aggregate::Function;
     const Function function = aggregate.m_function;
@@ -186,20 +191,20 @@ SqlFragment ReferenceRenderer::aggregate(const Aggregate& aggregate, const QStri
     if (function == Function::CountDistinct)
         sql.append(SqlFragment::trustedSyntax(QStringLiteral("DISTINCT ")));
     if (aggregate.m_column)
-        sql.append(column(*aggregate.m_column, sourceQualifier, quotes));
+        sql.append(column(*aggregate.m_column, sourceQualifier, quotes, strictQuotes));
     else
         sql.append(SqlFragment::trustedSyntax(QStringLiteral("*")));
     return sql.append(SqlFragment::trustedSyntax(QStringLiteral(")")));
 }
 
 SqlFragment ReferenceRenderer::projection(const Projection& projection, const QStringList& sourceQualifier,
-                                          IdentifierQuotes quotes)
+                                          IdentifierQuotes quotes, IdentifierQuotes strictQuotes)
 {
     SqlFragment sql;
     if (const auto* column = std::get_if<ColumnRef>(&projection.m_expression))
-        sql = ReferenceRenderer::column(*column, sourceQualifier, quotes);
+        sql = ReferenceRenderer::column(*column, sourceQualifier, quotes, strictQuotes);
     else if (const auto* aggregate = std::get_if<Aggregate>(&projection.m_expression))
-        sql = ReferenceRenderer::aggregate(*aggregate, sourceQualifier, quotes);
+        sql = ReferenceRenderer::aggregate(*aggregate, sourceQualifier, quotes, strictQuotes);
     else
         sql = expression(std::get<RawSql>(projection.m_expression));
 

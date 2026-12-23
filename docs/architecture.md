@@ -186,7 +186,10 @@ automatic disambiguation. The database reports ambiguous or unknown references.
 SQLite can treat an unresolved double-quoted name as a string literal.
 Single-source projections avoid that fallback through qualification.
 Generated predicates and explicit INSERT result columns use SQLite's
-backtick quoting to require identifier resolution.
+backtick quoting to require identifier resolution, and so does a bare
+reference next to a JOIN (the review of #27): a projection, an aggregate
+argument, a GROUP BY or ORDER BY term, where a misspelled name would else
+group, sort or count by a constant.
 
 ## 5. Declared columns (decided in #11)
 

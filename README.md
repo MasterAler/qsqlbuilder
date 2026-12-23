@@ -812,6 +812,14 @@ projection with names unique among the tables, like
 `selectAll(table)` is every column of the base table, JOINs or not: it renders
 `"table".*`.
 
+A bare reference next to a JOIN is quoted so that the database has to resolve
+it: with backticks on SQLite, where an unknown name in double quotes can read
+as a string literal, and a misspelled `groupBy()` or `orderBy()` term would
+group or sort by a constant of that text without a word. This covers
+projections, aggregate arguments and the two kinds of term; a qualified
+reference, an alias and `RawSql` are as they were, and nothing changes on
+PostgreSQL and SQL Server, whose quotes are strict already.
+
 ### Grouping, ordering and DISTINCT
 
 `orderBy()` and `groupBy()` take a column reference, a declared column included,

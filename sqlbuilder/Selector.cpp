@@ -217,7 +217,7 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
         }
         if (field != fields.cbegin())
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(", ")));
-        sql.append(ReferenceRenderer::projection(*field, sourceQualifier, traits.quotes));
+        sql.append(ReferenceRenderer::projection(*field, sourceQualifier, traits.quotes, traits.strictQuotes));
     }
     sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FROM ")))
         .append(ReferenceRenderer::table(impl->table, traits.quotes));
@@ -253,15 +253,15 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
 
     // A term of GROUP BY or ORDER BY: a trusted expression as it is, a reference or an aggregate
     // as a projection renders it, with the table or its alias when the name is bare and nothing
-    // is joined. GROUP BY takes the first two alone. A blank name or expression is no column
-    // and no sort order on any dialect, wherever it stands among the terms: the renderer
-    // refuses it before anything reaches the driver.
+    // is joined, and strictly quoted when nothing qualifies it. GROUP BY takes the first two
+    // alone. A blank name or expression is no column and no sort order on any dialect, wherever
+    // it stands among the terms: the renderer refuses it before anything reaches the driver.
     using Term = SelectorPrivate::Term;
     const auto term = [&](const Term& part) {
         if (const auto* aggregate = std::get_if<Aggregate>(&part))
-            return ReferenceRenderer::aggregate(*aggregate, sourceQualifier, traits.quotes);
+            return ReferenceRenderer::aggregate(*aggregate, sourceQualifier, traits.quotes, traits.strictQuotes);
         if (const auto* column = std::get_if<ColumnRef>(&part))
-            return ReferenceRenderer::column(*column, sourceQualifier, traits.quotes);
+            return ReferenceRenderer::column(*column, sourceQualifier, traits.quotes, traits.strictQuotes);
         return ReferenceRenderer::expression(std::get<RawSql>(part));
     };
     const auto joined = [&](const QString& keyword, const auto& parts, const auto& render) {

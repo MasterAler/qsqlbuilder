@@ -34,7 +34,7 @@ struct Clause::Node
                 if constexpr (std::is_same_v<Subject, ColumnRef>)
                     return ReferenceRenderer::expression(what, quotes);
                 else
-                    return ReferenceRenderer::aggregate(what, {}, quotes);
+                    return ReferenceRenderer::aggregate(what, {}, quotes, quotes);
             }, subject);
             sql.append(SqlFragment::trustedSyntax(op));
             std::visit([&](const auto& rhs) {
