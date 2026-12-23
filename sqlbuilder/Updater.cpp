@@ -26,8 +26,8 @@ Updater::Updater(std::shared_ptr<QueryContext> context, TableRef table)
 { }
 
 Updater::~Updater() = default;
-Updater::Updater(Updater&&) = default;
-Updater& Updater::operator=(Updater&&) = default;
+Updater::Updater(Updater&&) noexcept = default;
+Updater& Updater::operator=(Updater&&) noexcept = default;
 
 Updater Updater::set(const QString& column, const QVariant& value) &&
 {
@@ -39,7 +39,7 @@ void Updater::assign(ColumnRef column, QVariant value)
     impl->assignments.append(Assignment{std::move(column), std::move(value)});
 }
 
-Updater Updater::where(OP::Clause&& clause) &&
+Updater Updater::where(OP::Clause clause) &&
 {
     impl->where = std::move(clause);
     return std::move(*this);
@@ -113,6 +113,6 @@ QSqlBuilder::CompilationResult Updater::build(const DialectTraits& traits) const
 QSqlBuilder::ExecutionResult Updater::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    const auto executed = context.performCompiled(build());
+    const auto executed = context.executeCompiled(build());
     return {executed.status, executed.error, executed.rowsAffected};
 }

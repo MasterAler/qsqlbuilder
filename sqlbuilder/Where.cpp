@@ -120,6 +120,24 @@ Clause::Clause(std::shared_ptr<const Node> node)
     : m_node(std::move(node))
 { }
 
+namespace
+{
+
+// What an empty clause, one moved from, reports wherever it is built: on its own, or as the
+// predicate of a statement, which then fails to compile instead of running unrestricted
+QString emptyClauseProblem()
+{
+    return QStringLiteral("OP::Clause is empty: it was moved from with std::move and used again. "
+                          "Pass it without std::move to reuse it, or build the predicate again");
+}
+
+}
+
+Clause Clause::empty()
+{
+    return Clause(std::shared_ptr<const Node>());
+}
+
 Clause Clause::trustedSql(const QString& sql)
 {
     return Clause(std::make_shared<Node>(Node{RawSql(sql)}));
@@ -127,11 +145,17 @@ Clause Clause::trustedSql(const QString& sql)
 
 Clause Clause::operator!() const
 {
+    if (!m_node)
+        return empty();
     return Clause(std::make_shared<Node>(Node{Node::Group{Kind::Not, m_node, {}}}));
 }
 
 Clause Clause::combine(Kind kind, const Clause& other) const
 {
+    // An empty operand empties the whole clause: keeping the other side alone would run
+    // half a predicate, and nothing says which half was lost
+    if (!m_node || !other.m_node)
+        return empty();
     return Clause(std::make_shared<Node>(Node{Node::Group{kind, m_node, other.m_node}}));
 }
 
@@ -147,12 +171,14 @@ Clause Clause::operator||(const Clause& other) const
 
 SqlFragment Clause::render(IdentifierQuotes quotes) const
 {
+    if (!m_node)
+        return SqlFragment::invalid(emptyClauseProblem());
     return m_node->render(quotes);
 }
 
 bool Clause::hasAggregate() const
 {
-    return m_node->hasAggregate();
+    return m_node && m_node->hasAggregate();
 }
 
 CompilationResult Clause::build() const

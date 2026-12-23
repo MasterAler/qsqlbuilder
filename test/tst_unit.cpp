@@ -9,6 +9,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QLoggingCategory>
 #include <QTime>
 
 #include <exception>
@@ -68,7 +69,7 @@ private slots:
     void test_compile_join_validation();
     void test_compile_crud();
     void test_compile_validation();
-    void test_join_order_enum_rendering();
+    void test_join_and_order_enums();
 
     // builder flows on a disposable SQLite database
     void test_insert_returns_requested_columns();
@@ -141,6 +142,14 @@ private slots:
     void test_legacy_entry_points_removed();
     void test_table_bound_api_removed();
 
+    // #27, step 5: a predicate clause moves for real, and what it leaves never runs
+    void test_clause_moves();
+    void test_empty_clause_never_runs();
+    // ...and logging goes through QLoggingCategory
+    void test_logging_categories();
+    // ...and a builder is move-only with noexcept moves
+    void test_builders_move_noexcept();
+
 private:
     bool exec(const QString& sql);
     QString databaseFile() const;
@@ -171,8 +180,6 @@ void sqlbuilder_unit_test::initTestCase()
         qWarning() << "QSQLITE driver is not available, SQLite-backed tests will be skipped";
         return;
     }
-
-    Query::setQueryLoggingEnabled(false);
 
     QVERIFY(exec(QStringLiteral("CREATE TABLE some_object ("
                                 "_id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -527,6 +534,102 @@ struct RvalueHavings
         -> decltype(std::forward<Owner>(owner).having(std::forward<Args>(args)...));
 };
 
+// Whether where() takes a clause as given, a named one without std::move included
+struct Wheres
+{
+    template <typename Owner, typename Clause>
+    auto operator()(Owner&& owner, Clause&& clause) const
+        -> decltype(std::forward<Owner>(owner).where(std::forward<Clause>(clause)));
+};
+
+// Whether a clause tells in public whether it holds an aggregate
+struct AsksAggregate
+{
+    template <typename Clause>
+    auto operator()(const Clause& clause) const -> decltype(clause.hasAggregate());
+};
+
+// Whether a builder is move-only and both of its moves are noexcept by type
+template <typename Builder>
+inline constexpr bool movesCleanly = std::is_move_constructible_v<Builder>
+    && std::is_move_assignable_v<Builder>
+    && std::is_nothrow_move_constructible_v<Builder>
+    && std::is_nothrow_move_assignable_v<Builder>
+    && !std::is_copy_constructible_v<Builder>
+    && !std::is_copy_assignable_v<Builder>;
+
+// An empty clause: a predicate after std::move handed it over, as a builder leaves it
+OP::Clause emptyClause()
+{
+    auto clause = OP::EQ("id", 1);
+    const auto taken = std::move(clause);
+    Q_UNUSED(taken)
+    return clause;
+}
+
+// What the library logs while the capture is alive; QtTest's own handler is back afterwards
+class MessageCapture
+{
+public:
+    struct Message
+    {
+        QtMsgType type;
+        QString category;
+        QString text;
+    };
+
+    MessageCapture() : previous(qInstallMessageHandler(&record)) { messages.clear(); }
+    ~MessageCapture() { qInstallMessageHandler(previous); }
+    MessageCapture(const MessageCapture&) = delete;
+    MessageCapture& operator=(const MessageCapture&) = delete;
+
+    // The texts logged in a category since the capture began
+    static QStringList textsOf(const char* category)
+    {
+        QStringList texts;
+        for (const Message& message : messages)
+            if (message.category == QLatin1String(category))
+                texts.append(message.text);
+        return texts;
+    }
+
+    static QList<Message> messages;
+
+private:
+    static void record(QtMsgType type, const QMessageLogContext& context, const QString& text)
+    {
+        messages.append(Message{type, QString::fromLatin1(context.category), text});
+    }
+
+    QtMessageHandler previous;
+};
+
+QList<MessageCapture::Message> MessageCapture::messages;
+
+// Logging rules for the rest of the scope, and the defaults back when it ends, whatever way
+// it ends
+class LoggingRules
+{
+public:
+    explicit LoggingRules(const QString& rules) { QLoggingCategory::setFilterRules(rules); }
+    ~LoggingRules() { QLoggingCategory::setFilterRules(QString()); }
+    LoggingRules(const LoggingRules&) = delete;
+    LoggingRules& operator=(const LoggingRules&) = delete;
+};
+
+// A named connection of a test, removed when the scope ends, whatever way it ends
+struct RemoveConnection
+{
+    explicit RemoveConnection(QString connectionName) : name(std::move(connectionName)) {}
+    ~RemoveConnection()
+    {
+        if (QSqlDatabase::contains(name))
+            QSqlDatabase::removeDatabase(name);
+    }
+
+    QString name;
+};
+
 // Whether a type can be iterated or indexed like a container
 struct Begins
 {
@@ -700,7 +803,7 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
     // The columns fix the type of the builder, and so of every later row: the arity and each
     // value are checked before anything is bound, and a refused call is named, never untyped
     using Full = TypedInserter<QString, bool, qlonglong>;
-    using Rows = TypedInserterPerformer<QString, bool, qlonglong>;
+    using Rows = TypedRowInserter<QString, bool, qlonglong>;
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, Users, Column<QString>, Column<bool>, Column<qlonglong>>, Full>);
     static_assert(std::is_same_v<std::invoke_result_t<Inserts, Query, TableRef, Column<QString>>, TypedInserter<QString>>);
     // The shorthand keeps its callers on either Qt: a QList<QString> is a QStringList on Qt 6
@@ -732,6 +835,9 @@ void sqlbuilder_unit_test::test_compile_typed_insert()
     static_assert(std::is_invocable_v<Executes, Rows>);
     static_assert(!std::is_invocable_v<Performs, Rows>);
     static_assert(!std::is_invocable_v<ValuesInPlace, Full, const char*, bool, int>);
+    static_assert(!std::is_default_constructible_v<Rows>);
+    static_assert(!std::is_constructible_v<Rows, Full&&>);
+    static_assert(!std::is_constructible_v<Rows, RowInserter&&>);
 
     const Users u;
     const Roles r;
@@ -1615,9 +1721,9 @@ void sqlbuilder_unit_test::test_compile_typed_writes()
 void sqlbuilder_unit_test::test_compile_joins()
 {
     using namespace QSqlBuilder;
-    using StructuredJoin = Selector (Selector::*)(TableRef, OP::Clause, Join::JoinType) &&;
+    using StructuredJoin = Selector (Selector::*)(TableRef, OP::Clause, Join) &&;
     static_assert(!std::is_invocable_v<decltype(static_cast<StructuredJoin>(&Selector::join)),
-                                      Selector&, TableRef, OP::Clause, Join::JoinType>);
+                                      Selector&, TableRef, OP::Clause, Join>);
     static_assert(!std::is_invocable_v<decltype(&Selector::crossJoin), Selector&, TableRef>);
 
     const auto users = TableRef::qualified({"app", "users"}).as("u");
@@ -1715,9 +1821,11 @@ void sqlbuilder_unit_test::test_compile_validation()
     using QSqlBuilder::CompileError;
     QVERIFY(std::holds_alternative<CompileError>(Selector("sample", {}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {}).values({}).build()));
-    QVERIFY(std::holds_alternative<CompileError>(InserterPerformer(Inserter("sample", {"id"})).build()));
+    QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).values({2, 3}).build()));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("sample", {"id"}).values({1}).returning({}).build()));
+    static_assert(!std::is_default_constructible_v<RowInserter>);
+    static_assert(!std::is_constructible_v<RowInserter, Inserter&&>);
     QVERIFY(std::holds_alternative<CompileError>(Updater(QSqlBuilder::TableRef("sample")).build()));
     QVERIFY(std::holds_alternative<CompileError>(Updater(QSqlBuilder::TableRef("sample")).set("a", 1).build()));
     QVERIFY_EXCEPTION_THROWN(Selector("sample", {"id"}).execute(), std::logic_error);
@@ -1725,15 +1833,87 @@ void sqlbuilder_unit_test::test_compile_validation()
     QVERIFY_EXCEPTION_THROWN(Deleter(QSqlBuilder::TableRef("sample")).where(OP::EQ("a", 1)).execute(), std::logic_error);
 }
 
-void sqlbuilder_unit_test::test_join_order_enum_rendering()
+void sqlbuilder_unit_test::test_join_and_order_enums()
 {
-    // Selector relies on Q_ENUM metatype rendering to spell JOIN/ORDER BY keywords
-    QCOMPARE(QVariant::fromValue(Join::INNER).toString(), QStringLiteral("INNER"));
-    QCOMPARE(QVariant::fromValue(Join::LEFT).toString(), QStringLiteral("LEFT"));
-    QCOMPARE(QVariant::fromValue(Join::RIGHT).toString(), QStringLiteral("RIGHT"));
-    QCOMPARE(QVariant::fromValue(Join::CROSS).toString(), QStringLiteral("CROSS"));
-    QCOMPARE(QVariant::fromValue(Order::ASC).toString(), QStringLiteral("ASC"));
-    QCOMPARE(QVariant::fromValue(Order::DESC).toString(), QStringLiteral("DESC"));
+    // Step 5 of #27: Join and Order are enum classes, and each enumerator is spelled as its
+    // own SQL keyword in the renderer, no longer by a metatype; a value that is none of them
+    // fails to build instead of rendering as nothing
+    using namespace QSqlBuilder;
+    using Status = ExecutionResult::Status;
+
+    static_assert(std::is_enum_v<Join> && !std::is_convertible_v<Join, int> && !std::is_class_v<Join>);
+    static_assert(std::is_enum_v<Order> && !std::is_convertible_v<Order, int> && !std::is_class_v<Order>);
+    static_assert(!std::is_convertible_v<decltype(Join::LEFT), int> && !std::is_convertible_v<decltype(Order::DESC), int>);
+    static_assert(std::is_invocable_v<RvalueSorts, Selector, QString, Order>);
+
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result, const QString& expected) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(expected);
+    };
+
+    // Each JOIN type is its keyword, with the same spelling as before the enum class
+    const auto users = TableRef("users").as("u");
+    const auto roles = TableRef("roles").as("r");
+    const auto on = users["role_id"] == roles["id"];
+    const auto joined = [&](Join type) { return Selector(users, {users["id"]}).join(roles, on, type); };
+    const auto prefix = QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" ");
+    const auto suffix = QStringLiteral(" JOIN \"roles\" AS \"r\" ON \"u\".\"role_id\" = \"r\".\"id\";");
+    compareStatement(joined(Join::INNER).build(), prefix + QStringLiteral("INNER") + suffix, {});
+    compareStatement(joined(Join::LEFT).build(), prefix + QStringLiteral("LEFT") + suffix, {});
+    compareStatement(joined(Join::RIGHT).build(), prefix + QStringLiteral("RIGHT") + suffix, {});
+    compareStatement(Selector(users, {users["id"]}).crossJoin(roles).build(),
+                     QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" CROSS JOIN \"roles\" AS \"r\";"), {});
+    // join() defaults to INNER
+    compareStatement(Selector(users, {users["id"]}).join(roles, on).build(), prefix + QStringLiteral("INNER") + suffix, {});
+
+    // Each direction is its keyword, through the four overloads of orderBy()
+    const auto sorted = [&](Order order) {
+        return Selector(users, {users["id"]})
+            .orderBy(users["name"], order)
+            .orderBy(QStringLiteral("id"), order)
+            .orderBy(RawSql("LOWER(name)"), order)
+            .orderBy(COUNT(), order)
+            .build();
+    };
+    const auto orderPrefix = QStringLiteral("SELECT \"u\".\"id\" FROM \"users\" AS \"u\" ORDER BY \"u\".\"name\" %1, \"u\".\"id\" %1, LOWER(name) %1, COUNT(*) %1;");
+    compareStatement(sorted(Order::ASC), orderPrefix.arg(QStringLiteral("ASC")), {});
+    compareStatement(sorted(Order::DESC), orderPrefix.arg(QStringLiteral("DESC")), {});
+
+    // A value that is none of the enumerators fails to build on every dialect
+    for (const Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
+    {
+        for (const Join type : {static_cast<Join>(7), static_cast<Join>(-1), static_cast<Join>(4)})
+            QVERIFY2(refusal(joined(type).build(dialect), QStringLiteral("Unsupported JOIN type")),
+                     "a JOIN type that is none of the enumerators compiled");
+        for (const Order order : {static_cast<Order>(7), static_cast<Order>(-1), static_cast<Order>(2)})
+            QVERIFY2(refusal(Selector(users, {users["id"]}).orderBy(QStringLiteral("id"), order).build(dialect),
+                             QStringLiteral("Unsupported ORDER BY direction")),
+                     "an ORDER BY direction that is neither ASC nor DESC compiled");
+    }
+    // ...with nothing built either when the invalid term is one among valid ones
+    QVERIFY2(refusal(Selector(users, {users["id"]}).orderBy(QStringLiteral("id"), Order::ASC)
+                      .orderBy(QStringLiteral("name"), static_cast<Order>(7)).build(),
+                     QStringLiteral("Unsupported ORDER BY direction")),
+             "an invalid direction after a valid one compiled");
+
+    // On a connection the refusal is a compile error and nothing reaches the driver
+    SKIP_WITHOUT_SQLITE();
+    Query query(fixtureDatabase());
+    const auto invalidJoin = query.select(TARGET_TABLE, {QStringLiteral("_id")})
+                                 .join(TableRef(SECOND_TABLE), OP::Clause::trustedSql(QStringLiteral("1 = 1")),
+                                       static_cast<Join>(7))
+                                 .execute();
+    QCOMPARE(invalidJoin.status, Status::CompileError);
+    QVERIFY(invalidJoin.rows.isEmpty());
+    QVERIFY2(invalidJoin.error.databaseText().contains(QStringLiteral("Unsupported JOIN type")),
+             qPrintable(invalidJoin.error.text()));
+    const auto invalidOrder = query.select(TARGET_TABLE, {QStringLiteral("_id")})
+                                  .orderBy(QStringLiteral("_id"), static_cast<Order>(7))
+                                  .execute();
+    QCOMPARE(invalidOrder.status, Status::CompileError);
+    QVERIFY(invalidOrder.rows.isEmpty());
+    QVERIFY2(invalidOrder.error.databaseText().contains(QStringLiteral("Unsupported ORDER BY direction")),
+             qPrintable(invalidOrder.error.text()));
 }
 
 /***************************************************************************************/
@@ -2824,7 +3004,7 @@ void sqlbuilder_unit_test::test_string_terms_are_identifiers()
     // Step 4 of #27: a string given to orderBy() or groupBy() is the name of a column, one
     // identifier quoted whole; an expression goes in as RawSql, and having() takes a clause alone
     using namespace QSqlBuilder;
-    using SortOrder = Order::OrderType;
+    using SortOrder = Order;
     static_assert(std::is_invocable_v<RvalueSorts, Selector, QString, SortOrder>);
     static_assert(std::is_invocable_v<RvalueSorts, Selector, ColumnRef, SortOrder>);
     static_assert(std::is_invocable_v<RvalueSorts, Selector, RawSql, SortOrder>);
@@ -3616,8 +3796,8 @@ void sqlbuilder_unit_test::test_dynamic_insert()
                      QStringLiteral("INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?) RETURNING \"id\";"),
                      first);
     auto one = query.insert("dynamic_users", {"name", "age"}).values(first).returning({"id"});
-    static_assert(std::is_same_v<decltype(std::declval<InserterPerformer>().returning({returnedName})),
-                                 InserterPerformer>);
+    static_assert(std::is_same_v<decltype(std::declval<RowInserter>().returning({returnedName})),
+                                 RowInserter>);
     compareStatement(one.build(Dialect::PostgreSQL),
                      QStringLiteral("INSERT INTO \"dynamic_users\" (\"name\", \"age\") VALUES (?, ?) RETURNING \"id\";"),
                      first);
@@ -5065,8 +5245,8 @@ void sqlbuilder_unit_test::test_legacy_entry_points_removed()
     static_assert(!std::is_invocable_v<Performs, Selector>);
     static_assert(!std::is_invocable_v<Performs, Updater>);
     static_assert(!std::is_invocable_v<Performs, Deleter>);
-    static_assert(!std::is_invocable_v<Performs, InserterPerformer>);
-    static_assert(!std::is_invocable_v<Performs, QSqlBuilder::TypedInserterPerformer<int>>);
+    static_assert(!std::is_invocable_v<Performs, RowInserter>);
+    static_assert(!std::is_invocable_v<Performs, QSqlBuilder::TypedRowInserter<int>>);
     static_assert(!std::is_invocable_v<RawSqlOf, Query, QString>);
     static_assert(!std::is_invocable_v<TransactionOf, Query, std::function<void()>>);
     static_assert(!std::is_invocable_v<GeneratedIdOf, QSqlBuilder::InsertResult>);
@@ -5075,7 +5255,7 @@ void sqlbuilder_unit_test::test_legacy_entry_points_removed()
     static_assert(std::is_same_v<std::invoke_result_t<Executes, Selector>, QSqlBuilder::SelectResult>);
     static_assert(std::is_same_v<std::invoke_result_t<Executes, Updater>, QSqlBuilder::ExecutionResult>);
     static_assert(std::is_same_v<std::invoke_result_t<Executes, Deleter>, QSqlBuilder::ExecutionResult>);
-    static_assert(std::is_same_v<std::invoke_result_t<Executes, InserterPerformer>, QSqlBuilder::InsertResult>);
+    static_assert(std::is_same_v<std::invoke_result_t<Executes, RowInserter>, QSqlBuilder::InsertResult>);
 }
 
 void sqlbuilder_unit_test::test_table_bound_api_removed()
@@ -5126,6 +5306,373 @@ void sqlbuilder_unit_test::test_table_bound_api_removed()
     static_assert(std::is_constructible_v<Inserter, QString, QStringList>);
     static_assert(std::is_constructible_v<Updater, QSqlBuilder::TableRef>);
     static_assert(std::is_constructible_v<Deleter, QSqlBuilder::TableRef>);
+}
+
+void sqlbuilder_unit_test::test_clause_moves()
+{
+    // Step 5 of #27: a Clause moves for real, a moved-from one is empty by definition, and
+    // where() takes a clause by value everywhere, as having() and join() do
+    using namespace QSqlBuilder;
+
+    static_assert(std::is_nothrow_move_constructible_v<OP::Clause> && std::is_nothrow_move_assignable_v<OP::Clause>);
+    static_assert(std::is_copy_constructible_v<OP::Clause> && std::is_copy_assignable_v<OP::Clause>);
+
+    // The parameter is OP::Clause itself on every builder that takes a clause: a named one
+    // binds without std::move, and the builder stays rvalue-only
+    static_assert(std::is_same_v<decltype(&Selector::where), Selector (Selector::*)(OP::Clause) &&>);
+    static_assert(std::is_same_v<decltype(&Selector::having), Selector (Selector::*)(OP::Clause) &&>);
+    static_assert(std::is_same_v<decltype(&Selector::join),
+                                 Selector (Selector::*)(TableRef, OP::Clause, Join) &&>);
+    static_assert(std::is_same_v<decltype(&Deleter::where), Deleter (Deleter::*)(OP::Clause) &&>);
+    static_assert(std::is_same_v<decltype(&Updater::where), Updater (Updater::*)(OP::Clause) &&>);
+    static_assert(std::is_invocable_v<Wheres, Selector, OP::Clause&>);
+    static_assert(std::is_invocable_v<Wheres, Deleter, OP::Clause&>);
+    static_assert(std::is_invocable_v<Wheres, Updater, OP::Clause&>);
+    static_assert(!std::is_invocable_v<Wheres, Deleter&, OP::Clause>);
+    static_assert(!std::is_invocable_v<Wheres, Updater&, OP::Clause>);
+
+    // Aggregate detection is the builders' business now
+    static_assert(!std::is_invocable_v<AsksAggregate, OP::Clause>);
+
+    const auto refusal = [](const QSqlBuilder::CompilationResult& result) {
+        const auto* error = std::get_if<QSqlBuilder::CompileError>(&result);
+        return error && error->message.contains(QStringLiteral("moved from"));
+    };
+
+    // A move hands the predicate over; the source builds nothing from then on
+    auto clause = OP::EQ("id", 42);
+    const auto moved = std::move(clause);
+    compareStatement(moved.build(), QStringLiteral("\"id\" = ?"), {42});
+    QVERIFY2(refusal(clause.build()), "a moved-from clause still built its predicate");
+
+    // ...and nothing made of it does either: whichever side it takes, under NOT, AND or OR
+    const auto other = OP::NEQ("name", "x");
+    QVERIFY2(refusal((!clause).build()), "NOT of an empty clause compiled");
+    QVERIFY2(refusal((clause && other).build()), "an empty clause AND x compiled");
+    QVERIFY2(refusal((other && clause).build()), "x AND an empty clause compiled");
+    QVERIFY2(refusal((clause || other).build()), "an empty clause OR x compiled");
+    QVERIFY2(refusal((other || clause).build()), "x OR an empty clause compiled");
+    QVERIFY2(refusal((!(clause || other) && other).build()), "an empty clause two levels down compiled");
+    compareStatement(other.build(), QStringLiteral("\"name\" != ?"), {QStringLiteral("x")});
+
+    // Empty is good again once assigned to, by copy or by move; copied, it is an empty copy
+    const auto fresh = OP::GT("id", 7);
+    const auto copy = clause;
+    QVERIFY2(refusal(copy.build()), "a copy of an empty clause built something");
+    clause = fresh;
+    compareStatement(clause.build(), QStringLiteral("\"id\" > ?"), {7});
+    compareStatement(fresh.build(), QStringLiteral("\"id\" > ?"), {7});
+    clause = OP::LT("id", 9);
+    compareStatement(clause.build(), QStringLiteral("\"id\" < ?"), {9});
+
+    // Every place a clause goes refuses an empty one at build, and the refusal names the cause:
+    // the WHERE of a SELECT, an UPDATE and a DELETE, the ON of a JOIN, and HAVING
+    const auto users = TableRef("users");
+    const auto roles = TableRef("roles");
+    const auto lost = emptyClause();
+    QVERIFY2(refusal(Selector(users, {users["id"]}).where(lost).build()), "the WHERE of a SELECT took an empty clause");
+    QVERIFY2(refusal(Updater(users).set("name", "x").where(lost).build()), "the WHERE of an UPDATE took an empty clause");
+    QVERIFY2(refusal(Deleter(users).where(lost).build()), "the WHERE of a DELETE took an empty clause");
+    QVERIFY2(refusal(Selector(users, {users["id"]}).join(roles, lost).build()), "a JOIN ON predicate took an empty clause");
+    QVERIFY2(refusal(Selector(users, {users["id"]}).groupBy(users["id"]).having(lost).build()), "HAVING took an empty clause");
+
+    // A named clause given as it is, without std::move, is copied: it serves every consumer
+    // twice over and builds what it built at first
+    auto named = OP::EQ("id", 1);
+    for (int round = 0; round < 2; ++round)
+    {
+        compareStatement(Selector(users, {users["id"]}).where(named).build(),
+                         QStringLiteral("SELECT \"users\".\"id\" FROM \"users\" WHERE \"id\" = ?;"), {1});
+        compareStatement(Updater(users).set("name", "x").where(named).build(),
+                         QStringLiteral("UPDATE \"users\" SET \"name\" = ? WHERE \"id\" = ?;"), {QStringLiteral("x"), 1});
+        compareStatement(Deleter(users).where(named).build(),
+                         QStringLiteral("DELETE FROM \"users\" WHERE \"id\" = ?;"), {1});
+        compareStatement(Selector(users, {users["id"]}).join(roles, named).build(),
+                         QStringLiteral("SELECT \"users\".\"id\" FROM \"users\" INNER JOIN \"roles\" ON \"id\" = ?;"), {1});
+        compareStatement(Selector(users, {users["id"]}).groupBy(users["id"]).having(named).build(),
+                         QStringLiteral("SELECT \"users\".\"id\" FROM \"users\" GROUP BY \"users\".\"id\" HAVING \"id\" = ?;"), {1});
+    }
+    compareStatement(named.build(), QStringLiteral("\"id\" = ?"), {1});
+}
+
+void sqlbuilder_unit_test::test_empty_clause_never_runs()
+{
+    // Step 5 of #27: a predicate lost to a move never leaves a statement running without it,
+    // in any of the five places a clause goes, alone or inside a compound condition
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    using Status = ExecutionResult::Status;
+
+    QVERIFY(exec(QStringLiteral("CREATE TABLE clause_guard (id INTEGER PRIMARY KEY, tag TEXT NOT NULL)")));
+    QVERIFY(exec(QStringLiteral("CREATE TABLE clause_guard_ref (id INTEGER PRIMARY KEY, ref INTEGER NOT NULL)")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO clause_guard VALUES (1, 'KEEP'), (2, 'KEEP'), (3, 'KEEP'), (4, 'KEEP')")));
+    QVERIFY(exec(QStringLiteral("INSERT INTO clause_guard_ref VALUES (10, 3), (11, 3)")));
+
+    Query query(fixtureDatabase());
+    const TableRef table("clause_guard");
+    const TableRef ref("clause_guard_ref");
+    const QString keep = QStringLiteral("KEEP");
+    const QString moved = QStringLiteral("MOVED");
+
+    // The rows there are, and how many carry a tag; -1 when the SELECT itself failed
+    const auto rowCount = [&] {
+        const auto all = query.select(table, {table["id"]}).execute();
+        return all.succeeded() ? all.rows.count() : -1;
+    };
+    const auto tagged = [&](const QString& tag) {
+        const auto rows = query.select(table, {table["id"]}).where(OP::EQ("tag", tag)).execute();
+        return rows.succeeded() ? rows.rows.count() : -1;
+    };
+    // A statement refused for its empty clause: a compile error naming the cause
+    const auto refused = [&](const auto& result) {
+        return result.status == Status::CompileError
+            && result.error.databaseText().contains(QStringLiteral("moved from"));
+    };
+
+    // The WHERE of a SELECT
+    {
+        auto clause = OP::EQ("tag", keep);
+        const auto first = query.select(table, {table["id"]}).where(std::move(clause)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rows.count(), 4);
+        const auto second = query.select(table, {table["id"]}).where(std::move(clause)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QVERIFY(second.rows.isEmpty());
+    }
+
+    // The WHERE of an UPDATE: the second one writes nothing
+    {
+        auto clause = OP::EQ("id", 1);
+        const auto first = query.update(table).set("tag", moved).where(std::move(clause)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rowsAffected, 1);
+        const auto second = query.update(table).set("tag", moved).where(std::move(clause)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QCOMPARE(second.rowsAffected, -1);
+        QCOMPARE(tagged(moved), 1);
+    }
+
+    // The WHERE of a DELETE: the second one removes nothing
+    {
+        auto clause = OP::EQ("id", 2);
+        const auto first = query.deleteFrom(table).where(std::move(clause)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rowsAffected, 1);
+        const auto second = query.deleteFrom(table).where(std::move(clause)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QCOMPARE(second.rowsAffected, -1);
+        QCOMPARE(rowCount(), 3);
+    }
+
+    // The ON predicate of a JOIN: the second one selects nothing, and no Cartesian product
+    {
+        auto on = ref["ref"] == table["id"];
+        const auto first = query.select(table, {table["id"]}).join(ref, std::move(on)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rows.count(), 2);
+        const auto second = query.select(table, {table["id"]}).join(ref, std::move(on)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QVERIFY(second.rows.isEmpty());
+    }
+
+    // HAVING, over groups as the engines take it: SQLite before 3.39 wants a GROUP BY first.
+    // The groups are one retagged row and two kept ones, so the count above one selects one
+    {
+        auto having = COUNT() > 1;
+        const auto grouped = [&] {
+            return query.select(table, {table["tag"], RawSql("COUNT(*)").as("total")}).groupBy(table["tag"]);
+        };
+        const auto first = grouped().having(std::move(having)).execute();
+        QVERIFY2(first.succeeded(), qPrintable(first.error.text()));
+        QCOMPARE(first.rows.count(), 1);
+        QCOMPARE(first.rows.first().value("tag").toString(), keep);
+        const auto second = grouped().having(std::move(having)).execute();
+        QVERIFY2(refused(second), qPrintable(second.error.text()));
+        QVERIFY(second.rows.isEmpty());
+    }
+
+    // A later where() replaces the predicate. Given an empty one it replaces it with the
+    // refusal: not with the predicate that was there, and not with none
+    {
+        auto empty = emptyClause();
+        const auto updated = query.update(table).set("tag", moved).where(OP::EQ("id", 3)).where(std::move(empty)).execute();
+        QVERIFY2(refused(updated), qPrintable(updated.error.text()));
+        QCOMPARE(updated.rowsAffected, -1);
+        QCOMPARE(tagged(moved), 1);
+        const auto deleted = query.deleteFrom(table).where(OP::EQ("id", 3)).where(std::move(empty)).execute();
+        QVERIFY2(refused(deleted), qPrintable(deleted.error.text()));
+        QCOMPARE(deleted.rowsAffected, -1);
+        QCOMPARE(rowCount(), 3);
+        const auto selected = query.select(table, {table["id"]}).where(OP::EQ("id", 3)).where(std::move(empty)).execute();
+        QVERIFY2(refused(selected), qPrintable(selected.error.text()));
+        QVERIFY(selected.rows.isEmpty());
+    }
+
+    // Inside a compound condition, under OR, AND and NOT, nothing runs either: neither the
+    // half that survived nor the whole table
+    {
+        auto clause = emptyClause();
+        const auto widened = query.deleteFrom(table).where(std::move(clause) || OP::EQ("id", 3)).execute();
+        QVERIFY2(refused(widened), qPrintable(widened.error.text()));
+        QCOMPARE(widened.rowsAffected, -1);
+        const auto narrowed = query.update(table).set("tag", moved).where(OP::EQ("id", 3) && std::move(clause)).execute();
+        QVERIFY2(refused(narrowed), qPrintable(narrowed.error.text()));
+        QCOMPARE(narrowed.rowsAffected, -1);
+        const auto inverted = query.deleteFrom(table).where(!std::move(clause)).execute();
+        QVERIFY2(refused(inverted), qPrintable(inverted.error.text()));
+        QCOMPARE(inverted.rowsAffected, -1);
+        QCOMPARE(rowCount(), 3);
+        QCOMPARE(tagged(moved), 1);
+    }
+
+    // Assigned to, the same clause is good again, and runs
+    {
+        auto clause = emptyClause();
+        clause = OP::EQ("id", 3);
+        const auto deleted = query.deleteFrom(table).where(std::move(clause)).execute();
+        QVERIFY2(deleted.succeeded(), qPrintable(deleted.error.text()));
+        QCOMPARE(deleted.rowsAffected, 1);
+    }
+
+    // What is left is what the statements that ran wrote: row 1 retagged, row 4 as it was
+    QCOMPARE(rowCount(), 2);
+    QCOMPARE(tagged(moved), 1);
+    QCOMPARE(tagged(keep), 1);
+}
+
+void sqlbuilder_unit_test::test_logging_categories()
+{
+    // Step 5 of #27: SQL logging is a QLoggingCategory, off until a rule turns it on, and it
+    // logs the template alone; the transaction diagnostics have a category of their own
+    SKIP_WITHOUT_SQLITE();
+    using namespace QSqlBuilder;
+    if (!qgetenv("QT_LOGGING_RULES").isEmpty())
+        QSKIP("QT_LOGGING_RULES is set here: the rules in force are not the defaults under test");
+
+    Query query(fixtureDatabase());
+    const QString secret = QStringLiteral("BOUND-VALUE-7f3a9c");
+    // What the library sends: the four compiled statements and the two forms of raw SQL. The
+    // row the INSERT puts in is the one the UPDATE changes and the DELETE takes out again
+    const auto send = [&] {
+        query.select(TARGET_TABLE, {QStringLiteral("_id")}).where(OP::EQ("name", secret)).execute();
+        query.insert(TARGET_TABLE, {QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+            .values({71, secret, secret}).execute();
+        query.update(TARGET_TABLE).set("descr", secret).where(OP::EQ("name", secret)).execute();
+        query.deleteFrom(TARGET_TABLE).where(OP::EQ("name", secret)).execute();
+        query.executeSql(QStringLiteral("SELECT _id FROM some_object WHERE _otype = 71"));
+        query.executeSql(QStringLiteral("SELECT _id FROM some_object WHERE name = ?"), {secret});
+    };
+    const auto templateOf = [](const CompilationResult& result) {
+        if (const auto* compiled = std::get_if<CompiledQuery>(&result))
+            return compiled->sql();
+        return QStringLiteral("not compiled: ") + std::get<CompileError>(result).message;
+    };
+    const TableRef table(TARGET_TABLE);
+    const Dialect sqlite = Dialect::SQLite;
+    const QStringList templates{
+        templateOf(Selector(TARGET_TABLE, {QStringLiteral("_id")}).where(OP::EQ("name", secret)).build(sqlite)),
+        templateOf(Inserter(TARGET_TABLE, {QStringLiteral("_otype"), QStringLiteral("guid"), QStringLiteral("name")})
+                       .values({71, secret, secret}).build(sqlite)),
+        templateOf(Updater(table).set("descr", secret).where(OP::EQ("name", secret)).build(sqlite)),
+        templateOf(Deleter(table).where(OP::EQ("name", secret)).build(sqlite)),
+        QStringLiteral("SELECT _id FROM some_object WHERE _otype = 71"),
+        QStringLiteral("SELECT _id FROM some_object WHERE name = ?"),
+    };
+
+    // Off by default: the global setter is gone, and no rule is set
+    {
+        const MessageCapture capture;
+        send();
+        QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+        QVERIFY(MessageCapture::messages.isEmpty());
+    }
+
+    // A rule turns it on: each statement logs its template once, as it is written, and none
+    // of the bound values is in it
+    {
+        const LoggingRules rules(QStringLiteral("qsqlbuilder.sql.debug=true"));
+        const MessageCapture capture;
+        send();
+        QVERIFY2(!query.hasError(), qPrintable(query.lastError().text()));
+        QCOMPARE(MessageCapture::textsOf("qsqlbuilder.sql"), templates);
+        QCOMPARE(MessageCapture::messages.size(), templates.size());
+        for (const MessageCapture::Message& message : MessageCapture::messages)
+        {
+            QCOMPARE(message.type, QtDebugMsg);
+            QVERIFY2(!message.text.contains(secret), "a bound value was logged");
+        }
+    }
+
+    // ...and a rule turns it off again, under the prefix of the library
+    {
+        const LoggingRules rules(QStringLiteral("qsqlbuilder.*.debug=false"));
+        const MessageCapture capture;
+        send();
+        QVERIFY(MessageCapture::messages.isEmpty());
+    }
+
+    // The transaction diagnostic goes to its own category, as a warning that is on by default
+    QVERIFY(!addConnection(QStringLiteral("log_broken"), databaseFile()).isEmpty());
+    RemoveConnection remove(QStringLiteral("log_broken"));
+    {
+        QSqlDatabase db = QSqlDatabase::database(QStringLiteral("log_broken"), false);
+        Query broken(db);
+        QVERIFY(db.open());
+        const auto failsRollback = [&] {
+            db.close();
+            throw std::runtime_error("boom");
+        };
+        {
+            const LoggingRules rules(QStringLiteral("qsqlbuilder.sql.debug=true"));
+            const MessageCapture capture;
+            QVERIFY_EXCEPTION_THROWN(broken.transact(failsRollback), std::runtime_error);
+            QCOMPARE(MessageCapture::textsOf("qsqlbuilder.transaction"),
+                     QStringList{QStringLiteral("ROLLBACK failed after an exception: "
+                                                "database connection is not open QSqlBuilder::Query")});
+            QCOMPARE(MessageCapture::messages.size(), 1);
+            QCOMPARE(MessageCapture::messages.first().type, QtWarningMsg);
+        }
+        QVERIFY(db.open());
+
+        // ...which its own rule silences
+        {
+            const LoggingRules rules(QStringLiteral("qsqlbuilder.transaction.warning=false"));
+            const MessageCapture capture;
+            QVERIFY_EXCEPTION_THROWN(broken.transact(failsRollback), std::runtime_error);
+            QVERIFY(MessageCapture::messages.isEmpty());
+        }
+        QVERIFY(db.open());
+    }
+}
+
+void sqlbuilder_unit_test::test_builders_move_noexcept()
+{
+    // Step 5 of #27: a builder is move-only, its moves are noexcept by type, and the fluent
+    // calls stay rvalue-qualified and hand the builder back by value
+    using namespace QSqlBuilder;
+
+    static_assert(movesCleanly<Query>);
+    static_assert(movesCleanly<Selector> && movesCleanly<Inserter> && movesCleanly<RowInserter>);
+    static_assert(movesCleanly<Deleter> && movesCleanly<Updater>);
+    static_assert(movesCleanly<TypedInserter<int>> && movesCleanly<TypedRowInserter<int>>);
+    static_assert(movesCleanly<TypedInserter<QString, bool, qlonglong>>
+                  && movesCleanly<TypedRowInserter<QString, bool, qlonglong>>);
+
+    // The fluent calls take the builder as an rvalue and return it by value
+    static_assert(std::is_same_v<std::invoke_result_t<Wheres, Selector, OP::Clause>, Selector>);
+    static_assert(std::is_same_v<std::invoke_result_t<Wheres, Deleter, OP::Clause>, Deleter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Wheres, Updater, OP::Clause>, Updater>);
+    static_assert(std::is_same_v<std::invoke_result_t<RvalueHavings, Selector, OP::Clause>, Selector>);
+    static_assert(std::is_same_v<std::invoke_result_t<RvalueSorts, Selector, ColumnRef, Order>, Selector>);
+    static_assert(std::is_same_v<std::invoke_result_t<Values, Inserter, QVariantList>, RowInserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Values, RowInserter, QVariantList>, RowInserter>);
+    static_assert(std::is_same_v<std::invoke_result_t<Returns, RowInserter, QStringList>, RowInserter>);
+
+    // A moved builder carries its statement whole: the context and the state both
+    auto source = Selector("sample", {"id"}).where(OP::EQ("id", 7)).limit(3);
+    const auto moved = std::move(source);
+    compareStatement(moved.build(), QStringLiteral(
+        "SELECT \"sample\".\"id\" FROM \"sample\" WHERE \"id\" = ? LIMIT ?;"), {7, 3});
 }
 
 QTEST_MAIN(sqlbuilder_unit_test)

@@ -25,10 +25,10 @@ Deleter::Deleter(std::shared_ptr<QueryContext> context, TableRef table)
 { }
 
 Deleter::~Deleter() = default;
-Deleter::Deleter(Deleter&&) = default;
-Deleter& Deleter::operator=(Deleter&&) = default;
+Deleter::Deleter(Deleter&&) noexcept = default;
+Deleter& Deleter::operator=(Deleter&&) noexcept = default;
 
-Deleter Deleter::where(OP::Clause&& clause) &&
+Deleter Deleter::where(OP::Clause clause) &&
 {
     impl->where = std::move(clause);
     return std::move(*this);
@@ -77,6 +77,6 @@ QSqlBuilder::CompilationResult Deleter::build(const DialectTraits& traits) const
 QSqlBuilder::ExecutionResult Deleter::execute() &&
 {
     auto& context = QueryContext::forExecution(m_context.get());
-    const auto executed = context.performCompiled(build());
+    const auto executed = context.executeCompiled(build());
     return {executed.status, executed.error, executed.rowsAffected};
 }

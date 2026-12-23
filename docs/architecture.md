@@ -37,7 +37,9 @@ looked up for it.
 
 Connection lifetime (#4, updated in #27): a Query and the generators created from it share a reference-counted execution context (connection handle and last error). The context is the single place that talks to the driver, and its `executeSql()` rejects an invalid, closed or foreign-thread connection before touching the driver, returning a query detached from every connection: a default-constructed QSqlQuery attaches itself to the application's default connection, and `exec()` on a closed one fails without setting `lastError()`. Checks run validity, driver thread, open state, in that order: driver methods are virtual and are only called on a driver living in the calling thread. The prepared execution path belongs in that same context.
 
-Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `executeSql()` cursors, bound values included, retain the existing connection lifetime contract, and a failed `prepare()` or `exec()` there is recorded and handed to a running transaction like any operation failure. Optional prepared SQL logging prints only the SQL template.
+Prepared execution checks the compilation result and connection before calling `prepare()`, `addBindValue()` and `exec()`. Each operation returns its own status (compile, connection, prepare, execution or success) and preserves the original driver error on failure. An error reported while fetching rows also counts as an execution failure. The result holds column names and rows in column order for SELECT, or the driver's affected-row count for other statements. A successful result can have zero rows. The result and its error can be used after the originating Query and its context are gone because the adapter consumes and destroys the cursor while the connection is alive. The raw `executeSql()` cursors, bound values included, retain the existing connection lifetime contract, and a failed `prepare()` or `exec()` there is recorded and handed to a running transaction like any operation failure.
+
+Logging (#27, stage 5) goes through two `QLoggingCategory`s in place of a global setter: `qsqlbuilder.sql`, debug level and off until a logging rule turns it on, prints the SQL template of each statement and no bound value; `qsqlbuilder.transaction` carries the warning of a ROLLBACK that failed after an exception, on by default like every warning.
 
 Transactions (#7, one entry point since #27): `Query::transact()` runs a
 callback, named or temporary and taken by value, between BEGIN and COMMIT or
@@ -99,12 +101,13 @@ the columns' types being its template parameters, so every later `values()` is
 checked against them: arity and value rules select one of three overloads
 written once for both builder states, the refusals instantiating a tag that
 names the problem, `Counts<columns, values>` or
-`ValueMismatch<position, expected, actual>`. Nothing can be built or executed
-before a row is in, the two states wrapping `Inserter` and `InserterPerformer`
-rather than keeping a statement of their own: rows are appended through the
-existing `values(QVariantList)`, and the SQL, dialects, limits and execution
-stay non-template. Fields and returned columns are references validated like
-the UPDATE's, and the string-list `insert()` is untouched.
+`ValueMismatch<position, expected, actual>`. In both typed and dynamic INSERT,
+the first `values()` call is required to reach the row stage that exposes
+`build()` and `execute()`. The typed stages wrap `Inserter` and `RowInserter`
+and append rows through `values(QVariantList)`. SQL compilation, dialects,
+limits and execution stay non-template. Fields and returned columns are
+references validated like the UPDATE's, and the string-list `insert()` is
+untouched.
 
 Explicit-table CRUD (#27, stage 2) uses the same references and dialect renderer
 for structured inputs and shorthand names. Each shorthand name is one identifier
@@ -222,6 +225,21 @@ a write it targets the whole table.
 The `OP::LIKE`, `OP::BETWEEN`, `OP::NOT_IN` and `OP::IS_NOT_NULL` helpers take
 a name or a `ColumnRef` the same way. ILIKE, `NOT LIKE` and `NOT BETWEEN`
 helpers and string conveniences are left out: `!` covers the two negations.
+
+Predicate clauses (#27, stage 5) move for real and `noexcept`. A moved-from
+clause is empty: it builds nothing, and any clause combined with it is empty
+too, so a statement that lost its predicate, alone or under `NOT`, `AND` and
+`OR`, fails to compile where it is built and never runs without it. An empty
+clause is good again once assigned to. `where()`, `having()` and `join()` take
+a clause by value and copy a named one, and aggregate detection belongs to the
+builders alone.
+
+The builders stay move-only. Their fluent calls are rvalue-qualified and return the builder by value. Builder moves are `noexcept` because they transfer ownership of the shared context and private state through smart pointers. The tests check the public move operations.
+
+The JOIN types and the ORDER BY directions are `enum class Join` and `Order`:
+the renderer maps each enumerator to its SQL keyword and refuses, at build time
+on every dialect, a value that is none of them. With no `Q_ENUM` left, the
+library needs no AUTOMOC.
 
 ## 6. Target SQL dialects
 

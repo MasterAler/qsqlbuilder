@@ -11,49 +11,29 @@ namespace QSqlBuilderInternal { struct DialectTraits; }
 //--------------------------- *** helpers go here *** ----------------------------------//
 
 /*!
- * \brief The Join class
- * is a convenient wrapper for JOIN
- * type enum. Most common are supported.
+ * \brief The Join enum
+ * names the JOIN types. Each is rendered as its own SQL keyword: crossJoin() supplies
+ * CROSS, and a value that is none of them fails to build.
  */
-class Join
+enum class Join
 {
-    Q_GADGET
-public:
-    /*!
-     * \brief The JoinType enum
-     * (surprise) enums JOIN types
-     */
-    enum JoinType
-    {
-        INNER, // INNER JOIN
-        LEFT,  // LEFT JOIN
-        RIGHT, // RIGHT JOIN
-        CROSS  // CROSS JOIN (if supported)
-    };
-    Q_ENUM(JoinType)
+    INNER, // INNER JOIN
+    LEFT,  // LEFT JOIN
+    RIGHT, // RIGHT JOIN
+    CROSS  // CROSS JOIN (if supported)
 };
 
 //---
 
 /*!
- * \brief The Order class
- * is a convenient wrapper for ORDER BY
- * type enum. Most common are supported.
+ * \brief The Order enum
+ * names the ORDER BY directions. Each is rendered as its own SQL keyword, and a value
+ * that is neither fails to build.
  */
-class Order
+enum class Order
 {
-    Q_GADGET
-public:
-    /*!
-     * \brief The OrderType enum
-     * (surprise) enums ORDER BY options
-     */
-    enum OrderType
-    {
-        ASC, // ORDER BY *ASC*
-        DESC // ORDER BY *DESC*
-    };
-    Q_ENUM(OrderType)
+    ASC,  // ORDER BY *ASC*
+    DESC  // ORDER BY *DESC*
 };
 
 /***************************************************************************************/
@@ -80,8 +60,8 @@ public:
     Selector(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     ~Selector();
 
-    Selector(Selector&&);
-    Selector& operator=(Selector&&);
+    Selector(Selector&&) noexcept;
+    Selector& operator=(Selector&&) noexcept;
 
     /*!
      * \brief join                      -- adds "JOIN ..." part
@@ -89,10 +69,11 @@ public:
      * \param on                        -- ON predicate; it may reference the new table and any table
      *                                     introduced earlier. Qualify its columns with table references:
      *                                     the database resolves bare names and reports ambiguous ones
-     * \param joinType                  -- INNER/LEFT/RIGHT join type. Use crossJoin() for CROSS.
+     * \param joinType                  -- INNER/LEFT/RIGHT join type, an enumerator of the
+     *                                     Join enum. Use crossJoin() for CROSS.
      * \return                          -- this generator as rvalue to be reused
      */
-    Selector join(QSqlBuilder::TableRef otherTable, OP::Clause on, Join::JoinType joinType = Join::INNER) &&;
+    Selector join(QSqlBuilder::TableRef otherTable, OP::Clause on, Join joinType = Join::INNER) &&;
     Selector crossJoin(QSqlBuilder::TableRef otherTable) &&;
 
     /*!
@@ -112,18 +93,19 @@ public:
     /*!
      * \brief orderBy       -- "ORDER BY ..." part; each call appends its term, in call order,
      *                         with its own direction, and all overloads mix
-     * \param selectOrder   -- ASC/DESC order type
+     * \param selectOrder   -- ASC/DESC order type, an enumerator of the Order enum
      * \return              -- this generator as rvalue to be reused
      * A column reference, a declared column included, is quoted like a projection, qualified
      * with the table or its alias when the name is bare and nothing is joined; a name is one
      * identifier, the same as the reference of it; an expression is trusted SQL without bind
-     * markers, RawSql("LOWER(name)"), and a blank one fails compilation.
+     * markers, RawSql("LOWER(name)"), and a blank one fails compilation. A direction that
+     * is neither ASC nor DESC fails compilation too.
      */
-    Selector orderBy(const QSqlBuilder::ColumnRef& column, Order::OrderType selectOrder) &&;
-    Selector orderBy(const QString& name, Order::OrderType selectOrder) &&;
-    Selector orderBy(const QSqlBuilder::RawSql& expression, Order::OrderType selectOrder) &&;
+    Selector orderBy(const QSqlBuilder::ColumnRef& column, Order selectOrder) &&;
+    Selector orderBy(const QString& name, Order selectOrder) &&;
+    Selector orderBy(const QSqlBuilder::RawSql& expression, Order selectOrder) &&;
     // An aggregate, for a grouped SELECT: its column rendered as the projection's.
-    Selector orderBy(const QSqlBuilder::Aggregate& aggregate, Order::OrderType selectOrder) &&;
+    Selector orderBy(const QSqlBuilder::Aggregate& aggregate, Order selectOrder) &&;
 
     /*!
      * \brief groupBy   -- "GROUP BY ..." part; each call appends its term, in call order,

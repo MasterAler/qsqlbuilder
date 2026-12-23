@@ -73,7 +73,34 @@ Errors are recorded in that context and read through `lastError()` of a living `
 - Use the connection and its builders in the thread that opened it. An operation attempted from another thread reports a connection error.
 - To migrate from `Config`, open the connection in the application and pass it to each `Query` as shown above. Queries on the same connection participate in the same transaction. Finish using raw `QSqlQuery` cursors before closing the connection.
 
-Enable SQL template logging with `Query::setQueryLoggingEnabled(true)`.
+### Logging
+
+SQL logging is disabled by default. The library has two categories:
+
+- `qsqlbuilder.sql`, debug level: the SQL template of every statement sent, the raw SQL of
+  `executeSql()` included, without the quotes `qDebug()` would put around it. Bound values
+  are never logged.
+- `qsqlbuilder.transaction`, warning level and on by default: a ROLLBACK that failed after
+  an exception in `transact()`, which has no result of its own to report it.
+
+Turn the SQL log on with a rule, in code:
+
+```cpp
+QLoggingCategory::setFilterRules("qsqlbuilder.sql.debug=true");
+```
+
+The same rule works before the application starts, as the environment variable
+`QT_LOGGING_RULES="qsqlbuilder.sql.debug=true"`, or in the `[Rules]` section of a
+`qtlogging.ini`:
+
+```ini
+[Rules]
+qsqlbuilder.sql.debug=true
+```
+
+`qsqlbuilder.transaction.warning=false` silences the transaction warning alone, and
+`qsqlbuilder.*.debug=false` turns off what other rules turned on. There is no
+`Query::setQueryLoggingEnabled()` any more.
 
 ### CRUD with an explicit table
 
@@ -131,6 +158,22 @@ What replaced each part:
 A string that names a column is one identifier everywhere now: `orderBy("u.id")`
 sorts by a column called `u.id`. Qualify it as `users["id"]`.
 
+### Step 5: the fluent API and diagnostics
+
+The fifth step of the API work changed these:
+
+| Before | Now |
+| --- | --- |
+| `Join` and `Order`, classes holding a `Q_ENUM`: `Join::JoinType`, `Order::OrderType`; `QVariant(Join::LEFT).toString()` was `"LEFT"` | `enum class Join`, `enum class Order`; the enumerators are spelled as before, `Join::LEFT` and `Order::DESC`. No metatype spells them any more: `QVariant(Join::LEFT).toString()` is not the keyword, and on Qt 5 it does not compile without `Q_DECLARE_METATYPE`. The library maps each enumerator to its SQL keyword itself |
+| `InserterPerformer`, `QSqlBuilder::TypedInserterPerformer` | `RowInserter`, `QSqlBuilder::TypedRowInserter`: the INSERT with at least one row, the state the first `values()` returns |
+| `query.update(t).set(...).where(std::move(clause))` and `deleteFrom(t).where(std::move(clause))`, which took a clause by rvalue reference alone | `where(clause)` takes a named clause on every builder, as `having()` and `join()` always did; `std::move` hands it over and leaves it empty |
+| `Query::setQueryLoggingEnabled(true)` | a logging rule: `QLoggingCategory::setFilterRules("qsqlbuilder.sql.debug=true")` or `QT_LOGGING_RULES` (see [Logging](#logging)) |
+| `std::move(clause)` into a builder, after which the clause still built its predicate | the move hands the clause over for real; the empty clause fails to build wherever it is used next |
+
+The builders stay move-only, and their move operations are `noexcept` now.
+Before, they were potentially-throwing by type, although nothing in them
+could throw.
+
 ### Compiling and binding
 
 `build()` returns a `QSqlBuilder::CompilationResult`, containing either a
@@ -142,8 +185,8 @@ prepares and executes, and each statement returns its own result: a
 an `ExecutionResult` with the affected-row count from an UPDATE or a DELETE.
 A statement that ran and matched no row is a success with a count of zero; `-1`
 means the driver reports no count. `Query::lastError()` and `hasError()` keep
-the diagnostics of the connection's context. With logging enabled, generated
-CRUD logs the SQL template with placeholders.
+the diagnostics of the connection's context. With the `qsqlbuilder.sql` rule on,
+each statement logs its SQL template with the placeholders (see [Logging](#logging)).
 
 Construct a builder directly to inspect its SQL before registering a database:
 
@@ -173,7 +216,12 @@ builder throws `std::logic_error`.
   result selects no row. Use `OP::IS_NULL` or `!OP::IS_NULL` to match NULL or
   non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
   `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
-  predicate and its bindings.
+  predicate and their bindings.
+- A named predicate can be given to any number of builders: `where()`, `having()`
+  and `join()` take a clause by value and copy a named one. `std::move` hands the
+  clause over and leaves it empty. An empty clause is refused at build time
+  wherever it is used, alone or inside a compound condition, so no statement runs
+  without its predicate; it is usable again once assigned to.
 - `orderBy()`, `groupBy()` and `having()` take no SQL in a string: a string names
   a column, an expression is `RawSql` and a predicate of your own is
   `OP::Clause::trustedSql()`. Supply parameter-free SQL to those two. For a
@@ -441,6 +489,10 @@ For dynamic INSERT, pass a table and a list of column names or references.
 Each `values()` takes a `QVariantList`, so repeated calls insert multiple rows
 in one statement. Use `returning()` to request result columns.
 
+`insert()` returns an `Inserter`, which takes `values()` alone; the first row
+turns it into a `RowInserter`, where `values()`, `returning()`, `build()` and
+`execute()` are. Nothing can be built or run before that first row.
+
 ```cpp
 using namespace QSqlBuilder;
 
@@ -500,13 +552,13 @@ auto result = query.insert(u, u.name, u.active, u.roleId)
   query.insert(u, u.name).build();                                                 // nothing to build before values()
   ```
 
-- Two states, as with `Inserter` and `InserterPerformer`: before the first
-  `values()` there is nothing to build or run; after it, `values()`,
-  `returning()`, `build()` and `execute()`, and no `perform()`. The
-  statement is the non-template `Inserter`'s, composed rather than copied: the
-  dialects, `RETURNING` and `OUTPUT INSERTED`, the limits and the execution are
-  the ones described under [Insert](#insert), with the target and the fields
-  quoted and the fields named without qualifiers.
+- Two states, `Inserter` and `RowInserter`: before the first `values()` there
+  is nothing to build or run; after it, `values()`, `returning()`, `build()` and
+  `execute()`, and no `perform()`. The statement is the non-template
+  `Inserter`'s, composed rather than copied: the dialects, `RETURNING` and
+  `OUTPUT INSERTED`, the limits and the execution are the ones described under
+  [Insert](#insert), with the target and the fields quoted and the fields named
+  without qualifiers.
 - The build refuses, on every dialect, an aliased target, a field of another
   table reference (an alias spelled like the target included), a field named
   twice, by ASCII case on SQLite, and a returned column that is not the
@@ -770,6 +822,11 @@ distinct output names with `.as()` when they share a column name.
 `crossJoin(table)` adds a Cartesian product without an ON clause. Passing
 `Join::CROSS` to `join()` fails at build time: use `crossJoin(TableRef(...))`
 for a Cartesian product, or INNER JOIN to keep a condition.
+
+`Join` and `Order` are `enum class`es whose enumerators keep their spelling,
+`Join::LEFT` and `Order::DESC`. The library maps each to its SQL keyword; a
+value that is none of them, cast from an integer, fails at build time on
+every dialect instead of reaching the database.
 
 Like `where()`, `join()` and `crossJoin()` consume the builder.
 To extend a named builder, move it and keep the result:

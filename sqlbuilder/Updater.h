@@ -32,8 +32,8 @@ public:
     explicit Updater(QSqlBuilder::TableRef table);
     ~Updater();
 
-    Updater(Updater&&);
-    Updater& operator=(Updater&&);
+    Updater(Updater&&) noexcept;
+    Updater& operator=(Updater&&) noexcept;
 
     Updater set(const QString& column, const QVariant& value) &&;
 
@@ -94,10 +94,11 @@ public:
 
     /*!
      * \brief where     -- "WHERE ..." clause (see OP namespace for details)
-     * \param clause    -- some aggregated clause
+     * \param clause    -- some aggregated clause, named or temporary: a named one is copied
+     *                     here, and std::move hands it over, leaving it empty
      * \return          -- this generator as rvalue to be reused
      */
-    Updater where(OP::Clause&& clause) &&;
+    Updater where(OP::Clause clause) &&;
 
     /*!
      * \brief allRows    -- allows the UPDATE to target every row of the table

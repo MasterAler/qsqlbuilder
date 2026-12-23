@@ -20,7 +20,7 @@ struct QueryContext;
 namespace QSqlBuilder
 {
 template <typename... Types> class TypedInserter;
-template <typename... Types> class TypedInserterPerformer;
+template <typename... Types> class TypedRowInserter;
 }
 
 namespace QSqlBuilderInternal {
@@ -146,7 +146,7 @@ struct TypedValues
     template <typename... Values>
     std::enable_if_t<sizeof...(Values) == sizeof...(Types)
                          && RowsMatch<Pack<Types...>, Pack<Values...>>::value,
-                     QSqlBuilder::TypedInserterPerformer<Types...>>
+                     QSqlBuilder::TypedRowInserter<Types...>>
     values(Values&&... values) &&
     {
         return static_cast<Derived&&>(*this).acceptRow(
@@ -170,38 +170,38 @@ struct TypedValues
 namespace QSqlBuilder {
 
 // An INSERT with at least one row of values: more values(), then returning(), build() and
-// execute(). It wraps the non-template InserterPerformer, which keeps the rows, the
+// execute(). It wraps the non-template RowInserter, which keeps the rows, the
 // connection and the statement.
 template <typename... Types>
-class TypedInserterPerformer : public QSqlBuilderInternal::TypedValues<TypedInserterPerformer<Types...>, Types...>
+class TypedRowInserter : public QSqlBuilderInternal::TypedValues<TypedRowInserter<Types...>, Types...>
 {
 public:
-    Q_DISABLE_COPY(TypedInserterPerformer)
-    TypedInserterPerformer(TypedInserterPerformer&&) = default;
-    TypedInserterPerformer& operator=(TypedInserterPerformer&&) = default;
+    Q_DISABLE_COPY(TypedRowInserter)
+    TypedRowInserter(TypedRowInserter&&) noexcept = default;
+    TypedRowInserter& operator=(TypedRowInserter&&) noexcept = default;
 
     // Checked at build like the fields
-    TypedInserterPerformer returning(std::initializer_list<ColumnRef> columns) &&
+    TypedRowInserter returning(std::initializer_list<ColumnRef> columns) &&
     {
-        return TypedInserterPerformer(std::move(m_performer).returning(columns));
+        return TypedRowInserter(std::move(m_rows).returning(columns));
     }
 
-    QSqlBuilder::CompilationResult build() const { return m_performer.build(); }
-    QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const { return m_performer.build(dialect); }
-    QSqlBuilder::InsertResult execute() && { return std::move(m_performer).execute(); }
+    QSqlBuilder::CompilationResult build() const { return m_rows.build(); }
+    QSqlBuilder::CompilationResult build(QSqlBuilder::Dialect dialect) const { return m_rows.build(dialect); }
+    QSqlBuilder::InsertResult execute() && { return std::move(m_rows).execute(); }
 
 private:
     friend class TypedInserter<Types...>;
-    friend struct QSqlBuilderInternal::TypedValues<TypedInserterPerformer<Types...>, Types...>;
-    explicit TypedInserterPerformer(InserterPerformer performer) : m_performer(std::move(performer)) {}
+    friend struct QSqlBuilderInternal::TypedValues<TypedRowInserter<Types...>, Types...>;
+    explicit TypedRowInserter(RowInserter rows) : m_rows(std::move(rows)) {}
     // Another row joins the statement's own list: nothing is rebuilt
-    TypedInserterPerformer acceptRow(QVariantList row) &&
+    TypedRowInserter acceptRow(QVariantList row) &&
     {
-        m_performer = std::move(m_performer).values(row);
+        m_rows = std::move(m_rows).values(row);
         return std::move(*this);
     }
 
-    InserterPerformer m_performer;
+    RowInserter m_rows;
 };
 
 // An INSERT into the declared columns, before any values(): values() is all it takes, so
@@ -216,8 +216,8 @@ public:
     // Offline: values(), then build(), PostgreSQL by default
     TypedInserter(const TableRef& table, const Column<Types>&... columns)
         : m_inserter(nullptr, table, QSqlBuilderInternal::references(columns...)) {}
-    TypedInserter(TypedInserter&&) = default;
-    TypedInserter& operator=(TypedInserter&&) = default;
+    TypedInserter(TypedInserter&&) noexcept = default;
+    TypedInserter& operator=(TypedInserter&&) noexcept = default;
 
 private:
     // Qualified: an unqualified friend names a class of the enclosing namespace, here a
@@ -226,9 +226,9 @@ private:
     friend struct QSqlBuilderInternal::TypedValues<TypedInserter, Types...>;
     TypedInserter(std::shared_ptr<QueryContext> context, TableRef table, QList<ColumnRef> fields)
         : m_inserter(std::move(context), std::move(table), std::move(fields)) {}
-    TypedInserterPerformer<Types...> acceptRow(QVariantList row) &&
+    TypedRowInserter<Types...> acceptRow(QVariantList row) &&
     {
-        return TypedInserterPerformer<Types...>(std::move(m_inserter).values(row));
+        return TypedRowInserter<Types...>(std::move(m_inserter).values(row));
     }
 
     Inserter m_inserter;

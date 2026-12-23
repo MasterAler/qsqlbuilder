@@ -28,15 +28,16 @@ public:
     explicit Deleter(QSqlBuilder::TableRef table);
     ~Deleter();
 
-    Deleter(Deleter&&);
-    Deleter& operator=(Deleter&&);
+    Deleter(Deleter&&) noexcept;
+    Deleter& operator=(Deleter&&) noexcept;
 
     /*!
      * \brief where     -- "WHERE ..." clause (see OP namespace for details)
-     * \param clause    -- some aggregated clause
+     * \param clause    -- some aggregated clause, named or temporary: a named one is copied
+     *                     here, and std::move hands it over, leaving it empty
      * \return          -- this generator as rvalue to be reused
      */
-    Deleter where(OP::Clause&& clause) &&;
+    Deleter where(OP::Clause clause) &&;
 
     /*!
      * \brief allRows    -- allows the DELETE to target every row of the table
