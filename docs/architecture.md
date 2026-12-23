@@ -233,7 +233,7 @@ clause is good again once assigned to. `where()`, `having()` and `join()` take
 a clause by value and copy a named one, and aggregate detection belongs to the
 builders alone.
 
-The builders stay move-only, their fluent calls rvalue-qualified and returning the builder by value, and their moves are `noexcept`: each builder's private state is asserted, in the library, to move without an exception, because a defaulted move defined outside the class keeps a `noexcept` declaration that its members do not support.
+The builders stay move-only, their fluent calls rvalue-qualified and returning the builder by value, and their moves are `noexcept`: a builder holds a shared pointer to the context and a unique pointer to its state, and moves those, never the state itself. A defaulted move defined outside the class keeps a `noexcept` declaration that its members do not support, so the tests assert the members as well as the builders.
 
 The JOIN types and the ORDER BY directions are `enum class Join` and `Order`:
 the renderer maps each enumerator to its SQL keyword and refuses, at build time

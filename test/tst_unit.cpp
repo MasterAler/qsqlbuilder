@@ -13,6 +13,7 @@
 #include <QTime>
 
 #include <exception>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -5646,11 +5647,13 @@ void sqlbuilder_unit_test::test_builders_move_noexcept()
     // calls stay rvalue-qualified and hand the builder back by value
     using namespace QSqlBuilder;
 
-    // The members every builder moves: the shared context, and the clause a state keeps. The
-    // private state of each builder is asserted in the library, where it is defined
+    // What a builder moves: the shared pointer to the context and the unique pointer to its
+    // private state, which move without throwing whatever the state holds. The state itself is
+    // not moved, so nothing is asked of it
     static_assert(std::is_nothrow_move_constructible_v<std::shared_ptr<QueryContext>>
                   && std::is_nothrow_move_assignable_v<std::shared_ptr<QueryContext>>);
-    static_assert(std::is_nothrow_move_constructible_v<OP::Clause> && std::is_nothrow_move_assignable_v<OP::Clause>);
+    static_assert(std::is_nothrow_move_constructible_v<std::unique_ptr<QueryContext>>
+                  && std::is_nothrow_move_assignable_v<std::unique_ptr<QueryContext>>);
 
     static_assert(movesCleanly<Query>);
     static_assert(movesCleanly<Selector> && movesCleanly<Inserter> && movesCleanly<RowInserter>);

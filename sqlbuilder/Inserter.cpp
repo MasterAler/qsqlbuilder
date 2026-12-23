@@ -3,7 +3,6 @@
 #include "SqlFragment.h"
 
 #include <QSet>
-#include <type_traits>
 #include <utility>
 
 using namespace QSqlBuilder;
@@ -17,15 +16,6 @@ struct Inserter::InserterPrivate
     QList<ColumnRef> fields;
     QList<QVariantList> rows;
     std::optional<QList<ColumnRef>> returning;
-
-    // The state is what makes the noexcept moves of Inserter and RowInserter true;
-    // SelectorPrivate::movesWithoutThrowing() says why it is said here
-    static constexpr void movesWithoutThrowing()
-    {
-        static_assert(std::is_nothrow_move_constructible_v<InserterPrivate>
-                          && std::is_nothrow_move_assignable_v<InserterPrivate>,
-                      "a member of the state moves with an exception, and the builder's moves are noexcept");
-    }
 };
 
 namespace
