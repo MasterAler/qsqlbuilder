@@ -18,29 +18,15 @@ namespace QSqlBuilderInternal { struct DialectTraits; }
  * Without where() the statement would rewrite every row of the table, so it is
  * refused until allRows() allows exactly that.
  *
- * Two forms share the class:
- * - the legacy one, \c update(values) or \c Updater(table, values): a trusted SQL
- *   target string and a QVariantMap, bound in key order;
- * - the structured one, \c update(table) or \c Updater(TableRef): a quoted table
- *   reference and \c set(column, value) assignments in call order.
+ * The target is a table reference, set(column, value) assignments in call
+ * order, then where() or allRows().
  */
 class Updater
 {
     Q_DISABLE_COPY(Updater)
 public:
     /*!
-     * \brief Updater       -- constructor of the generator, don't use it manually
-     * \param q             -- the Query class, that created it. It is only read here: the generator
-     *                         keeps a shared execution context, not the Query pointer, and stays
-     *                         valid after the Query is destroyed or moved from
-     * \param updateValues  -- map of values like in "...SET column_name = 'value',...", maps
-     * (obviously) column names on values being set
-     */
-    Updater(const Query* q, const QVariantMap& updateValues);
-    Updater(const QString& table, const QVariantMap& updateValues);
-
-    /*!
-     * \brief Updater   -- the structured form for set(), compiled offline; build() takes a
+     * \brief Updater   -- the offline form, compiled with build(); build() takes a
      *                     dialect, and a Query hands over the connection with update(table)
      * \param table      -- the table to update; an aliased one fails to build on every dialect
      */
@@ -62,7 +48,6 @@ public:
      * type; a value of another type does not compile. SET binds its values in call
      * order, before the WHERE ones. The assignment names must belong to the target
      * and be distinct, or the build fails; they are rendered unqualified.
-     * On the QVariantMap form the build fails: set() needs update(table).
      */
     template <typename Column, typename Value,
               std::enable_if_t<QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::template accepts<Value>(),
@@ -70,7 +55,7 @@ public:
     Updater set(const Column& column, Value&& value) &&
     {
         assign(QSqlBuilder::ColumnRef(column),
-               QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::bind(std::forward<Value>(value)));
+                QSqlBuilderInternal::AssignmentBinding<std::decay_t<Column>>::bind(std::forward<Value>(value)));
         return std::move(*this);
     }
 
@@ -135,7 +120,7 @@ public:
 
 private:
     friend class Query;
-    Updater(const Query* q, QSqlBuilder::TableRef table);
+    Updater(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
     // Where set() ends up once the value is bound, away from the template
     void assign(QSqlBuilder::ColumnRef column, QVariant value);
     QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;

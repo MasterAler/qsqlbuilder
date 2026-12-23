@@ -134,30 +134,31 @@ auto built = Selector("my_table", {"id", "name"})
 // bindings: one QString containing r.id
 ```
 
-The other standalone forms are `Inserter(table, fields).values(row)`,
-`Updater(table, values)` and `Deleter(table, clause)`, and the structured ones
-`Updater(table)` and `Deleter(table)` with a `TableRef` (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
+The standalone forms are `Inserter(table, fields).values(row)`,
+`Selector(table, fields)`, and `Updater(table)` and `Deleter(table)` with a `TableRef`
+(see [Typed UPDATE and DELETE](#typed-update-and-delete)). In `Inserter(table, fields)`
+and `Selector(table, fields)` every name is one identifier.
 Use a builder from a connected `Query` to call `execute()`. Calling it on a standalone
 builder throws `std::logic_error`.
 
 - Predicate arguments, INSERT rows, UPDATE values and pagination counts are
   bound as typed `QVariant`s. Whitespace, Unicode and bytes are passed to Qt
-  unchanged. `update(values)` binds SET values in `QVariantMap` key order before
-  WHERE; `update(table)` binds its `set()` calls in call order, also before WHERE.
+  unchanged. `update(table)` binds its `set()` calls in call order, before
+  the WHERE values.
   INSERT binds left to right within each row, in the order of `values()` calls.
 - Comparisons, LIKE, BETWEEN and IN follow SQL's NULL semantics: an unknown
   result selects no row. Use `OP::IS_NULL` or `!OP::IS_NULL` to match NULL or
   non-NULL rows. Empty IN compiles to `1 = 0` and empty NOT IN to
   `NOT (1 = 0)`, true for every row. Repeated `where()` calls replace the
   predicate and its bindings.
-- Legacy INSERT, UPDATE and DELETE target strings, INSERT field lists, the string
-  terms of ORDER BY and GROUP BY, string HAVING and explicit RETURNING strings accept
-  trusted SQL. UPDATE keys are quoted as single identifiers. Use
+- Legacy INSERT and DELETE target strings and INSERT field lists of the table-bound
+  shorthand, the string terms of ORDER BY and GROUP BY and a string HAVING accept
+  trusted SQL. Use
   `OP::Clause::trustedSql()` for a trusted predicate. Supply parameter-free
   SQL to these entry points and to `RawSql`. For a statement of your own with
   values, use `executeSql(sql, bindings)` (see [Raw SQL](#raw-sql-something-too-complex-to-be-generated));
   for placeholders or syntax the driver interprets as bind markers, a caller-managed `QSqlQuery`.
-- Use `Clause::build()` to inspect a predicate and its bindings. The deprecated `Clause(field, op, value)` constructor treats its operator and right-hand operand as trusted SQL.
+- Use `Clause::build()` to inspect a predicate and its bindings.
 - Connected builders read metadata at build time for an omitted SELECT
   projection. An INSERT asks for no key unless `returning()` names one. The
   explicit metadata getters query the connection on demand. JOINs let the
@@ -407,9 +408,7 @@ auto removed = query.delete_(u)
   whole table: `query.delete_(u).allRows()` is `DELETE FROM "users";`. A refused
   write reports `ExecutionResult::Status::CompileError` and leaves the data intact.
 
-The legacy `update({{"name", "Alice"}})` form keeps working with its trusted SQL
-target string and `QVariantMap` key order; it takes no `set()`. The standalone
-builders compile offline: `Updater(u).set(u.name, "Alice").allRows().build(Dialect::SqlServer)`
+The standalone builders compile offline: `Updater(u).set(u.name, "Alice").allRows().build(Dialect::SqlServer)`
 is `UPDATE [users] SET [name] = ?;`, and `build()` alone is PostgreSQL.
 
 ### Dynamic and typed INSERT
@@ -575,20 +574,20 @@ whole-table form (see [Typed UPDATE and DELETE](#typed-update-and-delete)).
 
 ```cpp
 const auto updated = query
-    .update({{"descr", "OLOLOLO"}})
+    .update("my_table").set("descr", "OLOLOLO")
     .where(OP::LE("id", 100500))
     .execute();
 Q_ASSERT(updated.rowsAffected > 0);
 
-const auto all = query.update({{"descr", "OLOLOLO"}}).allRows().execute();
+const auto all = query.update("my_table").set("descr", "OLOLOLO").allRows().execute();
 ```
 
 Same `ExecutionResult` as DELETE: zero rows affected is a success, apart from
-errors. An empty UPDATE value map fails compilation.
+errors. An UPDATE without `set()` fails compilation.
 An UPDATE without `where()` rewrites the whole table, so it fails compilation
-too until `allRows()` allows exactly that. The map takes a trusted SQL target
-string and binds in key order; `update(u)` over a declared table assigns with
-`set()` in call order and quotes the target (see
+too until `allRows()` allows exactly that. `set()` takes a column name, one
+identifier, or a reference, and binds in call order before the WHERE values;
+`update(u)` over a declared table assigns through its columns the same way (see
 [Typed UPDATE and DELETE](#typed-update-and-delete)):
 
 ### Insert
@@ -628,11 +627,9 @@ QSQLITE the last rowid, QPSQL the most recent sequence value, and QODBC
 `rowsAffected` is `-1` when the driver cannot report a count, as QODBC cannot
 for an INSERT that returned columns.
 
-The standalone `Inserter(table, fields, returning)` constructor still accepts a
-trusted `RETURNING` expression, for `build()` alone. It needs the engine's
-insert-result syntax: `RETURNING` on PostgreSQL and SQLite 3.35+, and
-`OUTPUT INSERTED` on SQL Server, where the key is a column name rather than an
-expression.
+The standalone `Inserter(table, fields).values(row).returning({"id"})` compiles the
+same statement offline, with `build(dialect)` for the other engines' syntax:
+`RETURNING` on PostgreSQL and SQLite 3.35+, and `OUTPUT INSERTED` on SQL Server.
 
 ### Transactions
 
@@ -690,7 +687,7 @@ const auto result = query.transact([&] {
     const auto last = inserted.rows.last().value("_id");
 
     // Oops! The first row already has this ID.
-    query.update({{"_id", first}}).where(OP::EQ("_id", last)).execute();
+    query.update(TARGET_TABLE).set("_id", first).where(OP::EQ("_id", last)).execute();
 });
 
 if (!result)

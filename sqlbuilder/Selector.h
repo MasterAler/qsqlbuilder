@@ -78,6 +78,14 @@ public:
      * \param fields    --list of column names in SELECT ... FROM
      */
     explicit Selector(const Query* q, const QStringList& fields);
+
+    /*!
+     * \brief Selector  -- the offline shorthand: compiled with build(), PostgreSQL by default,
+     *                     or with build(dialect)
+     * \param table     -- the table to read, one identifier
+     * \param fields    -- column names, one identifier each; for every column of the table
+     *                     select it with a TableRef and RawSql("*")
+     */
     Selector(const QString& table, const QStringList& fields);
     Selector(QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
     ~Selector();

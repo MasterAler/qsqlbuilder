@@ -13,30 +13,22 @@ namespace QSqlBuilderInternal { struct DialectTraits; }
  * \brief The Deleter class
  * is a DELETE SQL query generator. Supports WHERE clauses,
  * should *never* be used as lvalue or constructed manually.
- * The clause is mandatory: without where() the statement would remove
- * every row of the table, so it fails to compile until allRows() allows
- * exactly that.
- *
- * Two forms share the class:
- * - the legacy one, \c delete_(clause) or \c Deleter(table, clause): a trusted
- *   SQL target string and the clause given up front (deleting every row takes
- *   an explicit one, such as OP::Clause::trustedSql("1 = 1"));
- * - the structured one, \c delete_(table) or \c Deleter(TableRef): a quoted
- *   table reference, then where() or allRows().
+ * The target is a table reference, rendered as an identifier, then where()
+ * or allRows(): without either the statement would remove every row of the
+ * table, so it fails to compile until allRows() allows exactly that.
  */
 class Deleter
 {
     Q_DISABLE_COPY(Deleter)
 public:
     /*!
-     * \brief Deleter       -- constructs the generator
+     * \brief Deleter       -- constructs the generator over the Query's table
      * \param q             -- the Query class, that created it. It is only read here: the generator
      *                         keeps a shared execution context, not the Query pointer, and stays
      *                         valid after the Query is destroyed or moved from
      * \param whereClause   -- "WHERE ..." clause (see OP namespace for details)
      */
     Deleter(const Query* q, OP::Clause&& whereClause);
-    Deleter(const QString& table, OP::Clause&& whereClause);
 
     /*!
      * \brief Deleter   -- the structured form for where() and allRows(), compiled offline;
@@ -76,7 +68,8 @@ public:
 
 private:
     friend class Query;
-    Deleter(const Query* q, QSqlBuilder::TableRef table);
+    Deleter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table);
+    Deleter(std::shared_ptr<QueryContext> context, QSqlBuilder::TableRef table, OP::Clause&& whereClause);
     QSqlBuilder::CompilationResult build(const QSqlBuilderInternal::DialectTraits& traits) const;
     struct DeleterPrivate;
     std::shared_ptr<QueryContext> m_context;

@@ -277,18 +277,15 @@ StatementExpectation expectedSelectNestedWhere()
 
 QSqlBuilder::CompilationResult buildUpdateWhere()
 {
-    // SET bindings must precede WHERE bindings; the SET order is the map's
-    // key order, not the insertion order
-    return Updater("reg", {{"gamma", QByteArray::fromHex("00ff")},
-                           {"alpha", QDate(2026, 12, 20)},
-                           {"beta", true}})
+    // SET bindings must precede WHERE bindings, and the SET order is that of the set() calls
+    return Updater(QSqlBuilder::TableRef("reg")).set("alpha", QDate(2026, 12, 20)).set("beta", true).set("gamma", QByteArray::fromHex("00ff"))
         .where(OP::GE("k", QStringLiteral("m2")) && OP::NEQ("a", QVariant::fromValue(qlonglong{-1})))
         .build();
 }
 
 StatementExpectation expectedUpdateWhere()
 {
-    return {QStringLiteral("UPDATE reg SET \"alpha\" = ?, \"beta\" = ?, \"gamma\" = ? "
+    return {QStringLiteral("UPDATE \"reg\" SET \"alpha\" = ?, \"beta\" = ?, \"gamma\" = ? "
                            "WHERE (\"k\" >= ?) AND (\"a\" != ?);"),
             QVariantList{QDate(2026, 12, 20), true, QByteArray::fromHex("00ff"),
                          QStringLiteral("m2"), QVariant::fromValue(qlonglong{-1})}};
@@ -296,18 +293,19 @@ StatementExpectation expectedUpdateWhere()
 
 QSqlBuilder::CompilationResult buildMultiRowInsert()
 {
-    return Inserter("reg", {"k", "label", "amount"}, "id")
+    return Inserter("reg", {"k", "label", "amount"})
         .values({QStringLiteral("m1"), QStringLiteral("O'Brien"),
                  QVariant::fromValue(qlonglong{5000000000})})
         .values({QStringLiteral("m2"), QStringLiteral("r.id"), QVariant::fromValue(qlonglong{-1})})
         .values({QStringLiteral("m3"), QString(), 0})
+        .returning({"id"})
         .build();
 }
 
 StatementExpectation expectedMultiRowInsert()
 {
-    return {QStringLiteral("INSERT INTO reg (k, label, amount) VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?) "
-                           "RETURNING id;"),
+    return {QStringLiteral("INSERT INTO \"reg\" (\"k\", \"label\", \"amount\") VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?) "
+                           "RETURNING \"id\";"),
             QVariantList{QStringLiteral("m1"), QStringLiteral("O'Brien"),
                          QVariant::fromValue(qlonglong{5000000000}),
                          QStringLiteral("m2"), QStringLiteral("r.id"),
@@ -335,14 +333,14 @@ StatementExpectation expectedSelectLimitOffset()
 
 QSqlBuilder::CompilationResult buildDeleteCompound()
 {
-    return Deleter("reg", OP::EQ("k", QStringLiteral("m1"))
-                          || OP::GT("amount", QVariant::fromValue(qlonglong{-2})))
+    return Deleter(QSqlBuilder::TableRef("reg"))
+        .where(OP::EQ("k", QStringLiteral("m1")) || OP::GT("amount", QVariant::fromValue(qlonglong{-2})))
         .build();
 }
 
 StatementExpectation expectedDeleteCompound()
 {
-    return {QStringLiteral("DELETE FROM reg WHERE (\"k\" = ?) OR (\"amount\" > ?);"),
+    return {QStringLiteral("DELETE FROM \"reg\" WHERE (\"k\" = ?) OR (\"amount\" > ?);"),
             QVariantList{QStringLiteral("m1"), QVariant::fromValue(qlonglong{-2})}};
 }
 
@@ -1232,7 +1230,7 @@ void RegressionTest::binding_order_detection()
              qPrintable(QStringLiteral("a SET/WHERE binding swap was accepted: %1").arg(why)));
 
     auto wrongSql = insertExpected.sql;
-    wrongSql.replace(QStringLiteral("RETURNING id;"), QStringLiteral("RETURNING idx;"));
+    wrongSql.replace(QStringLiteral("RETURNING \"id\";"), QStringLiteral("RETURNING \"idx\";"));
     QVERIFY2(!matchesStatement(insert, wrongSql, insertExpected.bindings, &why),
              qPrintable(QStringLiteral("a different SQL text was accepted: %1").arg(why)));
 }
@@ -1256,8 +1254,8 @@ void RegressionTest::compiled_value_bindings()
     QString why;
     QVERIFY2(matchesStatement(OP::EQ("v", value).build(), QStringLiteral("\"v\" = ?"), {value}, &why),
              qPrintable(why));
-    QVERIFY2(matchesStatement(Inserter("reg", {"v"}, "id").values({value}).build(),
-                              QStringLiteral("INSERT INTO reg (v) VALUES (?) RETURNING id;"), {value},
+    QVERIFY2(matchesStatement(Inserter("reg", {"v"}).values({value}).returning({"id"}).build(),
+                              QStringLiteral("INSERT INTO \"reg\" (\"v\") VALUES (?) RETURNING \"id\";"), {value},
                               &why),
              qPrintable(why));
 }
@@ -1287,41 +1285,43 @@ void RegressionTest::dialectCompilation()
         qPrintable(why));
 
     const auto insert = Inserter("reg", {"amount", "label"}).values({amount, null}).values({amount, "a"});
-    const auto plainSql = QStringLiteral("INSERT INTO reg (amount, label) VALUES (?, ?), (?, ?);");
+    const auto plainSql = QStringLiteral("INSERT INTO \"reg\" (\"amount\", \"label\") VALUES (?, ?), (?, ?);");
     const QVariantList insertBindings{amount, null, amount, "a"};
     QVERIFY2(matchesStatement(insert.build(), plainSql, insertBindings, &why), qPrintable(why));
-    for (Dialect dialect : {Dialect::PostgreSQL, Dialect::SQLite, Dialect::SqlServer})
-        QVERIFY2(matchesStatement(insert.build(dialect), plainSql, insertBindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(insert.build(Dialect::SQLite), plainSql, insertBindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(insert.build(Dialect::SqlServer), QStringLiteral(
+        "INSERT INTO [reg] ([amount], [label]) VALUES (?, ?), (?, ?);"), insertBindings, &why), qPrintable(why));
     const auto returning = Inserter("reg", {"label"}).values({null}).returning({"a\"b", "id"});
     QVERIFY2(matchesStatement(returning.build(), QStringLiteral(
-        "INSERT INTO reg (label) VALUES (?) RETURNING \"a\"\"b\", \"id\";"), {null}, &why), qPrintable(why));
+        "INSERT INTO \"reg\" (\"label\") VALUES (?) RETURNING \"a\"\"b\", \"id\";"), {null}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(returning.build(Dialect::SQLite), QStringLiteral(
-        "INSERT INTO reg (label) VALUES (?) RETURNING `a\"b`, `id`;"), {null}, &why), qPrintable(why));
+        "INSERT INTO \"reg\" (\"label\") VALUES (?) RETURNING `a\"b`, `id`;"), {null}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(returning.build(Dialect::SqlServer), QStringLiteral(
-        "INSERT INTO reg (label) OUTPUT INSERTED.[a\"b], INSERTED.[id] VALUES (?);"), {null}, &why), qPrintable(why));
+        "INSERT INTO [reg] ([label]) OUTPUT INSERTED.[a\"b], INSERTED.[id] VALUES (?);"), {null}, &why), qPrintable(why));
     QVERIFY(std::holds_alternative<CompileError>(Inserter("reg", {"label"}).values({null}).returning({}).build()));
     QVERIFY(std::holds_alternative<CompileError>(
         Inserter("reg", {"label"}).values({null}).returning({"label", "label"}).build()));
 
     const ColumnRef writeColumn("a]b");
-    const auto update = Updater("reg", {{"a]b", null}}).where(writeColumn == amount);
-    const auto remove = Deleter("reg", (writeColumn == ColumnRef("guard")) && !OP::EQ("label", amount));
-    const auto updateSql = QStringLiteral("UPDATE reg SET \"a]b\" = ? WHERE \"a]b\" = ?;");
-    const auto deleteSql = QStringLiteral("DELETE FROM reg WHERE (\"a]b\" = \"guard\") AND (NOT (\"label\" = ?));");
+    const auto update = Updater(QSqlBuilder::TableRef("reg")).set("a]b", null).where(writeColumn == amount);
+    const auto remove = Deleter(QSqlBuilder::TableRef("reg")).where((writeColumn == ColumnRef("guard")) && !OP::EQ("label", amount));
+    const auto updateSql = QStringLiteral("UPDATE \"reg\" SET \"a]b\" = ? WHERE \"a]b\" = ?;");
+    const auto deleteSql = QStringLiteral("DELETE FROM \"reg\" WHERE (\"a]b\" = \"guard\") AND (NOT (\"label\" = ?));");
     QVERIFY2(matchesStatement(update.build(), updateSql, {null, amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(remove.build(), deleteSql, {amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(update.build(Dialect::PostgreSQL), updateSql, {null, amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(remove.build(Dialect::PostgreSQL), deleteSql, {amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(update.build(Dialect::SQLite), QStringLiteral(
-        "UPDATE reg SET \"a]b\" = ? WHERE `a]b` = ?;"), {null, amount}, &why), qPrintable(why));
+        "UPDATE \"reg\" SET \"a]b\" = ? WHERE `a]b` = ?;"), {null, amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(remove.build(Dialect::SQLite), QStringLiteral(
-        "DELETE FROM reg WHERE (`a]b` = `guard`) AND (NOT (`label` = ?));"), {amount}, &why), qPrintable(why));
+        "DELETE FROM \"reg\" WHERE (`a]b` = `guard`) AND (NOT (`label` = ?));"), {amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(update.build(Dialect::SqlServer), QStringLiteral(
-        "UPDATE reg SET [a]]b] = ? WHERE [a]]b] = ?;"), {null, amount}, &why), qPrintable(why));
+        "UPDATE [reg] SET [a]]b] = ? WHERE [a]]b] = ?;"), {null, amount}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(remove.build(Dialect::SqlServer), QStringLiteral(
-        "DELETE FROM reg WHERE ([a]]b] = [guard]) AND (NOT ([label] = ?));"), {amount}, &why), qPrintable(why));
-    const auto raw = Deleter("reg", OP::Clause::trustedSql(QStringLiteral("\"id\" > 0"))).build(Dialect::SQLite);
-    QVERIFY2(matchesStatement(raw, QStringLiteral("DELETE FROM reg WHERE \"id\" > 0;"), {}, &why), qPrintable(why));
+        "DELETE FROM [reg] WHERE ([a]]b] = [guard]) AND (NOT ([label] = ?));"), {amount}, &why), qPrintable(why));
+    const auto raw = Deleter(QSqlBuilder::TableRef("reg")).where(OP::Clause::trustedSql(QStringLiteral("\"id\" > 0")))
+                      .build(Dialect::SQLite);
+    QVERIFY2(matchesStatement(raw, QStringLiteral("DELETE FROM \"reg\" WHERE \"id\" > 0;"), {}, &why), qPrintable(why));
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -1347,15 +1347,15 @@ void RegressionTest::connectedDialectSelection()
         "SELECT \"reg_values\".\"id\" FROM \"reg_values\" OFFSET ?;"), {1}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(server.select({"id"}).build(), QStringLiteral(
         "SELECT [reg_values].[id] FROM [reg_values];"), {}, &why), qPrintable(why));
-    QVERIFY2(matchesStatement(server.update({{"k", "changed"}}).where(OP::EQ("id", 1)).build(), QStringLiteral(
-        "UPDATE reg_values SET [k] = ? WHERE [id] = ?;"), {"changed", 1}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(server.update(fixture.table()).set("k", "changed").where(OP::EQ("id", 1)).build(), QStringLiteral(
+        "UPDATE [reg_values] SET [k] = ? WHERE [id] = ?;"), {"changed", 1}, &why), qPrintable(why));
     QVERIFY2(matchesStatement(server.delete_(OP::EQ("id", 1)).build(), QStringLiteral(
-        "DELETE FROM reg_values WHERE [id] = ?;"), {1}, &why), qPrintable(why));
+        "DELETE FROM [reg_values] WHERE [id] = ?;"), {1}, &why), qPrintable(why));
 
     // SQL Server dialect on this connection: OUTPUT INSERTED for returned columns,
     // and pagination without a sort order refused before anything reaches the driver
     QVERIFY2(matchesStatement(server.insert({"k"}).values({"unwritten"}).returning({"id"}).build(), QStringLiteral(
-        "INSERT INTO reg_values (k) OUTPUT INSERTED.[id] VALUES (?);"), {"unwritten"}, &why), qPrintable(why));
+        "INSERT INTO [reg_values] ([k]) OUTPUT INSERTED.[id] VALUES (?);"), {"unwritten"}, &why), qPrintable(why));
     QVERIFY(server.select({"id"}).offset(1).execute().rows.isEmpty());
     QVERIFY2(server.lastError().databaseText().contains(QStringLiteral("orderBy()")), qPrintable(server.lastError().text()));
     QVERIFY(sqlite.select({"id"}).execute().rows.isEmpty());
@@ -1375,7 +1375,7 @@ void RegressionTest::sqliteRejectsUnknownWriteColumns()
         .values({1, "first", "alpha"}).values({2, "second", "beta"}).execute();
     QVERIFY2(inserted.succeeded(), qPrintable(inserted.error.text()));
 
-    const auto updated = query.update({{"label", "changed"}})
+    const auto updated = query.update(fixture.table()).set("label", "changed")
         .where(OP::EQ("id", 1) || OP::NEQ("misspelled", "alpha")).execute();
     QCOMPARE(updated.status, ExecutionResult::Status::PrepareError);
     QVERIFY2(updated.error.databaseText().contains(QStringLiteral("misspelled")), qPrintable(updated.error.text()));
@@ -1656,7 +1656,7 @@ void RegressionTest::roundtrip()
     }
 
     // UPDATE to the second value, read it back and find it by value
-    const auto updated = query.update({{column, testCase.second}})
+    const auto updated = query.update(fixture.table()).set(column, testCase.second)
                              .where(OP::EQ("k", name))
                              .execute();
     QVERIFY2(updated.succeeded(), qPrintable(tag + updated.error.text()));
@@ -1773,7 +1773,7 @@ void RegressionTest::postgresqlTimestampSemantics()
 #endif
 
     // UPDATE to another instant, milliseconds included
-    QVERIFY(query.update({{"stamp", second}, {"stamp_instant", second}}).where(OP::EQ("k", built)).execute());
+    QVERIFY(query.update(fixture.table()).set("stamp", second).set("stamp_instant", second).where(OP::EQ("k", built)).execute());
     QCOMPARE(storedText("stamp", built), utcText(second));
     rows = storedRow(built);
     QCOMPARE(rows.size(), 1);
@@ -1781,7 +1781,7 @@ void RegressionTest::postgresqlTimestampSemantics()
              second.toMSecsSinceEpoch());
 
     // the typed NULL
-    QVERIFY(query.update({{"stamp", nullDateTime()}, {"stamp_instant", nullDateTime()}})
+    QVERIFY(query.update(fixture.table()).set("stamp", nullDateTime()).set("stamp_instant", nullDateTime())
                 .where(OP::EQ("k", built))
                 .execute());
     rows = storedRow(built);
@@ -1885,7 +1885,7 @@ void RegressionTest::update_where_order_roundtrip()
 
     // SET binding before WHERE binding: a swap would match no row and
     // leave the old value in place
-    const auto updated = query.update({{QStringLiteral("label"), updatedLabel}})
+    const auto updated = query.update(fixture.table()).set(QStringLiteral("label"), updatedLabel)
                              .where(OP::EQ(QStringLiteral("label"), QStringLiteral("seedB")))
                              .execute();
     QVERIFY2(updated.succeeded(), qPrintable(updated.error.text()));
@@ -1902,7 +1902,7 @@ void RegressionTest::update_where_order_roundtrip()
     QCOMPARE(resultKeys(stale), QStringList{});
 
     // compound WHERE with IN: two rows change, the third stays
-    const auto widened = query.update({{QStringLiteral("amount"), 99}})
+    const auto widened = query.update(fixture.table()).set(QStringLiteral("amount"), 99)
                              .where(OP::IN(QStringLiteral("k"),
                                            QVariantList{QStringLiteral("uA"), QStringLiteral("uC")}))
                              .execute();
@@ -1922,7 +1922,7 @@ void RegressionTest::update_where_order_roundtrip()
     QCOMPARE(amountB.first().value(QStringLiteral("amount")).toLongLong(), qlonglong{20});
 
     // UPDATE to a typed NULL, then IS NULL finds it
-    const auto nulled = query.update({{QStringLiteral("label"), nullString()}})
+    const auto nulled = query.update(fixture.table()).set(QStringLiteral("label"), nullString())
                              .where(OP::EQ(QStringLiteral("k"), QStringLiteral("uA")))
                              .execute();
     QVERIFY2(nulled.succeeded(), qPrintable(nulled.error.text()));
@@ -2225,7 +2225,7 @@ void RegressionTest::typed_write_roundtrip()
     QCOMPARE(table(), (QStringList{"wB|seedB|20|0"}));
 
     // What the build refuses leaves the rest intact: an aliased target, a column of
-    // another reference, a duplicate, nothing to set, no predicate, set() on the map form
+    // another reference, a duplicate, nothing to set, no predicate
     QSqlBuilder::ExecutionResult refusal{ExecutionResult::Status::Success, QSqlError(), -1};
     QVERIFY2(refusedWrite(query.update(aliased).set(t.flag, true).where(t.k == QStringLiteral("wB")),
                           QStringLiteral("aliased"), &refusal), qPrintable(tag + refusal.error.text()));
@@ -2243,8 +2243,8 @@ void RegressionTest::typed_write_roundtrip()
              qPrintable(tag + refusal.error.text()));
     QVERIFY2(refusedWrite(query.delete_(t), QStringLiteral("without where()"), &refusal),
              qPrintable(tag + refusal.error.text()));
-    QVERIFY2(refusedWrite(query.update({{"flag", true}}).set(t.flag, false).where(t.k == QStringLiteral("wB")),
-                          QStringLiteral("set() needs a table reference"), &refusal), qPrintable(tag + refusal.error.text()));
+    QVERIFY2(refusedWrite(query.update(t).set("flag", true).set(t.flag, false).where(t.k == QStringLiteral("wB")),
+                          QStringLiteral("Duplicate SET column: flag"), &refusal), qPrintable(tag + refusal.error.text()));
     // an alias that spells the target's own name is another reference, typed or dynamic
     const RegValues disguised(fixture.table(), fixture.table());
     QVERIFY2(refusedWrite(query.update(t).set(disguised.label, QStringLiteral("Ghost")).where(t.k == QStringLiteral("wB")),
@@ -3478,24 +3478,23 @@ void RegressionTest::sqlserver_syntax()
                               QStringLiteral("SELECT [reg].[id] FROM [reg] ORDER BY id ASC;"), {}, &why),
              qPrintable(why));
 
-    // OUTPUT INSERTED before VALUES; the legacy key is a column name here
+    // OUTPUT INSERTED before VALUES; the returned names are identifiers of the dialect
     QVERIFY2(matchesStatement(Inserter("reg", {"k"}).values({"a"}).values({"b"}).returning({"id", "k"})
-                                  .build(Dialect::SqlServer),
-                              QStringLiteral("INSERT INTO reg (k) OUTPUT INSERTED.[id], INSERTED.[k] VALUES (?), (?);"),
-                              QVariantList{QStringLiteral("a"), QStringLiteral("b")}, &why),
+                                   .build(Dialect::SqlServer),
+                               QStringLiteral("INSERT INTO [reg] ([k]) OUTPUT INSERTED.[id], INSERTED.[k] VALUES (?), (?);"),
+                               QVariantList{QStringLiteral("a"), QStringLiteral("b")}, &why),
              qPrintable(why));
-    QVERIFY2(matchesStatement(Inserter("reg", {"k"}, "id").values({"a"}).build(Dialect::SqlServer),
-                              QStringLiteral("INSERT INTO reg (k) OUTPUT INSERTED.[id] VALUES (?);"),
-                              QVariantList{QStringLiteral("a")}, &why),
+    QVERIFY2(matchesStatement(Inserter("reg", {"k"}).values({"a"}).returning({"id"}).build(Dialect::SqlServer),
+                               QStringLiteral("INSERT INTO [reg] ([k]) OUTPUT INSERTED.[id] VALUES (?);"),
+                               QVariantList{QStringLiteral("a")}, &why),
              qPrintable(why));
-    QVERIFY2(matchesStatement(Inserter("reg", {"k"}, "i]d").values({"a"}).build(Dialect::SqlServer),
-                              QStringLiteral("INSERT INTO reg (k) OUTPUT INSERTED.[i]]d] VALUES (?);"),
-                              QVariantList{QStringLiteral("a")}, &why),
+    QVERIFY2(matchesStatement(Inserter("reg", {"k"}).values({"a"}).returning({"i]d"}).build(Dialect::SqlServer),
+                               QStringLiteral("INSERT INTO [reg] ([k]) OUTPUT INSERTED.[i]]d] VALUES (?);"),
+                               QVariantList{QStringLiteral("a")}, &why),
              qPrintable(why));
-    // and stays a trusted RETURNING expression everywhere else
-    QVERIFY2(matchesStatement(Inserter("reg", {"k"}, "id").values({"a"}).build(),
-                              QStringLiteral("INSERT INTO reg (k) VALUES (?) RETURNING id;"),
-                              QVariantList{QStringLiteral("a")}, &why),
+    QVERIFY2(matchesStatement(Inserter("reg", {"k"}).values({"a"}).returning({"id"}).build(),
+                               QStringLiteral("INSERT INTO \"reg\" (\"k\") VALUES (?) RETURNING \"id\";"),
+                               QVariantList{QStringLiteral("a")}, &why),
              qPrintable(why));
 }
 
@@ -3558,10 +3557,10 @@ void RegressionTest::sqlserver_refusals()
     QVERIFY2(refusal(Selector("reg", {"id"}).where(OP::NOT_IN("k", strings(2094))).build(Dialect::SqlServer),
                      QStringLiteral("2093")),
              "2094 NOT IN parameters compiled for SQL Server");
-    QVERIFY2(refusal(Updater("reg", {{"k", "x"}}).where(OP::IN("k", strings(2094))).build(Dialect::SqlServer),
+    QVERIFY2(refusal(Updater(QSqlBuilder::TableRef("reg")).set("k", "x").where(OP::IN("k", strings(2094))).build(Dialect::SqlServer),
                      QStringLiteral("2093")),
              "2094 UPDATE parameters compiled for SQL Server");
-    QVERIFY2(refusal(Deleter("reg", OP::IN("k", strings(2094))).build(Dialect::SqlServer), QStringLiteral("2093")),
+    QVERIFY2(refusal(Deleter(QSqlBuilder::TableRef("reg")).where(OP::IN("k", strings(2094))).build(Dialect::SqlServer), QStringLiteral("2093")),
              "2094 DELETE parameters compiled for SQL Server");
     // no such budget elsewhere
     QCOMPARE(bindingCount(Selector("reg", {"id"}).where(OP::IN("k", strings(2100))).build()), 2100);
@@ -3587,9 +3586,9 @@ void RegressionTest::sqlserver_refusals()
     QVERIFY2(refusal(wide.build(Dialect::SqlServer), QStringLiteral("2093")),
              "3000 INSERT parameters compiled for SQL Server");
 
-    QVERIFY2(refusal(Inserter("reg", {"k"}, " ").values({"a"}).build(Dialect::SqlServer),
-                     QStringLiteral("primary key")),
-             "a blank legacy key compiled for SQL Server");
+    QVERIFY2(refusal(Inserter("reg", {"k"}).values({"a"}).returning({" "}).build(Dialect::SqlServer),
+                     QStringLiteral("nonempty")),
+             "a blank returned column compiled for SQL Server");
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 }
 
@@ -3770,7 +3769,7 @@ void RegressionTest::sqlserverTransactionRollback()
 
     const auto committed = query.transact([&] {
         QVERIFY(query.insert({"k"}).values({QStringLiteral("tx-a")}).execute());
-        QVERIFY(query.update({{"label", QStringLiteral("set")}}).where(OP::EQ("k", QStringLiteral("tx-a"))).execute());
+        QVERIFY(query.update(fixture.table()).set("label", QStringLiteral("set")).where(OP::EQ("k", QStringLiteral("tx-a"))).execute());
     });
     QVERIFY2(committed.committed(), qPrintable(committed.error.text()));
     const QList<QVariantMap> stored = query.select({"k", "label"}).execute().rows;
@@ -4009,7 +4008,7 @@ void RegressionTest::issue1_binary_file_insert()
     QByteArray replacement(70000, Qt::Uninitialized);
     for (int i = 0; i < replacement.size(); ++i)
         replacement[i] = char(255 - (i & 0xff));
-    const auto updated = files.update({{"file_binary", replacement}}).where(OP::EQ("id", rowId)).execute();
+    const auto updated = files.update(QStringLiteral("#qsqlb_files")).set("file_binary", replacement).where(OP::EQ("id", rowId)).execute();
     QVERIFY2(updated.succeeded(), qPrintable(updated.error.text()));
     QCOMPARE(updated.rowsAffected, 1);
     // read back by the row key: SQL Server cannot compare varbinary(max) with the
@@ -4027,7 +4026,7 @@ void RegressionTest::issue1_binary_file_insert()
     QCOMPARE(emptied.first().value(QStringLiteral("file_binary")).toByteArray().size(), 0);
 
     // NULL stays NULL, bound as the binary kind the column takes
-    const auto nulled = files.update({{"file_binary", nullByteArray()}})
+    const auto nulled = files.update(QStringLiteral("#qsqlb_files")).set("file_binary", nullByteArray())
                             .where(OP::EQ("file_name", QStringLiteral("zeros.bin")))
                             .execute();
     QVERIFY2(nulled.succeeded(), qPrintable(nulled.error.text()));

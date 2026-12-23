@@ -141,16 +141,8 @@ public:
         return deleteFrom(std::move(target));
     }
 
-    /*!
-     * \brief update        -- creates UPDATE query generator over the Query's table
-     * \param updateValues  -- map of [column : value] to be set
-     * \return              -- update query generator
-     */
-    Updater  update(const QVariantMap& updateValues) const;
-
-    // A structured UPDATE of `table`: set(column, value) assignments in call order,
+    // An UPDATE of `table`, one identifier: set(column, value) assignments in call order,
     // then where() or allRows(). A declared table stands in for its TableRef.
-    // Deduction keeps braced assignments on the legacy QVariantMap overload.
     template <typename Table, std::enable_if_t<std::is_convertible_v<Table&&, QSqlBuilder::TableRef> ||
                                               std::is_convertible_v<Table&&, QString>, int> = 0>
     Updater update(Table&& table) const
@@ -158,10 +150,10 @@ public:
         if constexpr (std::is_convertible_v<Table&&, QSqlBuilder::TableRef>)
         {
             QSqlBuilder::TableRef target = std::forward<Table>(table);
-            return Updater(this, std::move(target));
+            return Updater(contextOf(this), std::move(target));
         }
         else
-            return Updater(this, QSqlBuilder::TableRef(std::forward<Table>(table)));
+            return Updater(contextOf(this), QSqlBuilder::TableRef(std::forward<Table>(table)));
     }
 
     /*!

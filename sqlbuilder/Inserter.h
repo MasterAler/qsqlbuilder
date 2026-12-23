@@ -21,13 +21,11 @@ template <typename... Types> class TypedInserter;
 /*!
  * \brief The Inserter class
  * is a INSERT SQL query generator. Two classes are
- * used, so that performing a query without providing values is not possible.
+ * used, so that executing a query without providing values is not possible.
  *
- * Two forms share the class:
- * - the legacy one, \c insert(fields) or \c Inserter(table, fields): a trusted SQL
- *   target string and field names rendered as given;
- * - the structured one: a quoted table and columns, validated like UPDATE.
- *   Both dynamic and typed INSERT use it.
+ * The target is a table reference and the fields column references, both
+ * rendered as identifiers. The shorthand gives names, one identifier each;
+ * insert(table, references) and the typed insert give the table's own references.
  */
 class Inserter
 {
@@ -41,9 +39,14 @@ public:
      * \param fields    -- list of column names in INSERT INTO tbl (...)
      */
     Inserter(const Query* q, const QStringList& fields);
+
+    /*!
+     * \brief Inserter  -- the offline form, compiled with build(); build() takes a dialect,
+     *                     PostgreSQL by default
+     * \param table     -- the table to insert into: one identifier
+     * \param fields    -- column names, one identifier each
+     */
     Inserter(const QString& table, const QStringList& fields);
-    // returning: a trusted RETURNING expression, or a key column name for SQL Server's OUTPUT INSERTED.
-    Inserter(const QString& table, const QStringList& fields, const QString& returning);
     ~Inserter();
 
     Inserter(Inserter&&);
@@ -122,8 +125,7 @@ public:
 
 private:
     InserterPerformer returningColumns(QList<QSqlBuilder::ColumnRef> columns) &&;
-    QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits,
-                                          const std::optional<QString>& legacyReturning) const;
+    QSqlBuilder::CompilationResult compile(const QSqlBuilderInternal::DialectTraits& traits) const;
 
     std::shared_ptr<QueryContext> m_context;
     std::unique_ptr<Inserter::InserterPrivate> impl;

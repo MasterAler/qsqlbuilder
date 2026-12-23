@@ -44,6 +44,8 @@ struct Selector::SelectorPrivate
     QList<JoinPart> joins;
     bool selectAll = false;
 
+    // The table-bound form of a connected Query: a trusted SQL target string, and names
+    // that are a plain or a dotted identifier path, or * for every column
     static std::unique_ptr<SelectorPrivate> fromLegacy(const QString& table, const QStringList& fields)
     {
         QList<Projection> projection;
@@ -61,6 +63,15 @@ struct Selector::SelectorPrivate
             new SelectorPrivate{TableRef::qualified(std::move(parts)), std::move(projection), legacyName});
     }
 
+    // Names as the shorthand takes them: each one identifier
+    static std::unique_ptr<SelectorPrivate> fromNames(const QString& table, const QStringList& fields)
+    {
+        QList<Projection> projection;
+        for (const QString& field : fields)
+            projection.append(ColumnRef(field));
+        return std::unique_ptr<SelectorPrivate>(new SelectorPrivate{TableRef(table), std::move(projection)});
+    }
+
     // An omitted projection is the only thing a table's metadata supplies.
     bool needsMetadata() const
     {
@@ -73,7 +84,7 @@ Selector::Selector(const Query* q, const QStringList& fields)
 { }
 
 Selector::Selector(const QString& table, const QStringList& fields)
-    : impl(SelectorPrivate::fromLegacy(table, fields))
+    : impl(SelectorPrivate::fromNames(table, fields))
 { }
 
 Selector::Selector(TableRef table, QList<Projection> fields)

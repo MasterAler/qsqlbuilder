@@ -502,12 +502,7 @@ Deleter Query::deleteFrom(const QString& table) const
 
 Deleter Query::deleteFrom(QSqlBuilder::TableRef table) const
 {
-    return Deleter(this, std::move(table));
-}
-
-Updater Query::update(const QVariantMap& updateValues) const
-{
-    return Updater(this, updateValues);
+    return Deleter(contextOf(this), std::move(table));
 }
 
 QSqlBuilder::TransactionResult Query::transact(std::function<void()> operations)

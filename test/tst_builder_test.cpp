@@ -443,7 +443,7 @@ void builder_test::test_prepared_crud()
     QVERIFY(row.value("note").isNull());
 
     const auto replacement = QByteArray::fromHex("ff0000ab");
-    const auto replaced = query.update({{"payload", replacement}})
+    const auto replaced = query.update(table).set("payload", replacement)
                              .where(OP::EQ("label", QStringLiteral("r.id")))
                              .execute();
     QVERIFY2(replaced.succeeded(), qPrintable(replaced.error.text()));
@@ -589,7 +589,7 @@ void builder_test::test_error_reporting()
     no_query.delete_(OP::GE("dfdf", 33333)).execute();
     Q_ASSERT(no_query.lastError().isValid());
 
-    no_query.update({{"asdf", "asfasf"}}).execute();
+    no_query.update("no_table").set("asdf", "asfasf").execute();
     Q_ASSERT(no_query.lastError().isValid());
 
     // -----------------------------------------------------
@@ -618,12 +618,12 @@ void builder_test::test_error_reporting()
     Q_ASSERT(query.lastError().isValid());
 
     // no where(): refused by the library before the server is asked
-    query.update({{"sdsdg", 33} , {"hdfdfh", "asfasf"}}).execute();
+    query.update(TARGET_TABLE).set("hdfdfh", "asfasf").set("sdsdg", 33).execute();
     Q_ASSERT(query.lastError().isValid());
     Q_ASSERT(query.lastError().type() == QSqlError::StatementError);
 
     // the same unknown SET column with a WHERE: refused by the server
-    query.update({{"sdsdg", 33} , {"hdfdfh", "asfasf"}}).where(OP::GT("_id", 100)).execute();
+    query.update(TARGET_TABLE).set("hdfdfh", "asfasf").set("sdsdg", 33).where(OP::GT("_id", 100)).execute();
     Q_ASSERT(query.lastError().isValid());
 }
 
@@ -650,8 +650,7 @@ void builder_test::test_update_simple()
     auto res = query.select({"_id"}).orderBy("_id", Order::ASC).offset(5).execute().rows;
     int id5 = res[5]["_id"].toInt();
 
-    const auto updated = query
-                .update({{"descr", "OLOLOLO"}})
+    const auto updated = query.update(TARGET_TABLE).set("descr", "OLOLOLO")
                 .where(OP::LE("_id", id5))
                 .execute();
     Q_ASSERT(updated.succeeded());
@@ -680,7 +679,7 @@ void builder_test::test_full_cycle()
         idData << id;
 
     const QString descr = "THIS_IS_A_DESCRIPTION";
-    const auto updated = query.update({{"descr", descr}}).where(OP::IN("_id", idData)).execute();
+    const auto updated = query.update(TARGET_TABLE).set("descr", descr).where(OP::IN("_id", idData)).execute();
     Q_ASSERT(updated.succeeded());
     Q_ASSERT(updated.rowsAffected == 3);
     Q_ASSERT(!query.hasError());
@@ -1011,8 +1010,7 @@ void builder_test::test_join_complex()
     {
         fixtureObjects.append(insertObject());
         Q_ASSERT(fixtureObjects.last() != entryId);
-        const auto relinked = second_query
-                .update({{"some_fkey", fixtureObjects.last()}})
+        const auto relinked = second_query.update(SECOND_TABLE).set("some_fkey", fixtureObjects.last())
                 .where(OP::EQ("_id", entryId))
                 .execute();
         Q_ASSERT(relinked.succeeded());
