@@ -1,6 +1,5 @@
 #include "Query.h"
 
-#include "Config.h"
 #include "QueryContext.h"
 #include "Selector.h"
 #include "Inserter.h"
@@ -15,7 +14,6 @@
 #include <QSqlDriver>
 #include <QSqlIndex>
 #include <QThread>
-#include <QUuid>
 
 #include <QDebug>
 
@@ -79,41 +77,6 @@ TransactionScope::TransactionScope(const QSqlDatabase& db)
 TransactionScope::~TransactionScope()
 {
     transactions.remove(m_connectionName);
-}
-
-QueryContext::~QueryContext()
-{
-    // Only the connection this context created is touched here; a borrowed one
-    // is left exactly as its owner keeps it.
-    if (m_ownedConnectionName.isEmpty())
-        return;
-
-    m_DB.close();
-    m_DB = QSqlDatabase();
-    QSqlDatabase::removeDatabase(m_ownedConnectionName);
-}
-
-std::shared_ptr<QueryContext> QueryContext::owned()
-{
-    std::shared_ptr<QueryContext> context(new QueryContext);
-
-    context->m_ownedConnectionName = QUuid::createUuid().toString();
-    context->m_DB = QSqlDatabase::addDatabase(Config::DRIVER, context->m_ownedConnectionName);
-    context->m_DB.setDatabaseName(Config::DBNAME);
-    context->m_DB.setHostName(Config::HOSTNAME);
-    context->m_DB.setUserName(Config::USERNAME);
-    context->m_DB.setPassword(Config::PASSWORD);
-    // Config::PORT == 0 means "driver default", for which the drivers expect -1
-    context->m_DB.setPort(Config::PORT > 0 ? Config::PORT : -1);
-
-    // On failure the shared_ptr already destroys the context, which removes
-    // the registered connection before the exception leaves.
-    if (!context->m_DB.open())
-        throw std::runtime_error(QStringLiteral("Database was not opened: %1")
-                                     .arg(context->m_DB.lastError().text()).toStdString());
-
-    context->resolveDialect(std::nullopt);
-    return context;
 }
 
 std::shared_ptr<QueryContext> QueryContext::borrowed(const QSqlDatabase& db,
@@ -414,10 +377,6 @@ Query::Query(const QSqlDatabase& db, const QString& tableName, const QString& pk
 
 Query::Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect, const QString& tableName, const QString& pkey)
     : impl(QueryContext::borrowed(db, dialect)), m_tableName(tableName), m_primaryKey(pkey)
-{ }
-
-Query::Query(const QString& tableName, const QString& pkey)
-    : impl(QueryContext::owned()), m_tableName(tableName), m_primaryKey(pkey)
 { }
 
 Query::~Query() = default;

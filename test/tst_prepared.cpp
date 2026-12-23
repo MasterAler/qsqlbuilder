@@ -7,7 +7,6 @@
 
 #include <type_traits>
 
-#include "Config.h"
 #include "QueryContext.h"
 #include "SqlFragment.h"
 
@@ -21,11 +20,20 @@ class PreparedTest : public QObject
     Q_OBJECT
 
 private slots:
+    void cleanup();
     void nestedFragmentsWithoutDatabase();
     void roundTripAfterCompilation();
     void operationOutcomes();
     void rawBindingsOutcomes();
 };
+
+static const QString connectionName = QStringLiteral("prepared_fixture");
+
+void PreparedTest::cleanup()
+{
+    if (QSqlDatabase::contains(connectionName))
+        QSqlDatabase::removeDatabase(connectionName);
+}
 
 static QVariant typedNullString()
 {
@@ -102,9 +110,10 @@ void PreparedTest::roundTripAfterCompilation()
     QVERIFY(std::holds_alternative<CompiledQuery>(compilation));
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
 
-    Config::setConnectionParams(QStringLiteral("QSQLITE"), QString(), QStringLiteral(":memory:"),
-                                QString(), QString());
-    auto context = QueryContext::owned();
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+    db.setDatabaseName(QStringLiteral(":memory:"));
+    QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+    auto context = QueryContext::borrowed(db);
     QVERIFY(context->performSQL(QStringLiteral(
         "CREATE TABLE sample (label TEXT, payload BLOB, note TEXT, stamp TEXT, enabled INTEGER, amount INTEGER)"
     )).isActive());
@@ -119,7 +128,9 @@ void PreparedTest::roundTripAfterCompilation()
     select.append(SqlFragment::value(label));
     const auto result = context->performCompiled(select.compile());
     context.reset();
-    QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+    QVERIFY(db.isOpen());
+    db = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connectionName);
 
     QCOMPARE(result.status, PreparedResult::Status::Success);
     QVERIFY(!result.error.isValid());
@@ -142,9 +153,10 @@ void PreparedTest::operationOutcomes()
     if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
         QSKIP("QSQLITE is unavailable");
 
-    Config::setConnectionParams(QStringLiteral("QSQLITE"), QString(), QStringLiteral(":memory:"),
-                                QString(), QString());
-    auto context = QueryContext::owned();
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+    db.setDatabaseName(QStringLiteral(":memory:"));
+    QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+    auto context = QueryContext::borrowed(db);
     QVERIFY(context->performSQL(QStringLiteral("CREATE TABLE sample (id INTEGER PRIMARY KEY)")).isActive());
 
     const auto badSql = QStringLiteral("SELECT FROM sample");
@@ -178,7 +190,7 @@ void PreparedTest::operationOutcomes()
     QVERIFY(!zeroRows.error.isValid());
     QVERIFY(!context->m_lastError.isValid());
 
-    context->m_DB.close();
+    db.close();
     const auto connectionFailure = context->performCompiled(selectNone);
     QCOMPARE(connectionFailure.status, PreparedResult::Status::ConnectionError);
     QCOMPARE(connectionFailure.error.type(), QSqlError::ConnectionError);
@@ -204,9 +216,10 @@ void PreparedTest::rawBindingsOutcomes()
     if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
         QSKIP("QSQLITE is unavailable");
 
-    Config::setConnectionParams(QStringLiteral("QSQLITE"), QString(), QStringLiteral(":memory:"),
-                                QString(), QString());
-    auto context = QueryContext::owned();
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+    db.setDatabaseName(QStringLiteral(":memory:"));
+    QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+    auto context = QueryContext::borrowed(db);
     QVERIFY(context->performSQL(QStringLiteral(
         "CREATE TABLE sample (id INTEGER PRIMARY KEY, k TEXT NOT NULL)")).isActive());
 
@@ -255,7 +268,7 @@ void PreparedTest::rawBindingsOutcomes()
     QCOMPARE(selected.value(0).toString(), QStringLiteral("first"));
     QVERIFY(!selected.next());
 
-    context->m_DB.close();
+    db.close();
     const auto refused = context->performSQL(QStringLiteral("SELECT 1"), {1});
     QVERIFY(!refused.isActive());
     QVERIFY(refused.driver() != context->m_DB.driver());

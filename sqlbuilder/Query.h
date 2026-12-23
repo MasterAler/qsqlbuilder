@@ -33,22 +33,11 @@ QT_FORWARD_DECLARE_CLASS(Inserter)
  * access to all the other rvalue-only generators. They are rvalue-only,
  * because reusing them is undefined in terms of common sense, but you can reuse this Query class.
  *
- * Connections come two ways:
- * - Query(db, table) borrows the caller's connection. It is never opened, closed
- *   or removed here, any number of Query objects may use it and it outlives them
- *   all. This is the recommended form.
- * - Query(table) opens a private connection from Config and owns it: the connection
- *   is closed and removed once the Query and everything created from it are gone.
- *   Kept for source compatibility with the legacy API, where every Query object
- *   shared one process-wide connection and each destructor closed it.
- *
  * Generators keep the execution context alive, not the Query object: a builder stored
  * from a temporary Query stays valid. A Query is move-only; a moved-from Query may
  * only be destroyed or assigned to, anything else throws std::logic_error.
  * A Query, like its connection, belongs to the thread it was created in, and every
- * operation from another thread fails with a connection error. Use it there and, for
- * the Config form, destroy it (and the builders created from it) there as well: the
- * owned connection is closed and removed by the thread that releases the last reference.
+ * operation from another thread fails with a connection error.
  */
 class Query
 {
@@ -70,21 +59,6 @@ public:
     Query(const QSqlDatabase& db, QSqlBuilder::Dialect dialect,
           const QString& tableName = QString(), const QString& pkey = QString());
 
-    /*!
-     * \brief Query     -- legacy constructor: opens a private connection from Config
-     *                     and owns it until destruction
-     * \param tableName -- name of the table to be used in the current set of queries
-     * \param pkey      -- trusted RETURNING expression for legacy INSERT perform(); on SQL Server,
-     *                     which uses OUTPUT INSERTED, a key column name. When omitted, perform()
-     *                     discovers the first primary key column.
-     * \throws std::runtime_error if database was not opened
-     */
-    Query(const QString& tableName = QString(), const QString& pkey = QString());
-
-    /*!
-     * \brief ~Query    -- releases the connection owned by a Config-based Query;
-     *                     a borrowed connection is left untouched
-     */
     ~Query();
 
     /*!
@@ -218,11 +192,11 @@ public:
 public:
     /*!
      * \brief performSQL -- performs *raw* SQL, because not all use-cases can be covered
- *  in the current library implementation in principle.
+     *  in the current library implementation in principle.
      *  Only a named Query performs raw SQL: the returned QSqlQuery is bound to the
-     *  connection and keeps neither this Query nor a Config-owned connection alive,
-     *  so it must not outlive them. A temporary Query is refused at compile time
-     *  (MSVC does not enforce the lvalue qualifier on its own, hence the deleted overload).
+     *  caller-owned connection. Finish using the cursor while the Query is alive
+     *  and the connection is open. The deleted rvalue overload enforces this
+     *  restriction on MSVC as well.
      *  When the connection is invalid, closed or belongs to another thread, returns
      *  a query detached from every connection (a later exec() on it is refused)
      *  and records a connection error.

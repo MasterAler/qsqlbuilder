@@ -42,29 +42,11 @@ struct PreparedResult
  * Generators hold a shared_ptr to the context instead of a Query pointer,
  * so a stored builder never dangles after its Query is destroyed or moved from.
  * Internal helper: not part of the public API.
- *
- * Ownership of the connection is fixed at creation:
- * - owned():    a private connection opened from Config, closed and removed
- *               when the last reference to the context goes away;
- * - borrowed(): the caller's connection, which is never opened, closed or
- *               removed here.
- * Like a QSqlDatabase connection, a context is used from one thread only, the
- * one that created it. A context owning a connection must also be destroyed
- * there (the connection is closed and removed by its destructor); a borrowed
- * one is inert and may be destroyed in any thread.
  */
 struct QueryContext
 {
-    ~QueryContext();
-
     QueryContext(const QueryContext&) = delete;
     QueryContext& operator=(const QueryContext&) = delete;
-
-    /*!
-     * \brief owned     -- opens a private connection from Config
-     * \throws std::runtime_error if the connection was not opened
-     */
-    static std::shared_ptr<QueryContext> owned();
 
     /*!
      * \brief borrowed  -- uses the caller's open connection without taking ownership.
@@ -154,8 +136,6 @@ private:
     // transaction running on the connection, if any
     QSqlError recordFailure(const QSqlError& error);
 
-    // non-empty only for a connection this context created and owns
-    QString             m_ownedConnectionName;
     QSqlBuilder::Dialect m_dialect;
     bool m_canProbeSQLite = false;
     mutable QVersionNumber m_sqliteVersion;

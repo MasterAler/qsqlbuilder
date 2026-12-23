@@ -11,7 +11,6 @@
 #include <utility>
 #include <optional>
 
-#include "Config.h"
 #include "Query.h"
 #include "QueryContext.h"
 #include "SqlFragment.h"
@@ -33,7 +32,14 @@ public:
     {}
 
     ~builder_test()
-    {}
+    {
+        if (m_db.isValid())
+        {
+            const QString name = m_db.connectionName();
+            m_db = QSqlDatabase();
+            QSqlDatabase::removeDatabase(name);
+        }
+    }
 
 private slots:
     void initTestCase();
@@ -79,13 +85,7 @@ private:
     QString         m_witnessTable;
     QString         m_witnessValue;
 
-    // target of the verified setup connection, kept for tests that open
-    // connections of their own
-    QString         m_pgHost;
-    int             m_pgPort {0};
-    QString         m_pgDbName;
-    QString         m_pgUser;
-    QString         m_pgPassword;
+    QSqlDatabase    m_db;
 
     const QString   TARGET_TABLE;
     const QString   SECOND_TABLE;
@@ -132,12 +132,6 @@ void builder_test::initTestCase()
         QVERIFY2(portOk && pgPort > 0 && pgPort < 65536,
                  "QSQLBUILDER_TEST_PGPORT must be a valid TCP port number");
     }
-
-    m_pgHost = pgHost;
-    m_pgPort = pgPort;
-    m_pgDbName = pgDbName;
-    m_pgUser = pgUser;
-    m_pgPassword = pgPassword;
 
     QString setupError;
     {
@@ -238,24 +232,19 @@ void builder_test::initTestCase()
                     }
                 }
             }
+            if (setupError.isEmpty())
+                m_db = QSqlDatabase::cloneDatabase(conn, QStringLiteral("suite_queries"));
         }
         QSqlDatabase::removeDatabase(CONN_NAME);
     }
     QVERIFY2(setupError.isEmpty(), qPrintable(setupError));
 
-    // configure the library: every Config-based Query opens its own connection
-    // from these parameters; the port must reach it too, otherwise setup and
-    // tests could talk to different servers
-    Config::setConnectionParams(QStringLiteral("QPSQL"), pgHost, pgDbName, pgUser, pgPassword);
-    if (pgPort > 0)
-        Config::setConnectionPort(pgPort);
+    QVERIFY2(m_db.open(), qPrintable(m_db.lastError().text()));
     Query::setQueryLoggingEnabled(true);
 
-    // verify that a library connection (the same Config is used by every
-    // Query below) reaches the same server and database as the verified setup
-    // connection, before anything runs through it
+    // Verify the fixture connection against the setup connection before running any tests.
     {
-        Query identityQuery;
+        Query identityQuery(m_db);
         QSqlQuery identity = identityQuery.performSQL(
                     QStringLiteral("SELECT current_database()"));
         QVERIFY2(!identityQuery.hasError() && identity.next(),
@@ -265,7 +254,7 @@ void builder_test::initTestCase()
                  "the library connection reached a different database than the verified "
                  "setup connection");
 
-        Query witnessQuery;
+        Query witnessQuery(m_db);
         QSqlQuery witness = witnessQuery.performSQL(
                     QString("SELECT marker FROM %1;").arg(m_witnessTable));
         QVERIFY2(!witnessQuery.hasError() && witness.next()
@@ -288,7 +277,7 @@ void builder_test::cleanupTestCase()
        initTestCase), and the target is a dedicated disposable database.
        Plain DROP, no CASCADE: anything outside the suite referencing these
        tables fails the cleanup loudly instead of being silently removed. */
-    Query query;
+    Query query(m_db);
     for (const QString& table : {SECOND_TABLE, THIRD_TABLE, TARGET_TABLE, m_witnessTable})
     {
         query.performSQL(QString("DROP TABLE IF EXISTS %1;").arg(table));
@@ -299,12 +288,12 @@ void builder_test::cleanupTestCase()
 
 void builder_test::test_insert_sql()
 {
-    auto res = Query(TARGET_TABLE)
+    auto res = Query(m_db, TARGET_TABLE)
             .insert({"_otype", "guid", "name"})
             .values({42, "LOL", "TEST"})
             .perform();
 
-    auto resMulti = Query(TARGET_TABLE)
+    auto resMulti = Query(m_db, TARGET_TABLE)
             .insert({"_otype", "guid", "name"})
             .values({42, "LOL", "TEST"})
             .values({66, "LOL66", "TEST66"})
@@ -317,7 +306,7 @@ void builder_test::test_insert_sql()
         qInfo() << "Multi insert: " << resMulti;
     }
 
-    auto query = Query(TARGET_TABLE);
+    auto query = Query(m_db, TARGET_TABLE);
     query.transact([&]{
         for(int i=0; i < 30; ++i)
         {
@@ -331,7 +320,7 @@ void builder_test::test_insert_sql()
 
 void builder_test::test_raw_sql()
 {
-    Query query;
+    Query query(m_db);
     QSqlQuery q = query.performSQL(QString("SELECT _id, name FROM %1 LIMIT 3;").arg(TARGET_TABLE));
 
     if (m_showDebug)
@@ -347,7 +336,7 @@ void builder_test::test_prepared_execution()
 {
     using namespace QSqlBuilderInternal;
 
-    auto context = QueryContext::owned();
+    auto context = QueryContext::borrowed(m_db);
     const auto setup = context->performSQL(QStringLiteral(
         "CREATE TEMP TABLE qsqlb_prepared_sample (id BIGINT PRIMARY KEY, label TEXT, payload BYTEA, note TEXT)"));
     QVERIFY2(setup.isActive(), qPrintable(context->m_lastError.text()));
@@ -398,7 +387,7 @@ void builder_test::test_prepared_execution()
 void builder_test::test_prepared_crud()
 {
     const auto table = QStringLiteral("crud_types");
-    Query query(table, QStringLiteral("id"));
+    Query query(m_db, table, QStringLiteral("id"));
     QVERIFY2(query.performSQL(QStringLiteral(
         "CREATE TEMP TABLE crud_types (id INTEGER PRIMARY KEY, label TEXT, payload BYTEA, "
         "day DATE, amount BIGINT, note TEXT)")).isActive(), qPrintable(query.lastError().text()));
@@ -453,7 +442,7 @@ void builder_test::test_prepared_crud()
 
 void builder_test::test_select_basic()
 {
-    auto res = Query(TARGET_TABLE).select(QStringList() << "_id" << "name")
+    auto res = Query(m_db, TARGET_TABLE).select(QStringList() << "_id" << "name")
                                 .orderBy("_id", Order::DESC)
                                 .limit(3)
                                 .offset(20)
@@ -466,7 +455,7 @@ void builder_test::test_select_basic()
 
 void builder_test::test_star_selection()
 {
-    auto res = Query(TARGET_TABLE).select()
+    auto res = Query(m_db, TARGET_TABLE).select()
                                 .orderBy("_id", Order::ASC)
                                 .limit(5)
                                 .perform();
@@ -475,7 +464,7 @@ void builder_test::test_star_selection()
     if (m_showDebug)
         qInfo() << QJsonDocument::fromVariant(res);
 
-    res = Query(TARGET_TABLE).select({"*"})
+    res = Query(m_db, TARGET_TABLE).select({"*"})
                                 .orderBy("_id", Order::ASC)
                                 .limit(5)
                                 .perform();
@@ -487,7 +476,7 @@ void builder_test::test_star_selection()
 
 void builder_test::test_simple_where()
 {
-    auto res = Query(TARGET_TABLE).select(QStringList() << "_id" << "name")
+    auto res = Query(m_db, TARGET_TABLE).select(QStringList() << "_id" << "name")
                                 .where(OP::EQ("_otype", 2) && (OP::LT("_id", 100) || OP::EQ("guid", "rte")))
                                 .perform();
     if (m_showDebug)
@@ -496,20 +485,20 @@ void builder_test::test_simple_where()
 
 void builder_test::test_comlex_where()
 {
-    auto res = Query(TARGET_TABLE).select({"_id", "name", "guid"})
+    auto res = Query(m_db, TARGET_TABLE).select({"_id", "name", "guid"})
             .where(OP::IN("_id", { 2, 31, 25, 10 })).perform();
     qInfo() << QJsonDocument::fromVariant(res);
 }
 
 void builder_test::test_is_null()
 {
-    auto res = Query(TARGET_TABLE)
+    auto res = Query(m_db, TARGET_TABLE)
             .insert({"_otype", "guid", "name"})
             .values({999, "SOME_GUID", "EMPTY_PARENTED"})
             .perform();
 
     int id = res.first();
-    auto check = Query(TARGET_TABLE)
+    auto check = Query(m_db, TARGET_TABLE)
             .select()
             .where(OP::EQ("_id", id) && OP::IS_NULL("_parent"))
             .perform();
@@ -520,7 +509,7 @@ void builder_test::test_is_null()
 
 void builder_test::test_delete_simple()
 {
-    auto target = Query(TARGET_TABLE)
+    auto target = Query(m_db, TARGET_TABLE)
             .select({"_id"})
             .limit(5)
             .orderBy("_id", Order::DESC)
@@ -531,13 +520,13 @@ void builder_test::test_delete_simple()
     for (const auto& item : target)
         ids << item.toMap()["_id"];
 
-    bool ok = Query(TARGET_TABLE).delete_(OP::IN("_id", ids)).perform();
+    bool ok = Query(m_db, TARGET_TABLE).delete_(OP::IN("_id", ids)).perform();
     Q_ASSERT(ok);
 }
 
 void builder_test::test_insert_delete()
 {
-    auto query = Query(TARGET_TABLE);
+    auto query = Query(m_db, TARGET_TABLE);
     auto id = query
             .insert({"_otype", "name", "guid"})
             .values({123, "GUID_&&%$%$#$_GUID_", "TO_DELETE"})
@@ -552,7 +541,7 @@ void builder_test::test_insert_delete()
 
 void builder_test::test_error_reporting()
 {
-    auto no_query = Query("no_table");
+    auto no_query = Query(m_db, "no_table");
 
     no_query.select().perform();
     Q_ASSERT(no_query.lastError().isValid());
@@ -571,7 +560,7 @@ void builder_test::test_error_reporting()
 
     // -----------------------------------------------------
 
-    auto query = Query(TARGET_TABLE);
+    auto query = Query(m_db, TARGET_TABLE);
 
     query.select().where(OP::EQ("fuubar", "sOmEcRaZy_sTuFf")).perform();
     Q_ASSERT(query.lastError().isValid());
@@ -605,7 +594,7 @@ void builder_test::test_error_reporting()
 
 void builder_test::test_insert_wrong_usage()
 {
-    auto query = Query(TARGET_TABLE);
+    auto query = Query(m_db, TARGET_TABLE);
     query
         .insert({"_otype", "name", "guid"})
         .values({ 42, "HELLO", "WORLD", "OOPS", "EXTRA", "DATA"})
@@ -621,7 +610,7 @@ void builder_test::test_insert_wrong_usage()
 
 void builder_test::test_update_simple()
 {
-    const auto query = Query(TARGET_TABLE);
+    const auto query = Query(m_db, TARGET_TABLE);
 
     auto res = query.select({"_id"}).orderBy("_id", Order::ASC).offset(5).perform();
     int id5 = res[5].toMap()["_id"].toInt();
@@ -636,7 +625,7 @@ void builder_test::test_update_simple()
 
 void builder_test::test_full_cycle()
 {
-    const auto query = Query(TARGET_TABLE);
+    const auto query = Query(m_db, TARGET_TABLE);
 
     auto ids = query
             .insert({"_otype", "guid", "name"})
@@ -674,7 +663,7 @@ void builder_test::test_full_cycle()
 
 void builder_test::test_transcations()
 {
-    auto query = Query(TARGET_TABLE);
+    auto query = Query(m_db, TARGET_TABLE);
 
     const QString GOOD_NAME {"GOOD_TRANSACTION"};
 
@@ -749,7 +738,7 @@ void builder_test::test_transcations()
 
 void builder_test::test_nested_transactions()
 {
-    auto query = Query(TARGET_TABLE);
+    auto query = Query(m_db, TARGET_TABLE);
 
     const QString GOOD_NAME {"GOOD_TRANSACTION"};
 
@@ -796,7 +785,7 @@ void builder_test::test_nested_transactions()
 
 void builder_test::test_column_getter()
 {
-    auto columns = Query().tableColumnNames(SECOND_TABLE);
+    auto columns = Query(m_db).tableColumnNames(SECOND_TABLE);
     Q_ASSERT(columns.count() == 4);
 
     if (m_showDebug)
@@ -805,7 +794,7 @@ void builder_test::test_column_getter()
 
 void builder_test::test_select_functions()
 {
-    const auto query = Query(TARGET_TABLE);
+    const auto query = Query(m_db, TARGET_TABLE);
     const QSqlBuilder::TableRef table(TARGET_TABLE);
 
     auto res = query.select(table, {QSqlBuilder::RawSql("COUNT(*)").as("lol")}).perform();
@@ -836,8 +825,8 @@ void builder_test::test_select_functions()
 void builder_test::test_join()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(TARGET_TABLE);
-    auto second_query = Query(SECOND_TABLE);
+    const auto query = Query(m_db, TARGET_TABLE);
+    auto second_query = Query(m_db, SECOND_TABLE);
 
     const QString JOIN_RECORD_NAME {"JOIN_TEST"};
     const QString JOIN_RECORD_DESCR {"JOIN_DESCR"};
@@ -933,8 +922,8 @@ void builder_test::test_join()
 void builder_test::test_join_complex()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(TARGET_TABLE);
-    const auto second_query = Query(SECOND_TABLE);
+    const auto query = Query(m_db, TARGET_TABLE);
+    const auto second_query = Query(m_db, SECOND_TABLE);
 
     const auto insertObject = [&] {
         const auto ids = query
@@ -1030,9 +1019,9 @@ void builder_test::test_join_complex()
 void builder_test::test_multiple_joins()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(TARGET_TABLE);
-    auto second_query = Query(SECOND_TABLE);
-    const auto third_query = Query(THIRD_TABLE);
+    const auto query = Query(m_db, TARGET_TABLE);
+    auto second_query = Query(m_db, SECOND_TABLE);
+    const auto third_query = Query(m_db, THIRD_TABLE);
 
     auto ids = query
             .insert({"_otype", "name", "guid"})
@@ -1150,8 +1139,8 @@ void builder_test::test_multiple_joins()
 void builder_test::test_native_name_resolution()
 {
     using namespace QSqlBuilder;
-    const auto query = Query(TARGET_TABLE);
-    Query second_query(SECOND_TABLE);
+    const auto query = Query(m_db, TARGET_TABLE);
+    Query second_query(m_db, SECOND_TABLE);
     const auto entries = TableRef(SECOND_TABLE);
     const auto objects = TableRef(TARGET_TABLE);
     const auto on = entries["some_fkey"] == objects["_id"];
@@ -1205,13 +1194,7 @@ void builder_test::test_injected_connection()
     const QString KEPT {"INJECTED_KEPT"};
     const QString ROLLED_BACK {"INJECTED_ROLLED_BACK"};
     {
-        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QPSQL"), INJECTED);
-        db.setHostName(m_pgHost);
-        if (m_pgPort > 0)
-            db.setPort(m_pgPort);
-        db.setDatabaseName(m_pgDbName);
-        db.setUserName(m_pgUser);
-        db.setPassword(m_pgPassword);
+        QSqlDatabase db = QSqlDatabase::cloneDatabase(m_db, INJECTED);
         Q_ASSERT(db.open());
 
         {
@@ -1251,13 +1234,11 @@ void builder_test::test_injected_connection()
         QSqlQuery probe(db);
         Q_ASSERT(probe.exec(QStringLiteral("SELECT current_database()")));
         Q_ASSERT(probe.next());
-        Q_ASSERT(probe.value(0).toString() == m_pgDbName);
+        Q_ASSERT(probe.value(0).toString() == m_db.databaseName());
     }
     QSqlDatabase::removeDatabase(INJECTED);
 
-    // a builder stored from a temporary Config-based Query: the temporary's
-    // private connection lives until the builder is done with it
-    auto retained = Query(TARGET_TABLE).select({"_id"}).where(OP::EQ("name", KEPT)).limit(1);
+    auto retained = Query(m_db, TARGET_TABLE).select({"_id"}).where(OP::EQ("name", KEPT)).limit(1);
     const auto rows = std::move(retained).perform();
     Q_ASSERT(rows.count() == 1);
 }

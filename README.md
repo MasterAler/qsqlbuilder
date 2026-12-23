@@ -67,21 +67,10 @@ auto rows = std::move(pending).perform();   // fine, the temporary Query is long
 
 Errors are recorded in that context and read through `lastError()` of a living `Query`, so keep the `Query` in a variable when you need the details.
 - `Query` is move-only. A moved-from `Query` may only be destroyed or assigned to; any other call throws `std::logic_error`.
-- Threads: a `Query` belongs to the thread it was created in; used from another thread, every operation fails with a connection error. A `Query` created from `Config` must also be destroyed in that thread, and so must the builders created from it: its connection is closed and removed by the thread that releases the last reference. A `Query` over a borrowed connection can be destroyed anywhere.
+- Use the connection and its builders in the thread that opened it. An operation attempted from another thread reports a connection error.
+- To migrate from `Config`, open the connection in the application and pass it to each `Query` as shown above. Queries on the same connection participate in the same transaction. Finish using raw `QSqlQuery` cursors before closing the connection.
 
-### Legacy: `Config`
-
-For source compatibility a `Query` can still be created from the global `Config` parameters. Every such `Query` opens its own private connection and owns it: the connection is closed and removed once the `Query` and everything created from it are destroyed. There is no shared connection anymore.
-
-```cpp
-Config::setConnectionParams("QPSQL", "127.0.0.1", "db_name", "root", ""); // specify your connection parameters here
-Config::setConnectionPort(5433); // optional non-default TCP port, applied to every Query created afterwards
-Query::setQueryLoggingEnabled(true); // enable/disable logging via qDebug()
-```
-
-Configure `Config` once before starting worker threads. To share a transaction across queries, pass them the same open `QSqlDatabase`. Finish using any raw `QSqlQuery` before its owning connection is removed.
-
-Logging is essentially useful to check the generated SQL for better understanding the concept, it's likely that examples do not cover all the caveats. The examples below use the short `Query("my_table")` form for brevity.
+Enable SQL template logging with `Query::setQueryLoggingEnabled(true)`.
 
 ### Compiling and binding
 
@@ -457,7 +446,7 @@ Same connection, same `lastError()` and same transactions as the overload withou
 ### Select
 
 ```cpp
-auto res = Query("my_table")
+auto res = Query(db, "my_table")
                 .select({"id", "name"})
                 .where(OP::EQ("some_field", "some_value") && OP::LE("id", 1234))
                 .orderBy("id", Order::DESC)
@@ -465,7 +454,7 @@ auto res = Query("my_table")
                 .offset(20)
                 .perform();
 
-res = Query("my_table")
+res = Query(db, "my_table")
                 .select({"id", "name", "guid"})
                 .where(OP::IN("id", {23, 55, 66, 77}) || !OP::IS_NULL("some_key"))
                 .orderBy("id", Order::ASC)
@@ -478,7 +467,7 @@ NOTE: the WHERE part is implemented cpp-style, it generates lots of braces, but 
 ### Delete
 
 ```cpp
-const auto query = Query("my_table"); // yeah, you can have a variable
+const auto query = Query(db, "my_table"); // yeah, you can have a variable
 bool ok = query.delete_(OP::IN("id", {11, 22, 33})).perform();
 ```
 Pretty simple, result means "affected rows > 0". The clause is mandatory:
@@ -569,7 +558,7 @@ auto ids = query
 ```
 For legacy `perform()` the default is the first primary-key column reported by
 Qt. Pass a trusted expression as the key, for example
-`Query("my_table", "some_col")`, to override it. The standalone
+`Query(db, "my_table", "some_col")`, to override it. The standalone
 `Inserter(table, fields, returning)` constructor still accepts a trusted
 `RETURNING` expression. Both legacy forms need the engine's insert-result
 syntax: `RETURNING` on PostgreSQL and SQLite 3.35+, and `OUTPUT INSERTED` on
@@ -580,7 +569,7 @@ SQL Server, where the key is a column name rather than an expression.
 Here's an example adapted from the project's self-test. It uses `<stdexcept>` for `std::runtime_error`.
 
 ```cpp
-auto query = Query(TARGET_TABLE);
+auto query = Query(db, TARGET_TABLE);
 
 const QString GOOD_NAME {"GOOD_TRANSACTION"};
 
@@ -848,7 +837,7 @@ Limits of the engine and the driver, reported rather than worked around:
 ### Extras 
 
 ```cpp
-const auto query = Query("my_table");
+const auto query = Query(db, "my_table");
 
 auto res = query.select({"*"})   // this means "SELECT * FROM ..." 
             .orderBy("_id", Order::ASC)
