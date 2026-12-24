@@ -41,7 +41,8 @@ add_library(QSqlBuilder STATIC
 add_library(QSqlBuilder::QSqlBuilder ALIAS QSqlBuilder)
 
 target_include_directories(QSqlBuilder PUBLIC
-    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>)
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 target_link_libraries(QSqlBuilder PUBLIC
     Qt${QT_VERSION_MAJOR}::Core
@@ -54,3 +55,16 @@ target_compile_features(QSqlBuilder PUBLIC cxx_std_17)
 
 # Compile-time behavior flag, kept private to the library build.
 target_compile_definitions(QSqlBuilder PRIVATE QT_USE_QSTRINGBUILDER)
+
+# Installed by the relocatable CMake package (#17): the static library, the public
+# headers under include/QSqlBuilder and the license. The export set and the config
+# files are assembled by the top-level CMakeLists.txt.
+install(TARGETS QSqlBuilder
+    EXPORT QSqlBuilderTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/QSqlBuilder
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/qsqlbuilder)

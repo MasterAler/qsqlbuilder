@@ -1,0 +1,14 @@
+# QSqlBuilder CMake package configuration.
+#
+# The exported target is QSqlBuilder::QSqlBuilder, a static library built against
+# Qt @QT_VERSION_MAJOR@. The matching Qt Core and Sql components are resolved here
+# through the consumer's own Qt selection (CMAKE_PREFIX_PATH, Qt*_DIR settings);
+# nothing is hard-coded, so an installed tree stays relocatable. REQUIRED and
+# QUIET belong to the outer find_package call: find_dependency forwards them, and
+# a missing Qt marks this package not found instead of failing a QUIET lookup.
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(Qt@QT_VERSION_MAJOR@ COMPONENTS Core Sql)
+
+include("${CMAKE_CURRENT_LIST_DIR}/QSqlBuilderTargets.cmake")
