@@ -1106,8 +1106,43 @@ cmake --build build
 
 The build exposes the namespaced `QSqlBuilder::QSqlBuilder` target (static library). Configuration options:
 
-- `QSQLBUILDER_BUILD_TESTS` (default `ON`) — build the unit, prepared, regression and macro tests.
+- `QSQLBUILDER_BUILD_TESTS` (default `ON` for a top-level build, `OFF` when the library is embedded as a subproject or through FetchContent) — build the unit, prepared, regression and macro tests.
 - `QSQLBUILDER_BUILD_INTEGRATION_TESTS` (default `OFF`) — additionally build the opt-in integration test target.
+
+## Using it from your own project
+
+An application with an existing Qt 5.15 or Qt 6 SDK needs no package manager. The library installs a relocatable CMake package and builds under FetchContent; both paths give the same `QSqlBuilder::QSqlBuilder` target, and Qt Core and Sql come along while the library's tests and the Qt Test dependency stay opt-in.
+
+### An installed package
+
+Install once, from a checkout or a release archive:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/path/to/prefix
+cmake --build build --config Release --target install
+```
+
+Nothing in the install tree points back at the build machine, so move it wherever you like and point `CMAKE_PREFIX_PATH` (or `QSqlBuilder_DIR`) at it:
+
+```cmake
+find_package(QSqlBuilder REQUIRED)
+target_link_libraries(my_app PRIVATE QSqlBuilder::QSqlBuilder)
+```
+
+### FetchContent
+
+Pin the version you build against. `v0.1.0` below is the first release tag; until it exists, pin a commit SHA in its place:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(qsqlbuilder
+    GIT_REPOSITORY https://github.com/MasterAler/qsqlbuilder.git
+    GIT_TAG v0.1.0)
+FetchContent_MakeAvailable(qsqlbuilder)
+target_link_libraries(my_app PRIVATE QSqlBuilder::QSqlBuilder)
+```
+
+The [test/consumer](test/consumer) program is the minimal example of both paths (`-DQSQLBUILDER_CONSUMER_MODE=installed` and `...=fetch`; the fetch mode takes a source archive and its SHA256), and the CI `package` job runs it against a relocated install and against a `git archive` of the checked-out revision.
 
 ## Tests
 
