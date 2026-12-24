@@ -65,6 +65,77 @@ jobs:
           cmake --build build-consumer --config Release
           ctest --test-dir build-consumer -C Release --output-on-failure
 
+  # Issue #17: the library as consumers meet it. The same standalone SQLite
+  # consumer runs against a relocated installed package (find_package) and
+  # against FetchContent from a source archive of the checked-out revision.
+  # Neither path fetches Qt, installs a package manager or builds the library's
+  # tests; the bash shell keeps the steps identical on both operating systems.
+  package:
+    name: package-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-qt6.7
+            os: ubuntu-latest
+            qt-version: '6.7.3'
+          - name: ubuntu-qt5.15
+            os: ubuntu-latest
+            qt-version: '5.15.2'
+          - name: windows-qt6.7
+            os: windows-latest
+            qt-version: '6.7.2'
+            qt-arch: win64_msvc2019_64
+            cmake-args: -A x64
+          - name: windows-qt5.15
+            os: windows-latest
+            qt-version: '5.15.2'
+            qt-arch: win64_msvc2019_64
+            cmake-args: -A x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt-version }}
+          arch: ${{ matrix.qt-arch }}
+          cache: true
+
+      - name: Install the library
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQSQLBUILDER_BUILD_TESTS=OFF ${{ matrix.cmake-args }} -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install"
+          cmake --build build --config Release --target install
+
+      - name: Relocate the install
+        shell: bash
+        run: |
+          cp -r install install-moved
+          rm -rf install
+
+      - name: Consumer via find_package against the relocated install
+        shell: bash
+        run: |
+          cmake -S test/consumer -B build-consumer-installed -DCMAKE_BUILD_TYPE=Release -DQSQLBUILDER_CONSUMER_MODE=installed -DQSqlBuilder_DIR="${{ github.workspace }}/install-moved/lib/cmake/QSqlBuilder" ${{ matrix.cmake-args }}
+          cmake --build build-consumer-installed --config Release
+          ctest --test-dir build-consumer-installed -C Release --output-on-failure
+
+      - name: Source archive of the current revision
+        shell: bash
+        run: |
+          git archive --format=tar.gz -o qsqlbuilder-src.tar.gz HEAD
+          echo "QSQLBUILDER_SOURCE_URL=${{ github.workspace }}/qsqlbuilder-src.tar.gz" >> "$GITHUB_ENV"
+          echo "QSQLBUILDER_SOURCE_HASH=$(sha256sum qsqlbuilder-src.tar.gz | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Consumer via FetchContent from the source archive
+        shell: bash
+        run: |
+          cmake -S test/consumer -B build-consumer-fetch -DCMAKE_BUILD_TYPE=Release -DQSQLBUILDER_CONSUMER_MODE=fetch -DQSQLBUILDER_SOURCE_URL="$QSQLBUILDER_SOURCE_URL" -DQSQLBUILDER_SOURCE_HASH="$QSQLBUILDER_SOURCE_HASH" ${{ matrix.cmake-args }}
+          cmake --build build-consumer-fetch --config Release
+          ctest --test-dir build-consumer-fetch -C Release --output-on-failure
+
   # Opt-in integration suite: the legacy QtTest suite against a dedicated,
   # disposable PostgreSQL database in a service container. The suite creates
   # and drops its own tables there.
