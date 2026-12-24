@@ -80,18 +80,22 @@ jobs:
           - name: ubuntu-qt6.7
             os: ubuntu-latest
             qt-version: '6.7.3'
+            qt-major: '6'
           - name: ubuntu-qt5.15
             os: ubuntu-latest
             qt-version: '5.15.2'
+            qt-major: '5'
           - name: windows-qt6.7
             os: windows-latest
             qt-version: '6.7.2'
             qt-arch: win64_msvc2019_64
+            qt-major: '6'
             cmake-args: -A x64
           - name: windows-qt5.15
             os: windows-latest
             qt-version: '5.15.2'
             qt-arch: win64_msvc2019_64
+            qt-major: '5'
             cmake-args: -A x64
     steps:
       - uses: actions/checkout@v4
@@ -102,6 +106,16 @@ jobs:
           version: ${{ matrix.qt-version }}
           arch: ${{ matrix.qt-arch }}
           cache: true
+
+      # A parent application selects its Qt before adding the library; the
+      # fixture asserts the library links exactly that major and runs the
+      # standalone SQLite consumer against it (#17 review).
+      - name: Qt selection fixture
+        shell: bash
+        run: |
+          cmake -S test/qt-selection -B build-qt-selection -DCMAKE_BUILD_TYPE=Release -DPARENT_QT_MAJOR=${{ matrix.qt-major }} ${{ matrix.cmake-args }}
+          cmake --build build-qt-selection --config Release
+          ctest --test-dir build-qt-selection -C Release --output-on-failure
 
       - name: Install the library
         shell: bash
