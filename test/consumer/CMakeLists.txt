@@ -12,6 +12,18 @@ set(QSQLBUILDER_CONSUMER_MODE "source" CACHE STRING
     "How to consume QSqlBuilder: source, installed or fetch")
 set_property(CACHE QSQLBUILDER_CONSUMER_MODE PROPERTY STRINGS source installed fetch)
 
+# Capture what the caller explicitly opted into BEFORE the library defines its
+# own options: a test target appearing without such opt-in is a leak, whatever
+# mode supplied the library and whatever the defaults happen to do.
+set(_qsqlbuilder_test_opt_in FALSE)
+if(DEFINED QSQLBUILDER_BUILD_TESTS AND QSQLBUILDER_BUILD_TESTS)
+    set(_qsqlbuilder_test_opt_in TRUE)
+endif()
+set(_qsqlbuilder_integration_opt_in FALSE)
+if(DEFINED QSQLBUILDER_BUILD_INTEGRATION_TESTS AND QSQLBUILDER_BUILD_INTEGRATION_TESTS)
+    set(_qsqlbuilder_integration_opt_in TRUE)
+endif()
+
 # The library's test options are deliberately left to their embedded defaults
 # here (unit tests OFF unless opted in), so these builds exercise them; callers
 # that want the suites pass -DQSQLBUILDER_BUILD_TESTS=ON themselves.
@@ -49,8 +61,8 @@ endif()
 
 # An embedded library must not drag its tests or the Qt Test dependency into
 # the consumer unless the caller opted in, whatever mode supplied it.
-if((NOT QSQLBUILDER_BUILD_TESTS AND TARGET tst_sqlbuilder_unit)
-   OR (NOT QSQLBUILDER_BUILD_INTEGRATION_TESTS AND TARGET tst_sqlbuilder_integration))
+if((NOT _qsqlbuilder_test_opt_in AND TARGET tst_sqlbuilder_unit)
+   OR (NOT _qsqlbuilder_integration_opt_in AND TARGET tst_sqlbuilder_integration))
     message(FATAL_ERROR "QSqlBuilder test targets leaked into the consumer build without opt-in")
 endif()
 
