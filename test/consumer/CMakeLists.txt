@@ -12,8 +12,9 @@ set(QSQLBUILDER_CONSUMER_MODE "source" CACHE STRING
     "How to consume QSqlBuilder: source, installed or fetch")
 set_property(CACHE QSQLBUILDER_CONSUMER_MODE PROPERTY STRINGS source installed fetch)
 
-set(QSQLBUILDER_BUILD_TESTS OFF CACHE BOOL "Build QSqlBuilder unit tests")
-set(QSQLBUILDER_BUILD_INTEGRATION_TESTS OFF CACHE BOOL "Build QSqlBuilder integration tests")
+# The library's test options are deliberately left to their embedded defaults
+# here (unit tests OFF unless opted in), so these builds exercise them; callers
+# that want the suites pass -DQSQLBUILDER_BUILD_TESTS=ON themselves.
 
 if(QSQLBUILDER_CONSUMER_MODE STREQUAL "source")
     set(library_source "${CMAKE_CURRENT_SOURCE_DIR}/../..")
@@ -31,9 +32,13 @@ elseif(QSQLBUILDER_CONSUMER_MODE STREQUAL "fetch")
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
     endif()
-    # A Windows path with backslashes would end up as an invalid escape in the
-    # generated download script; CMake paths use forward slashes.
-    file(TO_CMAKE_PATH "${QSQLBUILDER_SOURCE_URL}" qsqlbuilder_source_url)
+    # Normalize a local Windows path so its backslashes cannot become invalid
+    # escapes in the generated download script. URLs keep their separators:
+    # TO_CMAKE_PATH would split one at the ':' between scheme and host.
+    set(qsqlbuilder_source_url "${QSQLBUILDER_SOURCE_URL}")
+    if(NOT qsqlbuilder_source_url MATCHES "^[A-Za-z][A-Za-z0-9+.-]*://")
+        file(TO_CMAKE_PATH "${qsqlbuilder_source_url}" qsqlbuilder_source_url)
+    endif()
     FetchContent_Declare(qsqlbuilder
         URL "${qsqlbuilder_source_url}"
         URL_HASH SHA256=${QSQLBUILDER_SOURCE_HASH})
@@ -43,9 +48,10 @@ else()
 endif()
 
 # An embedded library must not drag its tests or the Qt Test dependency into
-# the consumer, whatever mode supplied it.
-if(TARGET tst_sqlbuilder_unit)
-    message(FATAL_ERROR "QSqlBuilder unit tests leaked into the consumer build")
+# the consumer unless the caller opted in, whatever mode supplied it.
+if((NOT QSQLBUILDER_BUILD_TESTS AND TARGET tst_sqlbuilder_unit)
+   OR (NOT QSQLBUILDER_BUILD_INTEGRATION_TESTS AND TARGET tst_sqlbuilder_integration))
+    message(FATAL_ERROR "QSqlBuilder test targets leaked into the consumer build without opt-in")
 endif()
 
 add_executable(qsqlbuilder_consumer main.cpp)
