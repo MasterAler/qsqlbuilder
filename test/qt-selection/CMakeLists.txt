@@ -13,6 +13,13 @@ project(QSqlBuilderQtSelectionCheck LANGUAGES CXX)
 #   cmake -S test/qt-selection -B build/issue17-qt6-parent -DPARENT_QT_MAJOR=6
 #   cmake --build build/issue17-qt6-parent
 #   ctest --test-dir build/issue17-qt6-parent --output-on-failure
+#
+# Valid SDK hints for BOTH majors may be added to prove that preset or stale
+# cache hints do not sway the decision (the loaded Qt5::Core / Qt6::Core
+# targets do); on WSL Ubuntu 24.04:
+#
+#   -DQt5Core_DIR=/usr/lib/x86_64-linux-gnu/cmake/Qt5Core \
+#    -DQt6Core_DIR=/usr/lib/x86_64-linux-gnu/cmake/Qt6Core
 
 if(NOT PARENT_QT_MAJOR MATCHES "^[56]$")
     message(FATAL_ERROR "Configure with -DPARENT_QT_MAJOR=5 or -DPARENT_QT_MAJOR=6")
@@ -21,13 +28,17 @@ endif()
 # The parent application picks its Qt before touching QSqlBuilder.
 find_package(Qt${PARENT_QT_MAJOR} REQUIRED COMPONENTS Core Sql)
 
+# A generic QT_VERSION_MAJOR must not mask the loaded-target decision.
+unset(QT_VERSION_MAJOR)
+unset(QT_VERSION_MAJOR CACHE)
+
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../.." qsqlbuilder)
 
 # An embedded library stays test-free and never pulls in Qt Test.
 if(TARGET tst_sqlbuilder_unit OR TARGET tst_sqlbuilder_integration)
     message(FATAL_ERROR "QSqlBuilder test targets leaked into the selection check")
 endif()
-if(DEFINED Qt${PARENT_QT_MAJOR}_Test_DIR)
+if(DEFINED Qt${PARENT_QT_MAJOR}Test_DIR)
     message(FATAL_ERROR "The embedded QSqlBuilder pulled in Qt Test")
 endif()
 

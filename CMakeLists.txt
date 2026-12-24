@@ -22,42 +22,44 @@ option(QSQLBUILDER_BUILD_INTEGRATION_TESTS
     "Build opt-in integration tests (require a dedicated PostgreSQL instance configured via environment variables)" OFF)
 
 # Which Qt major this library is built against:
-# - QSQLBUILDER_QT_MAJOR picks it explicitly for standalone builds.
-# - Otherwise the parent project's own choice is reused: QT_VERSION_MAJOR when
-#   it set one, or the single Qt 5/Qt 6 whose packages it already found. An
-#   application that selected Qt 5 must never link Qt 6 through this library.
-# - With a choice made nowhere, Qt is discovered automatically, Qt 6 first.
-set(_qsqlbuilder_found_majors "")
+# - QSQLBUILDER_QT_MAJOR selects it explicitly for standalone builds (5 or 6).
+# - Otherwise a Qt major the parent project already committed to wins: the
+#   imported targets it loaded (Qt5::Core / Qt6::Core), or a QT_VERSION_MAJOR
+#   it set. Search hints such as Qt*_DIR may come from presets or stale cache
+#   entries and never decide on their own; mixing majors is refused, not guessed.
+# - With no choice made anywhere, Qt is discovered automatically, Qt 6 first.
+set(_qsqlbuilder_loaded_majors "")
 foreach(_qsqlbuilder_major IN ITEMS 6 5)
-    set(_qsqlbuilder_major_found FALSE)
-    foreach(_qsqlbuilder_marker Qt${_qsqlbuilder_major}_DIR Qt${_qsqlbuilder_major}Core_DIR)
-        if(DEFINED ${_qsqlbuilder_marker} AND NOT "${${_qsqlbuilder_marker}}" MATCHES "-NOTFOUND$")
-            set(_qsqlbuilder_major_found TRUE)
-        endif()
-    endforeach()
-    if(_qsqlbuilder_major_found)
-        list(APPEND _qsqlbuilder_found_majors ${_qsqlbuilder_major})
+    if(TARGET Qt${_qsqlbuilder_major}::Core)
+        list(APPEND _qsqlbuilder_loaded_majors ${_qsqlbuilder_major})
     endif()
 endforeach()
-list(LENGTH _qsqlbuilder_found_majors _qsqlbuilder_found_count)
+list(LENGTH _qsqlbuilder_loaded_majors _qsqlbuilder_loaded_count)
 
 if(QSQLBUILDER_QT_MAJOR)
-    if(NOT QSQLBUILDER_QT_MAJOR MATCHES "^[0-9]+$")
-        message(FATAL_ERROR "QSQLBUILDER_QT_MAJOR must be a Qt major number such as 5 or 6")
+    if(NOT QSQLBUILDER_QT_MAJOR MATCHES "^[56]$")
+        message(FATAL_ERROR "QSQLBUILDER_QT_MAJOR must be 5 or 6, not '${QSQLBUILDER_QT_MAJOR}'")
     endif()
-    if(NOT _qsqlbuilder_found_majors STREQUAL "" AND NOT QSQLBUILDER_QT_MAJOR IN_LIST _qsqlbuilder_found_majors)
-        message(WARNING "QSQLBUILDER_QT_MAJOR=${QSQLBUILDER_QT_MAJOR} differs from the Qt majors already visible to this build: ${_qsqlbuilder_found_majors}")
+    if(_qsqlbuilder_loaded_count GREATER 0 AND NOT QSQLBUILDER_QT_MAJOR IN_LIST _qsqlbuilder_loaded_majors)
+        message(FATAL_ERROR
+            "QSQLBUILDER_QT_MAJOR=${QSQLBUILDER_QT_MAJOR} conflicts with the Qt target(s) the parent project already loaded (${_qsqlbuilder_loaded_majors}); "
+            "linking both majors is not supported")
     endif()
     find_package(Qt${QSQLBUILDER_QT_MAJOR} REQUIRED COMPONENTS Core Sql)
     set(QT_VERSION_MAJOR ${QSQLBUILDER_QT_MAJOR})
 elseif(DEFINED QT_VERSION_MAJOR)
+    if(_qsqlbuilder_loaded_count GREATER 0 AND NOT QT_VERSION_MAJOR IN_LIST _qsqlbuilder_loaded_majors)
+        message(FATAL_ERROR
+            "QT_VERSION_MAJOR=${QT_VERSION_MAJOR} conflicts with the Qt target(s) the parent project already loaded (${_qsqlbuilder_loaded_majors}); "
+            "linking both majors is not supported")
+    endif()
     find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Sql)
-elseif(_qsqlbuilder_found_count EQUAL 1)
-    list(GET _qsqlbuilder_found_majors 0 QT_VERSION_MAJOR)
+elseif(_qsqlbuilder_loaded_count EQUAL 1)
+    list(GET _qsqlbuilder_loaded_majors 0 QT_VERSION_MAJOR)
     find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Sql)
-elseif(_qsqlbuilder_found_count GREATER 1)
+elseif(_qsqlbuilder_loaded_count GREATER 1)
     message(FATAL_ERROR
-        "Qt 5 and Qt 6 are both already visible to this build (${_qsqlbuilder_found_majors}); "
+        "Qt 5 and Qt 6 targets are both loaded by the parent project; "
         "set QSQLBUILDER_QT_MAJOR=5 or 6 to choose the major for QSqlBuilder")
 else()
     find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Sql)
