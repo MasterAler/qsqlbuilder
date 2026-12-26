@@ -136,6 +136,11 @@ The managed smoke test passed on Ubuntu 24.04 with Conan 2.34.0, CMake 3.28.3
 and GCC 13.3. The host graph contained one Qt package, Qt 6.8.3, and the
 consumer opened an in-memory SQLite database through its QSQLITE plugin.
 
+An application that loads managed Qt first must load it from the selected
+Conan generators directory. QSqlBuilder checks the loaded config and reuses
+its Core and Sql targets. Run `python test/conan_managed_preload.py` to check
+that selection offline with CMakeDeps fixtures.
+
 ## Check SDK switching and relocation
 
 Create external host profiles for Qt 5.15 and Qt 6 with the same compiler,
