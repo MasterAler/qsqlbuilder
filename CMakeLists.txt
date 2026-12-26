@@ -45,7 +45,21 @@ if(QSQLBUILDER_QT_MAJOR)
             "QSQLBUILDER_QT_MAJOR=${QSQLBUILDER_QT_MAJOR} conflicts with the Qt target(s) the parent project already loaded (${_qsqlbuilder_loaded_majors}); "
             "linking both majors is not supported")
     endif()
-    find_package(Qt${QSQLBUILDER_QT_MAJOR} REQUIRED COMPONENTS Core Sql)
+    set(_qsqlbuilder_conan_qt_args COMPONENTS Core Sql)
+    set(_qsqlbuilder_conan_qt_preloaded FALSE)
+    set(_qsqlbuilder_qt "Qt${QSQLBUILDER_QT_MAJOR}")
+    if(QSQLBUILDER_CONAN_QT_PROVIDER)
+        include(cmake/QSqlBuilderConanQt.cmake)
+        qsqlbuilder_conan_qt_prepare("${_qsqlbuilder_qt}" "${QSQLBUILDER_CONAN_QT_VERSION}"
+            "${QSQLBUILDER_CONAN_QT_CONFIG_DIR}" "${QSQLBUILDER_CONAN_QT_PROVIDER}")
+    endif()
+    if(NOT _qsqlbuilder_conan_qt_preloaded)
+        find_package(${_qsqlbuilder_qt} ${_qsqlbuilder_conan_qt_args} REQUIRED)
+        if(QSQLBUILDER_CONAN_QT_PROVIDER)
+            qsqlbuilder_conan_qt_check("${_qsqlbuilder_qt}" "${QSQLBUILDER_CONAN_QT_VERSION}"
+                "${QSQLBUILDER_CONAN_QT_CONFIG_DIR}" "${QSQLBUILDER_CONAN_QT_PROVIDER}" "${QSQLBUILDER_CONAN_QT_LINKAGE}")
+        endif()
+    endif()
     set(QT_VERSION_MAJOR ${QSQLBUILDER_QT_MAJOR})
 elseif(DEFINED QT_VERSION_MAJOR)
     if(_qsqlbuilder_loaded_count GREATER 0 AND NOT QT_VERSION_MAJOR IN_LIST _qsqlbuilder_loaded_majors)
@@ -76,6 +90,9 @@ if(NOT DEFINED CMAKE_CXX_STANDARD)
     set(CMAKE_CXX_STANDARD 17)
 endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(QSQLBUILDER_CONAN_QT_PROVIDER STREQUAL "external")
+    qsqlbuilder_conan_qt_probe("${_qsqlbuilder_qt}")
+endif()
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -113,3 +130,7 @@ install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/QSqlBuilderConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/QSqlBuilderConfigVersion.cmake
     DESTINATION ${QSQLBUILDER_CMAKE_PACKAGE_DIR})
+
+if(QSQLBUILDER_CONAN_QT_PROVIDER)
+    install(FILES cmake/QSqlBuilderConanQt.cmake DESTINATION ${QSQLBUILDER_CMAKE_PACKAGE_DIR})
+endif()
