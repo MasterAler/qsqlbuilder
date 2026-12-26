@@ -1145,6 +1145,8 @@ target_link_libraries(my_app PRIVATE QSqlBuilder::QSqlBuilder)
 
 The [test/consumer](test/consumer) program is the minimal example of both paths (`-DQSQLBUILDER_CONSUMER_MODE=installed` and `...=fetch`; the fetch mode takes a source archive and its SHA256), and the CI `package` job runs it against a relocated install and against a `git archive` of the checked-out revision.
 
+See [Conan 2](docs/conan.md) for using QSqlBuilder with an existing Qt SDK or a Qt package from Conan.
+
 ## Tests
 
 | Test environment | Qt driver | ODBC driver | Database version |
