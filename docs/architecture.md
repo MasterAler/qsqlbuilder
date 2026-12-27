@@ -256,10 +256,12 @@ PostgreSQL and can take an explicit dialect.
 An INSERT asks for no key unless `returning()` names one. The explicit
 result preserves Qt's types in a map keyed by the requested column names.
 
-SQL Server (decided in #13) is SQL Server 2012 or later: pagination is
-`ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`, refused without an
-explicit `orderBy()`; `TOP` is not generated, a blank sort input is no order
-on any dialect, and a negative offset is refused there. Returned columns are
+SQL Server (decided in #13) is SQL Server 2012 or later. Pagination requires
+an explicit `orderBy()` and rejects negative offsets. It uses
+`ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY` for a positive limit.
+For a zero limit it uses `TOP (0)` and keeps the sort order (#58), since
+`FETCH NEXT` requires a positive count. A blank sort input fails compilation
+on any dialect. Returned columns are
 `OUTPUT INSERTED.<column>` before `VALUES`. The compiler refuses what the
 server would reject: more than 1000 rows in one VALUES list, and more than
 2093 bound values in one statement, a conservative budget for a prepared

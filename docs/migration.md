@@ -41,7 +41,10 @@ if (result) {
 ```
 
 `SelectResult::rows` is a collection even with `limit(1)`. A successful empty
-collection means no rows matched. Use `selectAll("users")` for all base-table
+collection means the query returned no rows. `limit(0)` now returns an empty
+page, including with an offset. Negative limits now fail compilation. Omit
+`limit()` to return all matching rows. SQL Server requires `orderBy()` even
+for a zero-sized page. Use `selectAll("users")` for all base-table
 columns. For INSERT, name the returned columns explicitly and read
 `InsertResult::rows`, subject to the dialect's support for returned columns:
 

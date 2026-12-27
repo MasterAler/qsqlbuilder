@@ -1048,6 +1048,10 @@ private slots:
     void compiled_value_bindings();
 
     void dialectCompilation();
+    void selectLimitCompilation_data();
+    void selectLimitCompilation();
+    void selectLimitExecution_data();
+    void selectLimitExecution();
     void connectedDialectSelection();
     void sqliteRejectsUnknownWriteColumns();
     void unknownDbms();
@@ -1327,6 +1331,129 @@ void RegressionTest::dialectCompilation()
                       .build(Dialect::SQLite);
     QVERIFY2(matchesStatement(raw, QStringLiteral("DELETE FROM \"reg\" WHERE \"id\" > 0;"), {}, &why), qPrintable(why));
     QVERIFY(QSqlDatabase::connectionNames().isEmpty());
+}
+
+void RegressionTest::selectLimitCompilation_data()
+{
+    using QSqlBuilder::Dialect;
+    QTest::addColumn<int>("dialectValue");
+    QTest::addColumn<QString>("select");
+    QTest::addColumn<QString>("offsetOnly");
+    QTest::newRow("postgresql") << int(Dialect::PostgreSQL) << QStringLiteral(
+        "SELECT DISTINCT %1\"reg\".\"id\" FROM \"reg\" WHERE \"amount\" BETWEEN ? AND ? ORDER BY \"reg\".\"id\" DESC")
+        << QStringLiteral(" OFFSET ?");
+    QTest::newRow("sqlite") << int(Dialect::SQLite) << QStringLiteral(
+        "SELECT DISTINCT %1\"reg\".\"id\" FROM \"reg\" WHERE `amount` BETWEEN ? AND ? ORDER BY \"reg\".\"id\" DESC")
+        << QStringLiteral(" LIMIT -1 OFFSET ?");
+    QTest::newRow("sqlserver") << int(Dialect::SqlServer) << QStringLiteral(
+        "SELECT DISTINCT %1[reg].[id] FROM [reg] WHERE [amount] BETWEEN ? AND ? ORDER BY [reg].[id] DESC")
+        << QStringLiteral(" OFFSET ? ROWS");
+}
+
+void RegressionTest::selectLimitCompilation()
+{
+    using namespace QSqlBuilder;
+    QFETCH(int, dialectValue);
+    QFETCH(QString, select);
+    QFETCH(QString, offsetOnly);
+    const auto dialect = static_cast<Dialect>(dialectValue);
+    const bool sqlServer = dialect == Dialect::SqlServer;
+    const auto lower = QVariant::fromValue(qlonglong{5000000000});
+    const auto makeSelect = [&] {
+        return Selector("reg", {"id"}).distinct()
+            .where(OP::BETWEEN("amount", lower, 7)).orderBy("id", Order::DESC);
+    };
+    const auto sql = select.arg(QString());
+    QString why;
+    QVERIFY2(matchesStatement(makeSelect().build(dialect), sql + ';', {lower, 7}, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(makeSelect().offset(3).build(dialect), sql + offsetOnly + ';',
+                              {lower, 7, 3}, &why), qPrintable(why));
+
+    const auto zeroSql = sqlServer ? select.arg(QStringLiteral("TOP (0) "))
+                                   : sql + QStringLiteral(" LIMIT ?");
+    const auto zeroBindings = sqlServer ? QVariantList{lower, 7} : QVariantList{lower, 7, 0};
+    QVERIFY2(matchesStatement(makeSelect().limit(0).build(dialect), zeroSql + ';',
+                              zeroBindings, &why), qPrintable(why));
+    QVERIFY2(matchesStatement(makeSelect().limit(4).limit(0).offset(3).build(dialect),
+                              zeroSql + (sqlServer ? QString() : QStringLiteral(" OFFSET ?")) + ';',
+                              sqlServer ? zeroBindings : QVariantList{lower, 7, 0, 3}, &why), qPrintable(why));
+
+    const auto positive = sqlServer ? sql + QStringLiteral(" OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;")
+                                    : sql + QStringLiteral(" LIMIT ? OFFSET ?;");
+    QVERIFY2(matchesStatement(makeSelect().limit(-1).limit(4).offset(3).build(dialect), positive,
+                              sqlServer ? QVariantList{lower, 7, 3, 4} : QVariantList{lower, 7, 4, 3},
+                              &why), qPrintable(why));
+
+    for (const int count : {-1, -7})
+    {
+        const auto built = makeSelect().limit(4).limit(count).build(dialect);
+        const auto* error = std::get_if<CompileError>(&built);
+        QVERIFY(error && error->message.contains(QStringLiteral("LIMIT must be non-negative")));
+    }
+
+    if (sqlServer)
+    {
+        const auto unsorted = Selector("reg", {"id"}).limit(0).build(dialect);
+        const auto* sortError = std::get_if<CompileError>(&unsorted);
+        QVERIFY(sortError && sortError->message.contains(QStringLiteral("orderBy()")));
+
+        const auto negativeOffset = makeSelect().limit(0).offset(-1).build(dialect);
+        const auto* offsetError = std::get_if<CompileError>(&negativeOffset);
+        QVERIFY(offsetError && offsetError->message.contains(QStringLiteral("negative OFFSET")));
+    }
+}
+
+void RegressionTest::selectLimitExecution_data()
+{
+    addEngineRows();
+}
+
+void RegressionTest::selectLimitExecution()
+{
+    using namespace QSqlBuilder;
+    QFETCH(QString, engine);
+
+    EngineFixture fixture(engine, m_tempDir.path());
+    if (fixture.status() == EngineFixture::Unavailable)
+        QSKIP(qPrintable(fixture.reason()));
+    QVERIFY2(fixture.status() == EngineFixture::Ready, qPrintable(fixture.reason()));
+
+    const auto db = fixture.connection();
+    QString seedError;
+    QVERIFY2(seedRows(db, fixture.table(), engine,
+                      {{"a", QStringLiteral("same"), 10, true},
+                       {"b", QStringLiteral("same"), 20, true},
+                       {"c", QStringLiteral("other"), 30, true}}, &seedError), qPrintable(seedError));
+    Query query(db);
+    const RegValues t(fixture.table());
+    const auto sorted = [&] { return query.select(t, {t.k}).orderBy(t.k, Order::ASC); };
+
+    for (const auto& result : {
+             sorted().limit(0).execute(),
+             sorted().limit(0).offset(1).execute(),
+             query.select(t, {COUNT().as("total")}).orderBy(COUNT(), Order::ASC).limit(0).execute(),
+             query.select(t, {t.label}).distinct().orderBy(t.label, Order::ASC).limit(0).execute()})
+    {
+        QVERIFY2(result.succeeded(), qPrintable(result.error.text()));
+        QVERIFY(result.rows.isEmpty());
+    }
+
+    const auto invalid = query.select(t, {ColumnRef("missing_column")})
+        .orderBy(t.k, Order::ASC).limit(0).execute();
+    QVERIFY(invalid.status == SelectResult::Status::PrepareError
+            || invalid.status == SelectResult::Status::ExecError);
+
+    auto negative = sorted().limit(-1);
+    const auto built = negative.build();
+    const auto* error = std::get_if<CompileError>(&built);
+    QVERIFY(error && error->message.contains(QStringLiteral("LIMIT must be non-negative")));
+    const auto rejected = std::move(negative).execute();
+    QCOMPARE(rejected.status, SelectResult::Status::CompileError);
+    QCOMPARE(rejected.error.databaseText(), error->message);
+
+    const auto page = sorted().limit(1).offset(1).execute();
+    QVERIFY2(page.succeeded(), qPrintable(page.error.text()));
+    QCOMPARE(resultKeys(page.rows), QStringList{QStringLiteral("b")});
 }
 
 void RegressionTest::connectedDialectSelection()
