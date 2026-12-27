@@ -1,0 +1,75 @@
+# Issue #23: the vcpkg overlay port, verified by test/vcpkg_overlay.py. The job runs when
+# the port, its smoke test, the consumer example or this workflow changes, and on demand:
+# no runner image carries a vcpkg binary cache, so the first run of a cache key builds Qt
+# 6 from source and later runs restore it from the vcpkg binary cache kept by actions/cache.
+name: vcpkg
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'ports/**'
+      - 'test/vcpkg_overlay.py'
+      - 'test/consumer/**'
+      - '.github/workflows/vcpkg.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'ports/**'
+      - 'test/vcpkg_overlay.py'
+      - 'test/consumer/**'
+      - '.github/workflows/vcpkg.yml'
+
+env:
+  # The ports tree the recorded configuration of docs/vcpkg.md was verified with. Bump it
+  # together with the Qt version recorded there.
+  VCPKG_COMMIT: 04a9d8e5212d01ee1dd9478eadd9caade4f8b0d4
+
+jobs:
+  overlay:
+    name: vcpkg-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64-windows
+            os: windows-latest
+            triplet: x64-windows
+            bootstrap: bootstrap-vcpkg.bat
+    steps:
+      - uses: actions/checkout@v4
+
+      # The archive store is content-addressed, so a cache saved for an earlier port
+      # revision still carries Qt when only qsqlbuilder itself changed.
+      - name: Restore the vcpkg binary cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-binaries-${{ matrix.name }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('ports/qsqlbuilder/vcpkg.json') }}
+          restore-keys: |
+            vcpkg-binaries-${{ matrix.name }}-${{ env.VCPKG_COMMIT }}-
+
+      - name: Checkout vcpkg at the pinned commit
+        shell: bash
+        run: |
+          git init "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" remote add origin https://github.com/microsoft/vcpkg.git
+          git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 origin "$VCPKG_COMMIT"
+          git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
+          "$RUNNER_TEMP/vcpkg/${{ matrix.bootstrap }}" -disableMetrics
+
+      - name: Install from the overlay and run the SQLite consumer
+        shell: bash
+        run: |
+          export VCPKG_BINARY_SOURCES="clear;files,${RUNNER_TEMP//\\//}/vcpkg-archives,readwrite"
+          python test/vcpkg_overlay.py --vcpkg-root "$RUNNER_TEMP/vcpkg" --triplet ${{ matrix.triplet }}
+
+      - name: Save the vcpkg binary cache
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: ${{ steps.cache.outputs.cache-primary-key }}

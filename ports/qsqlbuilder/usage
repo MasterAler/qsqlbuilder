@@ -1,0 +1,9 @@
+qsqlbuilder provides CMake targets:
+
+    find_package(QSqlBuilder CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE QSqlBuilder::QSqlBuilder)
+
+It is a static library built against Qt 6 Core and Sql from vcpkg's qtbase. SQL driver
+plugins are not part of this package: QSQLITE comes with qtbase, and an application adds
+the drivers it needs as qtbase features (sql-odbc, sql-psql, ...) and deploys them with
+its Qt plugins.

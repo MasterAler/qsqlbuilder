@@ -1,0 +1,24 @@
+{
+  "name": "qsqlbuilder",
+  "version": "0.1.0",
+  "description": "Small fluent SQL query builder for Qt/C++",
+  "homepage": "https://github.com/MasterAler/qsqlbuilder",
+  "license": "MIT",
+  "dependencies": [
+    {
+      "name": "qtbase",
+      "default-features": false,
+      "features": [
+        "sql"
+      ]
+    },
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ]
+}
