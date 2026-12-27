@@ -8,7 +8,9 @@
 # release tag, point REF at the commit the tag names (git rev-parse <tag>^{commit}) and
 # SHA512 at the archive of that commit; vcpkg prints the expected hash when they differ:
 #   curl -L https://github.com/MasterAler/qsqlbuilder/archive/<REF>.tar.gz | sha512sum
-# Bump "port-version" in vcpkg.json whenever the pin or this port changes.
+# "version" in vcpkg.json is the CMake project version of the pinned source. Increment
+# "port-version" for a packaging change at the same upstream version, a new pin within
+# that version included; reset it to 0, or omit it, when the upstream version changes.
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO MasterAler/qsqlbuilder

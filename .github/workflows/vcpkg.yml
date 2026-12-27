@@ -68,7 +68,8 @@ jobs:
           python test/vcpkg_overlay.py --vcpkg-root "$RUNNER_TEMP/vcpkg" --triplet ${{ matrix.triplet }}
 
       - name: Save the vcpkg binary cache
-        if: always() && steps.cache.outputs.cache-hit != 'true'
+        # Only a complete build: a failed one would leave a partial store under the key.
+        if: success() && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-archives

@@ -4,7 +4,9 @@ A clean manifest project is assembled from test/consumer: qsqlbuilder comes from
 overlay in ports/qsqlbuilder and Qt 6 from vcpkg, nothing else. The installed package is
 checked for the license, the usage file and local paths of the build machine, and the
 QSQLITE driver plugin is verified as loadable; then the consumer is built and run through
-the vcpkg toolchain against the installed QSqlBuilder::QSqlBuilder target.
+the vcpkg toolchain against the installed QSqlBuilder::QSqlBuilder target, after checking
+that its configure resolved QSqlBuilder, Qt6, Qt6Core and Qt6Sql inside the vcpkg
+install tree.
 """
 
 import argparse
@@ -162,10 +164,20 @@ def main():
                       f"-DVCPKG_TARGET_TRIPLET={triplet}", f"-DVCPKG_INSTALLED_DIR={installed.as_posix()}",
                       "-DQSQLBUILDER_CONSUMER_MODE=installed", "-DCMAKE_BUILD_TYPE=Release"])
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
-    found = re.search(r"^QSqlBuilder_DIR:[^=]*=(.*)$", cache, re.M)
-    found_dir = found and Path(found[1].strip()).resolve()
-    if not found_dir or prefix.resolve() not in found_dir.parents:
-        raise RuntimeError(f"the consumer found QSqlBuilder at {found and found[1]}, not in {prefix}")
+    # What the consumer's own configure resolved: the QSqlBuilder package and the Qt6,
+    # Core and Sql configs it pulls in must all come from the selected vcpkg triplet.
+    # The imported libraries follow their config files (_IMPORT_PREFIX is relative to
+    # those), so an unrelated Qt SDK on the machine shows up here.
+    resolved = {}
+    for name in ("QSqlBuilder", "Qt6", "Qt6Core", "Qt6Sql"):
+        found = re.search(rf"^{name}_DIR:[^=]*=(.*)$", cache, re.M)
+        directory = found and Path(found[1].strip()).resolve()
+        if not directory or prefix.resolve() not in directory.parents:
+            raise RuntimeError(f"the consumer resolved {name} at "
+                               f"{found and found[1].strip() or 'nothing'}, outside {prefix}")
+        resolved[name] = directory.relative_to(prefix.resolve()).as_posix()
+    print("Resolved under the vcpkg install tree: "
+          + ", ".join(f"{name} <- {path}" for name, path in resolved.items()), flush=True)
     run("build", ["cmake", "--build", build, "--config", "Release", "--parallel"])
 
     # 5. The runtime plugin. QSQLITE ships with qtbase and stays in the Qt plugin
@@ -178,7 +190,9 @@ def main():
                            "triplet links the driver into the application with Q_IMPORT_PLUGIN, "
                            "which this smoke test does not cover")
     env = {**os.environ, "QT_PLUGIN_PATH": str(plugins)}
-    run("test", ["ctest", "--test-dir", build, "-C", "Release", "--output-on-failure"], env=env)
+    # --no-tests=error: a consumer project that lost its test must fail here (ctest 3.26+).
+    run("test", ["ctest", "--test-dir", build, "-C", "Release", "--output-on-failure", "--no-tests=error"],
+        env=env)
 
     print(f"QSqlBuilder {port['version']} from {ref} installed with {', '.join(f'{n} {v}' for n, v in sorted(packages.items()) if n in ('qtbase', 'qsqlbuilder'))} "
           f"on {triplet}; license, usage, relocatable CMake package, headers, {drivers[0].name} "

@@ -28,9 +28,11 @@ archive; vcpkg prints the expected hash when the two disagree:
 curl -L https://github.com/MasterAler/qsqlbuilder/archive/<commit>.tar.gz | sha512sum
 ```
 
-Keep `REF` a commit rather than the tag name, as vcpkg's own registry requires,
-bump `port-version` whenever the pin moves, and keep `version` equal to the
-CMake project version of the pinned source. `python test/vcpkg_overlay.py`
+Keep `REF` a commit rather than the tag name, as vcpkg's own registry requires.
+`version` is the CMake project version of the pinned source: follow it when
+the upstream version changes and reset `port-version` to 0, or omit it. For a
+packaging change at the same upstream version, a new pin within that version
+included, increment `port-version` instead. `python test/vcpkg_overlay.py`
 checks the installed package against both.
 
 ## Use it from a manifest project
@@ -117,17 +119,23 @@ set_tests_properties(mytest PROPERTIES ENVIRONMENT
 python test/vcpkg_overlay.py --vcpkg-root <vcpkg> --triplet x64-windows
 ```
 
-The script creates a clean manifest project from [test/consumer](../test/consumer)
-under `build/vcpkg-overlay-<id>/`, installs `qsqlbuilder` from the overlay and
-Qt from vcpkg into it, and runs the SQLite example against the installed
-package through the vcpkg toolchain. On the way it checks that the package
-carries the license as `share/qsqlbuilder/copyright` and the usage file, that
-its CMake files embed no local path of the build machine, that the headers
-are installed once, that the installed package reports the port's version,
-that the consumer resolved QSqlBuilder inside the vcpkg install tree, and
-that the QSQLITE driver is a loadable plugin. Logs and the install tree stay
-in the printed work directory. The script uses vcpkg's binary caches as
-configured, so a second run restores Qt instead of building it.
+The script needs CMake 3.26 or newer for `ctest --no-tests=error`. It creates
+a clean manifest project from [test/consumer](../test/consumer) under
+`build/vcpkg-overlay-<id>/`, installs `qsqlbuilder` from the overlay and Qt
+from vcpkg into it, and runs the SQLite example against the installed package
+through the vcpkg toolchain. On the way it checks that the package carries
+the license as `share/qsqlbuilder/copyright` and the usage file, that its
+CMake files embed no local path of the build machine, that the headers are
+installed once, that the installed package reports the port's version, that
+the consumer's configure resolved QSqlBuilder, Qt6, Qt6Core and Qt6Sql
+inside the vcpkg install tree rather than in another Qt SDK, and that the
+QSQLITE driver is a loadable plugin; the consumer test itself must exist and
+pass. Logs and the install tree stay in the printed work directory. The
+script uses vcpkg's binary caches as configured, so a second run restores Qt
+instead of building it. A network that reaches neither `download.qt.io` nor
+the fallback mirror listed by the `qtbase` port can pre-place the verified
+source archive in `<vcpkg>/downloads`; vcpkg checks its SHA512 and skips the
+download.
 
 The `vcpkg` workflow runs the same script on GitHub Actions when the port,
 the script, the consumer example or the workflow changes, and on demand. No
@@ -143,29 +151,17 @@ Qt and later runs restore it from the vcpkg binary cache kept with
 | Qt | `qtbase` 6.11.1 (`port-version` 1) with `concurrent, core, doubleconversion, future, sql`; QSQLITE with Qt's bundled SQLite |
 | Other packages | `double-conversion` 3.4.0, `pcre2` 10.47#1, `zlib` 1.3.2#2, `md4c` 0.5.3 |
 | Triplet | `x64-windows`: Debug and Release, dynamic CRT, shared Qt |
-| System | Windows 11 Pro 26300, MSVC 19.38 from VS 2022 17.8 (selected by vcpkg), 14 cores / 20 threads |
-| CMake | 4.4.2 with Ninja for the port (vcpkg's own download), 3.27.7 with the Visual Studio 17 2022 generator for the consumer |
+| System | Windows 11 Pro 26300, MSVC 19.38 from VS 2022 17.8, CMake 3.27.7 with the Visual Studio 17 2022 generator for the consumer and vcpkg's own CMake 4.4.2 with Ninja for the port |
 | Source | `qsqlbuilder` 0.1.0 from commit `10abdbf`, archive SHA512 as pinned |
 
-The first run built `qtbase` in 6.8 minutes and the rest in under one, with
-3.7 GB of build trees under vcpkg's `buildtrees` and a 0.4 GB install tree
-(Debug and Release). The binary cache kept 100 MB of archives. The second
-run, the script against the same vcpkg, took 50 seconds: 7 packages restored
-in 3.7 seconds, the port built in 10, the consumer configured in 8 and built
-in 22. It passed every check above and its test, 1 of 1, on 2026-12-27.
+`python test/vcpkg_overlay.py --vcpkg-root C:\vcpkg --triplet x64-windows`
+passed with it: every check above and the consumer test. The classic-mode
+command was run the same way against a scratch install root.
 
 The consumer passes with `QT_PLUGIN_PATH` set as above and with
 `sqldrivers/` copied next to the executable. Without either it fails with
 `QSqlDatabase: can not load requested driver 'QSQLITE'`: the toolchain puts
 the Qt DLLs next to the executable and leaves the plugins in the Qt tree.
-The installed CMake files carry no local path, the license is installed as
-`share/qsqlbuilder/copyright`, and vcpkg's post-build checks report nothing.
-The classic-mode command above was run the same way, against a scratch
-install root.
-
-A network that reaches neither `download.qt.io` nor the fallback mirror listed
-by the `qtbase` port can pre-place the verified source archive in
-`<vcpkg>/downloads`; vcpkg checks its SHA512 and skips the download.
 
 ## Not covered
 
