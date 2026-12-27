@@ -15,28 +15,29 @@ use the [installed package or FetchContent](../README.md#using-it-from-your-own-
 
 ## The source pin
 
-The overlay builds the commit in `portfile.cmake`, even when you use it from
-a different checkout. The copy in the 1.0.0 source tree still builds 0.1.0
-(`10abdbf71b2da31218db3d25a71b47969fee5b05`). The release commit and the
-SHA512 of its archive are only available once that commit exists.
+The [current overlay](https://github.com/MasterAler/qsqlbuilder/tree/master/ports/qsqlbuilder)
+builds **QSqlBuilder 1.0.0** from the commit tagged [`v1.0.0`](https://github.com/MasterAler/qsqlbuilder/tree/v1.0.0)
+(`335e54a861c8f2f8c22aed2a22e9995f9c2149ef`). The overlay bundled in the
+tagged source archive still builds 0.1.0. If you downloaded that archive,
+use the updated `ports/qsqlbuilder` directory from `master` for vcpkg.
 
-For the latest overlay, see [ports/qsqlbuilder on master](https://github.com/MasterAler/qsqlbuilder/tree/master/ports/qsqlbuilder).
-Check the version in its `vcpkg.json` before using it.
-
-To move the pin to a release tag, replace `REF` with the commit the tag names
-(`git rev-parse <tag>^{commit}`) and `SHA512` with the hash of that commit's
-archive; vcpkg prints the expected hash when the two disagree:
+To update the port for a new release, resolve the tag to its commit and
+hash the same archive that `vcpkg_from_github` downloads. The archive URL
+must use the commit SHA, even when the tag points to that commit.
 
 ```sh
-curl -L https://github.com/MasterAler/qsqlbuilder/archive/<commit>.tar.gz | sha512sum
+git fetch --tags
+ref=$(git rev-parse 'v1.0.0^{commit}')
+echo "$ref"
+curl -fL "https://github.com/MasterAler/qsqlbuilder/archive/$ref.tar.gz" -o qsqlbuilder.tar.gz
+sha512sum qsqlbuilder.tar.gz
 ```
 
-Keep `REF` a commit rather than the tag name, as vcpkg's own registry requires.
-`version` is the CMake project version of the pinned source: follow it when
-the upstream version changes and reset `port-version` to 0, or omit it. For a
-packaging change at the same upstream version, a new pin within that version
-included, increment `port-version` instead. `python test/vcpkg_overlay.py`
-checks the installed package against both.
+Set `REF` and `SHA512` in `portfile.cmake` to those values.
+In `vcpkg.json`, match `version` to the CMake project version and omit
+`port-version` when moving to a new upstream version. Increment `port-version`
+for packaging changes within the same version, including a change of commit.
+The verification script checks the installed versions against the manifest.
 
 ## Use it from a manifest project
 
@@ -146,7 +147,7 @@ runner image carries a binary cache, so the first run of a cache key builds
 Qt and later runs restore it from the vcpkg binary cache kept with
 `actions/cache`.
 
-## Tested configuration
+## Local verification of the original overlay
 
 | | |
 |---|---|
@@ -155,7 +156,7 @@ Qt and later runs restore it from the vcpkg binary cache kept with
 | Other packages | `double-conversion` 3.4.0, `pcre2` 10.47#1, `zlib` 1.3.2#2, `md4c` 0.5.3 |
 | Triplet | `x64-windows`: Debug and Release, dynamic CRT, shared Qt |
 | System | Windows 11 Pro 26300, MSVC 19.38 from VS 2022 17.8, CMake 3.27.7 with the Visual Studio 17 2022 generator for the consumer and vcpkg's own CMake 4.4.2 with Ninja for the port |
-| Source | `qsqlbuilder` 0.1.0 from commit `10abdbf`, archive SHA512 as pinned |
+| Source | `qsqlbuilder` 0.1.0 from commit `10abdbf` |
 
 `python test/vcpkg_overlay.py --vcpkg-root C:\vcpkg --triplet x64-windows`
 passed with it: every check above and the consumer test. The classic-mode

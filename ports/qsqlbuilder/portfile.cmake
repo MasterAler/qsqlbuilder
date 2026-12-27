@@ -4,18 +4,13 @@
 # nor about Conan, and it requests no SQL driver: QSQLITE ships with qtbase, and an
 # application adds the drivers it needs as qtbase features (sql-odbc, sql-psql, ...).
 
-# Source pin. Until a release exists, REF is a commit on master. To move the pin to a
-# release tag, point REF at the commit the tag names (git rev-parse <tag>^{commit}) and
-# SHA512 at the archive of that commit; vcpkg prints the expected hash when they differ:
-#   curl -L https://github.com/MasterAler/qsqlbuilder/archive/<REF>.tar.gz | sha512sum
-# "version" in vcpkg.json is the CMake project version of the pinned source. Increment
-# "port-version" for a packaging change at the same upstream version, a new pin within
-# that version included; reset it to 0, or omit it, when the upstream version changes.
+# Pin the commit behind v1.0.0 and the SHA512 of its commit archive.
+# See docs/vcpkg.md for the update procedure.
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO MasterAler/qsqlbuilder
-    REF 10abdbf71b2da31218db3d25a71b47969fee5b05
-    SHA512 3766647384dd525a5ebbbef8a997beb6e8bfbf113f08f328bbec5907a58667b9d98cbae55ca87010e2ecbe438de4b06a081aaf027a8ef99f6b6912a7b9dd5580
+    REF 335e54a861c8f2f8c22aed2a22e9995f9c2149ef
+    SHA512 f5ce5457dd0fc899a3a09296b7e8a2691859076b3d7e5ec067f6753b8b505cfd03b6bcdf381b91551430ef7af8754a42286e34fa55dd8a93e5b6851fac375b72
 )
 
 vcpkg_cmake_configure(

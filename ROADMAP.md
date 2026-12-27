@@ -22,6 +22,10 @@ verify the versioned source archive with a clean build. Run the
 through FetchContent with Qt 5.15 and Qt 6. Check the PostgreSQL and SQL Server
 integration results on the release revision too.
 
+The [Conan recipe](docs/conan.md) takes its version from CMake. The
+[vcpkg overlay](docs/vcpkg.md#the-source-pin) pins the 1.0.0 release
+commit and its archive checksum.
+
 ## What belongs in the builder?
 
 * Keep ordinary queries short. Declaring a schema stays optional.
@@ -36,9 +40,6 @@ integration results on the release revision too.
 
 ## After 1.0
 
-* Update the [vcpkg overlay](docs/vcpkg.md#the-source-pin) to the release
-  commit and verify its archive checksum and SQLite consumer. The
-  [Conan recipe](docs/conan.md) takes its version from CMake.
 * Consider ConanCenter and the public vcpkg registry separately. Each
   submission needs maintainer approval. Neither is required to use the library.
 * [Evaluate MySQL 8.4 through QMYSQL](https://github.com/MasterAler/qsqlbuilder/issues/35)
