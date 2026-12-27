@@ -15,10 +15,13 @@ use the [installed package or FetchContent](../README.md#using-it-from-your-own-
 
 ## The source pin
 
-Until a release exists, `portfile.cmake` downloads the GitHub archive of commit
-`10abdbf71b2da31218db3d25a71b47969fee5b05` of master, the one with the CMake
-package (#17) and the Conan recipe (#22), and checks its SHA512. `vcpkg.json`
-carries the library version of that commit's `CMakeLists.txt`.
+The overlay builds the commit in `portfile.cmake`, even when you use it from
+a different checkout. The copy in the 1.0.0 source tree still builds 0.1.0
+(`10abdbf71b2da31218db3d25a71b47969fee5b05`). The release commit and the
+SHA512 of its archive are only available once that commit exists.
+
+For the latest overlay, see [ports/qsqlbuilder on master](https://github.com/MasterAler/qsqlbuilder/tree/master/ports/qsqlbuilder).
+Check the version in its `vcpkg.json` before using it.
 
 To move the pin to a release tag, replace `REF` with the commit the tag names
 (`git rev-parse <tag>^{commit}`) and `SHA512` with the hash of that commit's

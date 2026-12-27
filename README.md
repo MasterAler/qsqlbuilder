@@ -29,6 +29,20 @@ CI tests Qt 5.15.2 and 6.7.2 on Windows (MSVC), and Qt 5.15.2 and 6.7.3 on Linux
 Database tests cover SQLite (QSQLITE), PostgreSQL (QPSQL) and SQL Server (QODBC with
 Microsoft ODBC Driver 18); see [Tests](#tests) for the verified matrix. Other drivers are unverified.
 
+Already have Qt? Use [CMake](#using-it-from-your-own-project) or
+[Conan 2](docs/conan.md). If you get Qt from vcpkg, see the
+[overlay port](docs/vcpkg.md#the-source-pin) and check which version it builds.
+
+## Where do I start?
+
+* [Try it with SQLite](#try-it-with-sqlite) or [build the library](#building)
+* [Pass in a connection](#connections-and-lifetime) and [write a few queries](#crud-with-an-explicit-table)
+* [Inspect the SQL and bindings](#compiling-and-binding) or [write your own SQL](#raw-sql-something-too-complex-to-be-generated)
+* [Declare columns](#declared-columns), [join tables](#select-with-joins) or [count things](#aggregates)
+* [Commit a transaction or make it roll back](#transactions)
+* [Check your database dialect](#dialect-selection) and [tested versions](#tests)
+* [Migrate older code](#migrating-older-code)
+
 ## Usage
 
 Link to `QSqlBuilder::QSqlBuilder` and include `<QSqlBuilder/QSqlBuilder.h>` or
@@ -41,6 +55,10 @@ reused for multiple statements. The builders it returns are move-only and
 their fluent calls take rvalues. The snippets assume an open `QSqlDatabase db`,
 the tables shown and, where needed, the `Users` and `Roles` structs from
 [Declared columns](#declared-columns). Include `<QDebug>` for the output.
+
+Some examples go straight to `.execute().rows` to save a few lines. In your
+own code, check the result first. Did nobody match your WHERE clause, or
+did you misspell the table name? An empty list won't tell you.
 
 ### Try it with SQLite
 
@@ -1126,19 +1144,20 @@ cmake --build build --config Release --target install
 Nothing in the install tree points back at the build machine, so move it wherever you like. Point `CMAKE_PREFIX_PATH` at the prefix — the directory holding `lib/cmake/QSqlBuilder` — or point `QSqlBuilder_DIR` straight at that `lib/cmake/QSqlBuilder` directory:
 
 ```cmake
-find_package(QSqlBuilder REQUIRED)
+find_package(QSqlBuilder 1.0 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE QSqlBuilder::QSqlBuilder)
 ```
 
 ### FetchContent
 
-Pin the version you build against: a release tag once one is approved, and a commit SHA until then:
+This example uses the 1.0.0 release tag. To try a particular revision,
+replace `v1.0.0` with its full commit SHA.
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(qsqlbuilder
     GIT_REPOSITORY https://github.com/MasterAler/qsqlbuilder.git
-    GIT_TAG <release-tag-or-commit>)
+    GIT_TAG v1.0.0)
 FetchContent_MakeAvailable(qsqlbuilder)
 target_link_libraries(my_app PRIVATE QSqlBuilder::QSqlBuilder)
 ```
