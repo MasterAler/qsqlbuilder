@@ -56,7 +56,7 @@ checkout:
 
 ```ini
 [requires]
-qsqlbuilder/0.1.0
+qsqlbuilder/1.0.0
 
 [generators]
 CMakeDeps
