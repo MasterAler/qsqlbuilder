@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <QVariant>
 
 #include "Where.h"
@@ -8,7 +9,7 @@
 
 namespace QSqlBuilder {
 
-namespace detail { struct QueryContext; struct DialectTraits; }
+namespace detail { struct QueryContext; }
 
 //--------------------------- *** helpers go here *** ----------------------------------//
 
@@ -86,8 +87,10 @@ public:
     Selector where(OP::Clause clause) &&;
 
     /*!
-     * \brief limit -- "LIMIT x" part
-     * \param count -- limit value
+     * \brief Caps the number of rows. Omit limit() for an unbounded result.
+     * \param count Zero gives a successful empty result for a valid query.
+     *              A negative count fails compilation. The last call wins.
+     *              SQL Server requires orderBy(), including for zero.
      * \return      -- this generator as rvalue to be reused
      */
     Selector limit(int count) &&;
@@ -159,9 +162,7 @@ private:
     friend class Query;
     Selector(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table);
     Selector(std::shared_ptr<detail::QueryContext> context, QSqlBuilder::TableRef table, QList<QSqlBuilder::Projection> fields);
-    QSqlBuilder::CompilationResult build(const detail::DialectTraits& traits) const;
-    QSqlBuilder::CompilationResult compile(const QList<QSqlBuilder::Projection>& fields,
-                                         const detail::DialectTraits& traits) const;
+    QSqlBuilder::CompilationResult compile(std::optional<Dialect> dialect) const;
 
     struct SelectorPrivate;
     std::shared_ptr<detail::QueryContext> m_context;

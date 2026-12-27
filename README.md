@@ -298,17 +298,22 @@ driver name alone does not select SQL Server.
 |---|---|---|---|
 | Plain INSERT | Yes | Yes | Yes |
 | Explicit returned columns | `RETURNING` | `RETURNING` since 3.35 | `OUTPUT INSERTED.<column>` |
-| SELECT pagination | `LIMIT` / `OFFSET` | `LIMIT` / `OFFSET`, with `LIMIT -1` for offset alone | `OFFSET ... FETCH NEXT` after a required `orderBy()` (2012 or later) |
+| SELECT pagination | `LIMIT` / `OFFSET` | `LIMIT` / `OFFSET`, with `LIMIT -1` for offset alone | `OFFSET` / `FETCH NEXT`, or `TOP (0)` for a zero limit (2012 or later) |
 | RIGHT JOIN | Yes | Since 3.39 | Yes |
 
 The SQLite runtime version is queried on the first connected build that
 requests returned columns or a RIGHT JOIN, then cached in the query context.
 SQLite predicate column names and returned column names use backticks so
 that an unknown identifier raises an error. SQL Server uses bracket quoting
-for structured identifiers. A page on SQL Server fails compilation without
-`orderBy()`, because OFFSET/FETCH is valid after ORDER BY only and rows have
-no fixed order without it; `TOP` is not generated, a blank sort input is no
-order on any dialect, and a negative offset is refused there. SQL Server also
+for structured identifiers.
+
+Omit `limit()` to return all matching rows from the requested offset.
+`limit(0)` succeeds with an empty result for a valid query, including with
+an offset. The last `limit()` call wins and a negative limit fails compilation.
+SQL Server requires `orderBy()` for any page, including a zero-sized page,
+and rejects negative offsets. Blank sort terms fail compilation on every dialect.
+
+SQL Server also
 refuses at compile time what the server would reject: more than 1000 rows in
 one VALUES list, and more than 2093 bound values in one statement. The 2093 is
 the library's conservative budget for a prepared statement, measured on the

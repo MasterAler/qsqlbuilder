@@ -65,7 +65,7 @@ struct Selector::SelectorPrivate
     QList<Term> groups;
     bool distinct = false;
     std::optional<OP::Clause> having;
-    int limit = 0;
+    std::optional<int> limit;
     std::optional<int> offset;
     QList<JoinPart> joins;
     bool selectAll = false;
@@ -187,32 +187,48 @@ Selector Selector::offset(int offset) &&
 
 QSqlBuilder::CompilationResult Selector::build() const
 {
-    if (!m_context)
-        return build(Dialect::PostgreSQL);
-
-    const bool rightJoin = std::any_of(impl->joins.cbegin(), impl->joins.cend(),
-        [](const SelectorPrivate::JoinPart& join) { return join.type == Join::RIGHT; });
-    return build(rightJoin ? m_context->versionedDialectTraits() : m_context->dialectTraits());
+    return compile(std::nullopt);
 }
 
 QSqlBuilder::CompilationResult Selector::build(Dialect dialect) const
 {
-    return build(DialectTraits::standalone(dialect));
+    return compile(dialect);
 }
 
-QSqlBuilder::CompilationResult Selector::build(const DialectTraits& traits) const
+QSqlBuilder::CompilationResult Selector::compile(std::optional<Dialect> dialect) const
 {
-    if (impl->fields.isEmpty() && !impl->selectAll)
+    if (impl->limit && *impl->limit < 0)
+        return CompileError{QStringLiteral("SELECT LIMIT must be non-negative")};
+
+    const bool useContext = m_context && !dialect;
+    const bool needsVersion = useContext && std::any_of(impl->joins.cbegin(), impl->joins.cend(),
+        [](const SelectorPrivate::JoinPart& join) { return join.type == Join::RIGHT; });
+    const auto traits = useContext
+        ? (needsVersion ? m_context->versionedDialectTraits() : m_context->dialectTraits())
+        : DialectTraits::standalone(dialect.value_or(Dialect::PostgreSQL));
+
+    const auto& fields = impl->fields;
+    if (fields.isEmpty() && !impl->selectAll)
         return QSqlBuilder::CompileError{QStringLiteral(
             "SELECT requires a projection: name the columns, or every column with selectAll()")};
 
-    return compile(impl->fields, traits);
-}
+    const bool offsetFetch = traits.pagination == Pagination::OffsetFetch;
+    const bool paginated = impl->limit || impl->offset;
+    if (offsetFetch && paginated)
+    {
+        if (impl->sorts.isEmpty())
+            return CompileError{QStringLiteral(
+                "SQL Server pagination requires orderBy(): OFFSET/FETCH needs an explicit sort order")};
+        if (impl->offset && *impl->offset < 0)
+            return CompileError{QStringLiteral("SQL Server takes no negative OFFSET")};
+    }
 
-QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields, const DialectTraits& traits) const
-{
+    const bool topZero = offsetFetch && impl->limit == 0;
     auto sql = SqlFragment::trustedSyntax(impl->distinct ? QStringLiteral("SELECT DISTINCT ")
                                                          : QStringLiteral("SELECT "));
+    if (topZero)
+        sql.append(SqlFragment::trustedSyntax(QStringLiteral("TOP (0) ")));
+
     if (impl->selectAll)
     {
         // SQLite accepts only one identifier before .*, even for a qualified FROM.
@@ -322,31 +338,23 @@ QSqlBuilder::CompilationResult Selector::compile(const QList<Projection>& fields
     if (!impl->sorts.isEmpty())
         sql.append(joined(QStringLiteral(" ORDER BY "), impl->sorts, sortTerm));
 
-    if (traits.pagination == Pagination::OffsetFetch)
+    if (offsetFetch)
     {
-        // OFFSET/FETCH is valid after ORDER BY only, and rows of a page have
-        // no fixed order without it. TOP is not generated.
-        if (impl->limit > 0 || impl->offset)
+        if (paginated && !topZero)
         {
-            if (impl->sorts.isEmpty())
-                return CompileError{QStringLiteral(
-                    "SQL Server pagination requires orderBy(): OFFSET/FETCH needs an explicit sort order")};
-            if (impl->offset && *impl->offset < 0)
-                return CompileError{QStringLiteral("SQL Server takes no negative OFFSET")};
-
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(" OFFSET ")))
-                .append(SqlFragment::value(impl->offset ? *impl->offset : 0))
+                .append(SqlFragment::value(impl->offset.value_or(0)))
                 .append(SqlFragment::trustedSyntax(QStringLiteral(" ROWS")));
-            if (impl->limit > 0)
+            if (impl->limit)
                 sql.append(SqlFragment::trustedSyntax(QStringLiteral(" FETCH NEXT ")))
-                    .append(SqlFragment::value(impl->limit))
+                    .append(SqlFragment::value(*impl->limit))
                     .append(SqlFragment::trustedSyntax(QStringLiteral(" ROWS ONLY")));
         }
     }
     else
     {
-        if (impl->limit > 0)
-            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT "))).append(SqlFragment::value(impl->limit));
+        if (impl->limit)
+            sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT "))).append(SqlFragment::value(*impl->limit));
         else if (impl->offset && traits.pagination == Pagination::LimitRequiredForOffset)
             sql.append(SqlFragment::trustedSyntax(QStringLiteral(" LIMIT -1")));
         if (impl->offset)
